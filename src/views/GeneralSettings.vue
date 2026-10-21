@@ -1,0 +1,479 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { App } from 'ant-design-vue'
+import SettingsSection from '@/components/settings/SettingsSection.vue'
+import SettingsRow from '@/components/settings/SettingsRow.vue'
+import ValueSlider from '@/components/settings/ValueSlider.vue'
+
+const { message } = App.useApp()
+
+/* ---------------- 桌面时钟挂件 ----------------
+ * 界面/农历算法移植自 DesktopClock（MIT）。开关走 clock.json，开即建窗、关即关窗。 */
+interface ClockSettings {
+  enabled: boolean
+  x: number
+  y: number
+  timeSize: number
+  showSeconds: boolean
+  showWeather: boolean
+  cityName: string
+  cityCode: string
+}
+
+const clock = ref<ClockSettings>({
+  enabled: false,
+  x: -1,
+  y: -1,
+  timeSize: 64,
+  showSeconds: true,
+  showWeather: true,
+  cityName: '北京',
+  cityCode: '101010100',
+})
+const clockBusy = ref(false)
+
+/* 城市搜索（中国天气网接口由 Rust 代理，前端只拿结果） */
+interface CityHit {
+  code: string
+  name: string
+}
+const cityOptions = ref<{ value: string; label: string }[]>([])
+let cityTimer: number | undefined
+
+function searchCities(q: string) {
+  const query = q.trim()
+  window.clearTimeout(cityTimer)
+  cityTimer = window.setTimeout(async () => {
+    try {
+      const list = await invoke<CityHit[]>('weather_search', { query })
+      cityOptions.value = list.map((c) => ({ value: `${c.name}|${c.code}`, label: c.name }))
+    } catch (e) {
+      console.error('[settings] weather_search failed', e)
+    }
+  }, 200)
+}
+
+async function onCityPick(v: unknown) {
+  const [name, code] = String(v ?? '').split('|')
+  if (!name || !code) return
+  try {
+    await invoke('set_clock_city', { name, code })
+    clock.value.cityName = name
+    clock.value.cityCode = code
+    message.success(`天气城市已切换为「${name}」`)
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
+async function loadClock() {
+  try {
+    clock.value = await invoke<ClockSettings>('load_clock_settings')
+  } catch (e) {
+    console.error('[settings] load clock failed', e)
+  }
+}
+
+async function onClockEnabled(v: boolean) {
+  clockBusy.value = true
+  try {
+    await invoke('set_clock_enabled', { enabled: v })
+    clock.value.enabled = v
+    message.success(v ? '桌面时钟已显示' : '桌面时钟已关闭')
+  } catch (e) {
+    message.error(String(e))
+    clock.value.enabled = !v
+  } finally {
+    clockBusy.value = false
+  }
+}
+
+let clockSaveTimer: number | undefined
+function saveClock(patch: Partial<ClockSettings>) {
+  clock.value = { ...clock.value, ...patch }
+  window.clearTimeout(clockSaveTimer)
+  clockSaveTimer = window.setTimeout(() => {
+    void invoke('save_clock_settings', { settings: clock.value }).catch((e) =>
+      message.error(String(e)),
+    )
+  }, 250)
+}
+
+/* ---------------- 系统监控挂件 ----------------
+ * 功能对标 LiteMonitor（该仓库无开源许可，指标由 Rust 用 Win32 标准 API 自行采集）。 */
+interface SysMonSettings {
+  enabled: boolean
+  x: number
+  y: number
+  size: number
+  showCpu: boolean
+  showMem: boolean
+  showDisk: boolean
+  showNet: boolean
+  showGpu: boolean
+  /** 'pinned' 常驻桌面 / 'hidden' 收起到屏幕顶部之外 */
+  mode: string
+}
+
+const mon = ref<SysMonSettings>({
+  enabled: false,
+  x: -1,
+  y: -1,
+  size: 15,
+  showCpu: true,
+  showMem: true,
+  showDisk: true,
+  showNet: true,
+  showGpu: true,
+  mode: 'pinned',
+})
+const monBusy = ref(false)
+
+async function loadMon() {
+  try {
+    mon.value = await invoke<SysMonSettings>('load_sysmon_settings')
+  } catch (e) {
+    console.error('[settings] load sysmon failed', e)
+  }
+}
+
+async function onMonEnabled(v: boolean) {
+  monBusy.value = true
+  try {
+    await invoke('set_sysmon_enabled', { enabled: v })
+    mon.value.enabled = v
+    message.success(v ? '系统监控已显示' : '系统监控已关闭')
+  } catch (e) {
+    message.error(String(e))
+    mon.value.enabled = !v
+  } finally {
+    monBusy.value = false
+  }
+}
+
+/** 常驻 ⇄ 收起到屏幕顶部之外（由 Rust 挪窗口，落盘也归它管） */
+async function onMonMode(hidden: boolean) {
+  try {
+    await invoke('sysmon_set_mode', { mode: hidden ? 'hidden' : 'pinned' })
+    mon.value.mode = hidden ? 'hidden' : 'pinned'
+    message.success(hidden ? '已收起（鼠标碰屏幕顶部那一段唤出）' : '已固定到桌面')
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
+let monSaveTimer: number | undefined
+function saveMon(patch: Partial<SysMonSettings>) {
+  mon.value = { ...mon.value, ...patch }
+  window.clearTimeout(monSaveTimer)
+  monSaveTimer = window.setTimeout(() => {
+    void invoke('save_sysmon_settings', { settings: mon.value }).catch((e) =>
+      message.error(String(e)),
+    )
+  }, 250)
+}
+
+/* ---------------- 开机自启动 ----------------
+ * Rust 侧写 HKCU\...\Run 键（值 = 当前 exe 路径），不用插件。
+ * 查询/设置分开：开关要反映真实状态，不能只信前端记忆。 */
+
+const autostart = ref(false)
+const autostartBusy = ref(false)
+
+async function loadAutostart() {
+  try {
+    autostart.value = await invoke<boolean>('autostart_enabled')
+  } catch (e) {
+    console.error('[settings] autostart_enabled failed', e)
+  }
+}
+
+async function onAutostart(v: boolean) {
+  autostartBusy.value = true
+  try {
+    const ok = await invoke<boolean>('set_autostart', { enable: v })
+    autostart.value = ok
+    message.success(ok ? '已开启开机自启动' : '已关闭开机自启动')
+  } catch (e) {
+    // 失败时回滚开关，避免显示与实际不符
+    autostart.value = await invoke<boolean>('autostart_enabled').catch(() => autostart.value)
+    message.error(String(e))
+  } finally {
+    autostartBusy.value = false
+  }
+}
+
+/* ---------------- 桌面图标 ----------------
+ * 显隐由 Rust 直接操作 Explorer 的桌面图标宿主窗口（WorkerW + SHELLDLL_DefView）。 */
+
+const iconsVisible = ref(true)
+const iconsBusy = ref(false)
+
+async function loadIcons() {
+  try {
+    iconsVisible.value = await invoke<boolean>('desktop_icons_visible')
+  } catch (e) {
+    console.error('[settings] desktop_icons_visible failed', e)
+  }
+}
+
+async function onIcons(v: boolean) {
+  iconsBusy.value = true
+  try {
+    iconsVisible.value = await invoke<boolean>('set_desktop_icons', { visible: v })
+  } catch (e) {
+    message.error(String(e))
+    // 查询真实状态回填（可能只是这次调用失败）
+    await loadIcons()
+  } finally {
+    iconsBusy.value = false
+  }
+}
+
+/* ---------------- 配置导出 / 导入 ----------------
+ * 全部配置（Dock / 桌面整理 / 随记 / 时钟 / 系统监控）打包成单个备份文件，
+ * 误删磁贴或分类后导入即可恢复。导入按白名单原子写回并广播热更新事件。 */
+
+const backupInput = ref<HTMLInputElement>()
+
+async function onExport() {
+  try {
+    // Rust 侧弹「另存为」对话框，用户选位置（含文件名）后直接写盘
+    const saved = await invoke<string | null>('export_configs_dialog')
+    if (saved) {
+      message.success(`已导出到：${saved}`)
+    }
+    // null = 用户取消，静默
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
+/** popconfirm 确认后再打开文件选择框 */
+function pickBackup() {
+  backupInput.value?.click()
+}
+
+async function onFilePick(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = '' // 清空，允许再次选同一个文件
+  if (!file) return
+  try {
+    const text = await file.text()
+    const written = await invoke<string[]>('import_configs', { payload: text })
+    if (written.includes('memos.json')) {
+      message.success(`已导入 ${written.length} 个配置；随记内容已热更新`)
+    } else {
+      message.success(`已导入 ${written.length} 个配置，各窗口已热更新`)
+    }
+  } catch (err) {
+    message.error(String(err))
+  }
+}
+
+onMounted(async () => {
+  await Promise.all([loadAutostart(), loadIcons(), loadClock(), loadMon()])
+  // 预填城市候选，点开下拉就能选
+  searchCities('')
+})
+</script>
+
+<template>
+  <div>
+    <SettingsSection title="系统" desc="开机行为与桌面元素控制。">
+      <SettingsRow
+        title="开机自启动"
+        :subtitle="
+          autostart
+            ? '已启用：登录 Windows 后自动运行（可在任务管理器 → 启动应用中管理）'
+            : '未启用：需要手动打开 Desk'
+        "
+      >
+        <template #lead>
+          <span class="g-lead">🚀</span>
+        </template>
+        <a-switch
+          :checked="autostart"
+          :loading="autostartBusy"
+          @change="(v: boolean) => onAutostart(v as boolean)"
+        />
+      </SettingsRow>
+
+      <SettingsRow
+        title="显示桌面图标"
+        :subtitle="
+          iconsVisible ? '桌面图标当前可见' : '桌面图标已隐藏（桌面更干净，Dock 与整理面板不受影响）'
+        "
+      >
+        <template #lead>
+          <span class="g-lead">🖥️</span>
+        </template>
+        <a-switch
+          :checked="iconsVisible"
+          :loading="iconsBusy"
+          @change="(v: boolean) => onIcons(v as boolean)"
+        />
+      </SettingsRow>
+    </SettingsSection>
+
+    <SettingsSection
+      title="配置备份"
+      desc="Dock、桌面整理、随记、时钟、系统监控的全部设置可打包导出；误删磁贴或分类后，导入备份即可恢复。导入会覆盖当前所有配置。"
+    >
+      <SettingsRow title="导出配置" subtitle="点击后选择保存位置（原生另存为对话框），建议定期保存一份">
+        <a-button type="primary" @click="onExport">导出备份</a-button>
+      </SettingsRow>
+      <SettingsRow
+        title="导入配置"
+        subtitle="选择备份文件恢复全部配置（Dock / 整理 / 时钟 / 监控即时热更新；随记内容即时热更新）"
+      >
+        <a-popconfirm
+          title="导入将覆盖当前所有配置，确定继续？"
+          ok-text="导入"
+          cancel-text="取消"
+          @confirm="pickBackup"
+        >
+          <a-button danger>选择备份文件</a-button>
+        </a-popconfirm>
+        <input
+          ref="backupInput"
+          type="file"
+          accept=".json,application/json"
+          style="display: none"
+          @change="onFilePick"
+        />
+      </SettingsRow>
+    </SettingsSection>
+
+    <SettingsSection
+      title="桌面时钟"
+      desc="桌面时钟挂件（移植自 DesktopClock）：公历/农历/星期/节日/节气，拖动可摆放。"
+      anchor="桌面时钟"
+    >
+      <SettingsRow
+        title="显示桌面时钟"
+        subtitle="在桌面上显示时钟挂件；关闭后窗口销毁，设置保留"
+      >
+        <a-switch
+          :checked="clock.enabled"
+          :loading="clockBusy"
+          @change="(v: unknown) => onClockEnabled(Boolean(v))"
+        />
+      </SettingsRow>
+      <SettingsRow title="时间字号" subtitle="整块挂件按此字号等比缩放">
+        <ValueSlider
+          :value="clock.timeSize"
+          :min="32"
+          :max="140"
+          unit=" px"
+          @update:value="(v: number) => saveClock({ timeSize: v })"
+        />
+      </SettingsRow>
+      <SettingsRow title="显示秒" subtitle="时间右侧的小字秒数">
+        <a-switch
+          :checked="clock.showSeconds"
+          @change="(v: unknown) => saveClock({ showSeconds: Boolean(v) })"
+        />
+      </SettingsRow>
+      <SettingsRow title="显示天气" subtitle="城市 / 天气 / 当前温度 / 今日高低温 / 风向 / 湿度">
+        <a-switch
+          :checked="clock.showWeather"
+          @change="(v: unknown) => saveClock({ showWeather: Boolean(v) })"
+        />
+      </SettingsRow>
+      <SettingsRow :title="`天气城市：${clock.cityName}`" subtitle="输入城市名筛选，点选结果生效">
+        <a-auto-complete
+          :options="cityOptions"
+          placeholder="输入城市名"
+          style="width: 180px"
+          :filter-option="false"
+          @search="searchCities"
+          @select="onCityPick"
+        />
+      </SettingsRow>
+    </SettingsSection>
+
+    <SettingsSection
+      title="系统监控"
+      desc="桌面挂件：CPU / 内存 / 磁盘 / 网速，每秒刷新，和时钟一样贴在桌面层。"
+      anchor="系统监控"
+    >
+      <SettingsRow title="显示系统监控" subtitle="关闭后窗口销毁，设置保留">
+        <a-switch
+          :checked="mon.enabled"
+          :loading="monBusy"
+          @change="(v: unknown) => onMonEnabled(Boolean(v))"
+        />
+      </SettingsRow>
+      <SettingsRow
+        title="收起方式"
+        subtitle="收起到屏幕顶部之外：屏幕上完全看不见，鼠标碰到屏幕顶部那一段才滑下来"
+      >
+        <a-switch
+          :checked="mon.mode === 'hidden'"
+          @change="(v: unknown) => onMonMode(Boolean(v))"
+        />
+      </SettingsRow>
+      <SettingsRow title="字号" subtitle="整块挂件按此字号缩放">
+        <ValueSlider
+          :value="mon.size"
+          :min="10"
+          :max="30"
+          unit=" px"
+          @update:value="(v: number) => saveMon({ size: v })"
+        />
+      </SettingsRow>
+      <SettingsRow title="显示项" subtitle="勾掉的不采集也不显示">
+        <div class="mon-flags">
+          <a-checkbox
+            :checked="mon.showCpu"
+            @change="(e: any) => saveMon({ showCpu: Boolean(e.target.checked) })"
+            >CPU</a-checkbox
+          >
+          <a-checkbox
+            :checked="mon.showMem"
+            @change="(e: any) => saveMon({ showMem: Boolean(e.target.checked) })"
+            >内存</a-checkbox
+          >
+          <a-checkbox
+            :checked="mon.showDisk"
+            @change="(e: any) => saveMon({ showDisk: Boolean(e.target.checked) })"
+            >磁盘</a-checkbox
+          >
+          <a-checkbox
+            :checked="mon.showNet"
+            @change="(e: any) => saveMon({ showNet: Boolean(e.target.checked) })"
+            >网速</a-checkbox
+          >
+          <a-checkbox
+            :checked="mon.showGpu"
+            @change="(e: any) => saveMon({ showGpu: Boolean(e.target.checked) })"
+            >GPU</a-checkbox
+          >
+        </div>
+      </SettingsRow>
+    </SettingsSection>
+
+    <SettingsSection title="关于" desc="版本与项目信息。">
+      <SettingsRow title="Desk" subtitle="Tauri 2 + Vue 3 · 桌面 Dock 与桌面整理">
+        <a-tag color="purple">0.1.0</a-tag>
+      </SettingsRow>
+    </SettingsSection>
+  </div>
+</template>
+
+<style scoped>
+.g-lead {
+  font-size: 18px;
+  line-height: 1;
+}
+
+/* 系统监控显示项 */
+.mon-flags {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+</style>

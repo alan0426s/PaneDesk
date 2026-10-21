@@ -1,0 +1,402 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { App as AntApp } from 'ant-design-vue'
+import type { BrowserInfo, DockConfig, DockSettings, Tile } from '@/shared/dock-config'
+import { DEFAULT_DOCK_CONFIG, TILE_KINDS, normalizeUrl } from '@/shared/dock-config'
+import { useFileIcons } from '@/shared/file-icon'
+import SettingsSection from '@/components/settings/SettingsSection.vue'
+import SettingsRow from '@/components/settings/SettingsRow.vue'
+import SortableTiles from '@/components/settings/SortableTiles.vue'
+import ValueSlider from '@/components/settings/ValueSlider.vue'
+
+const { message } = AntApp.useApp()
+
+const FIXED_KINDS = ['launcher', 'thispc', 'desktopicons']
+
+const config = ref<DockConfig>(structuredClone(DEFAULT_DOCK_CONFIG))
+const styleDraft = ref<DockSettings>({ ...DEFAULT_DOCK_CONFIG.settings })
+const loading = ref(true)
+const adding = ref(false)
+const dragActive = ref(false)
+const form = ref<{
+  kind: 'app' | 'file' | 'folder' | 'web'
+  name: string
+  target: string
+  /** 网站磁贴专用：选中的浏览器 exe 路径；'' = 系统默认 */
+  browser: string
+}>({
+  kind: 'app',
+  name: '',
+  target: '',
+  browser: '',
+})
+
+/** 本机已安装的浏览器（网站磁贴选择用哪个打开） */
+const browsers = ref<BrowserInfo[]>([])
+
+onMounted(async () => {
+  try {
+    browsers.value = await invoke<BrowserInfo[]>('list_browsers')
+  } catch (e) {
+    console.error('[dock] list_browsers failed', e)
+  }
+})
+
+const iconMap = useFileIcons(computed(() => config.value.tiles))
+
+const styleDirty = computed(
+  () => JSON.stringify(styleDraft.value) !== JSON.stringify(config.value.settings),
+)
+
+function tileName(t: Tile): string {
+  if (t.kind === 'launcher') return '桌面整理'
+  if (t.kind === 'thispc') return '此电脑'
+  if (t.kind === 'desktopicons') return '切换桌面图标'
+  return t.name
+}
+
+function tileSub(t: Tile): string {
+  if (t.kind === 'web') {
+    const b = t.browser
+      ? (browsers.value.find((x) => x.path === t.browser)?.name ?? t.browser)
+      : '系统默认浏览器'
+    return `网站 · ${t.target} · ${b}`
+  }
+  if ('target' in t) return t.target
+  return t.kind === 'launcher' ? '内置入口 · 点击弹出居中整理面板' : '内置入口 · 不可删除'
+}
+
+function tileEmoji(t: Tile): string {
+  if (t.kind === 'launcher') return '🧩'
+  if (t.kind === 'folder') return '📁'
+  if (t.kind === 'app') return '🚀'
+  if (t.kind === 'web') return '🌐'
+  return '📄'
+}
+
+/** 拖拽排序的稳定 key：跟着磁贴走而不是跟着索引走，换位时节点才会平滑移动 */
+function tileKey(t: Tile, i: number): string {
+  if (t.kind === 'launcher' || t.kind === 'thispc' || t.kind === 'desktopicons') return t.kind
+  return `${t.kind}:${t.target || t.name || i}`
+}
+
+interface ProbeResult {
+  kind: 'app' | 'file' | 'folder'
+  name: string
+  target: string
+}
+
+let unlistenEnter: (() => void) | undefined
+let unlistenLeave: (() => void) | undefined
+let unlistenDropped: (() => void) | undefined
+
+onMounted(async () => {
+  await load()
+  unlistenEnter = await listen('tauri://drag-enter', () => {
+    dragActive.value = true
+  })
+  unlistenLeave = await listen('tauri://drag-leave', () => {
+    dragActive.value = false
+  })
+  unlistenDropped = await listen<{ paths?: string[] }>('tauri://drag-drop', async (e) => {
+    dragActive.value = false
+    await addPaths(e.payload?.paths ?? [])
+  })
+})
+
+onUnmounted(() => {
+  unlistenEnter?.()
+  unlistenLeave?.()
+  unlistenDropped?.()
+})
+
+async function addPaths(paths: string[]) {
+  if (!paths.length) return
+  const added: Tile[] = []
+  for (const p of paths) {
+    try {
+      const r = await invoke<ProbeResult>('probe_path', { path: p })
+      added.push({ kind: r.kind, name: r.name, target: r.target })
+    } catch {
+      message.error(`无法添加：${p}`)
+    }
+  }
+  if (added.length) {
+    config.value.tiles.push(...added)
+    persist(`已拖入添加 ${added.length} 个磁贴`)
+  }
+}
+
+async function load() {
+  loading.value = true
+  try {
+    config.value = await invoke<DockConfig>('load_dock_config')
+    styleDraft.value = { ...config.value.settings }
+  } finally {
+    loading.value = false
+  }
+}
+
+/** 点「确认」才把样式草稿写入配置并实时生效 */
+async function applyStyle() {
+  config.value.settings = { ...styleDraft.value }
+  await persist('样式已确认并生效')
+}
+
+function resetStyle() {
+  styleDraft.value = { ...config.value.settings }
+  message.info('已还原为当前生效的样式')
+}
+
+async function persist(tip = '已保存，Dock 已实时生效') {
+  await invoke('save_dock_config', { config: config.value })
+  message.success(tip)
+}
+
+function addTile() {
+  const { kind, name, target, browser } = form.value
+  if (!name.trim()) {
+    message.warning('名称不能为空')
+    return
+  }
+  if (kind === 'web') {
+    const url = normalizeUrl(target)
+    if (!url) {
+      message.warning('请输入合法的网站链接，例如 example.com 或 https://example.com')
+      return
+    }
+    config.value.tiles.push({
+      kind: 'web',
+      name: name.trim(),
+      target: url,
+      browser: browser || undefined,
+    })
+  } else {
+    if (!target.trim()) {
+      message.warning('目标路径不能为空')
+      return
+    }
+    config.value.tiles.push({ kind, name: name.trim(), target: target.trim() } as Tile)
+  }
+  adding.value = false
+  form.value = { kind: 'app', name: '', target: '', browser: '' }
+  persist()
+}
+
+function removeTile(i: number) {
+  config.value.tiles.splice(i, 1)
+  persist()
+}
+</script>
+
+<template>
+  <div class="page">
+    <a-spin :spinning="loading">
+      <SettingsSection
+        title="外观"
+        desc="拖动滑杆只改草稿，点「确认」后才保存并实时生效；Dock 常驻桌面层，其他窗口会盖在它上面。"
+      >
+        <template #extra>
+          <span v-if="styleDirty" class="badge">未确认</span>
+        </template>
+
+        <SettingsRow title="图标大小" subtitle="Dock 图标的基准边长">
+          <ValueSlider v-model:value="styleDraft.iconSize" :min="32" :max="64" unit=" px" />
+        </SettingsRow>
+        <SettingsRow title="放大峰值" subtitle="鼠标划过时图标的放大倍数上限">
+          <ValueSlider
+            v-model:value="styleDraft.peak"
+            :min="1"
+            :max="2"
+            :step="0.05"
+            :decimals="2"
+            unit=" ×"
+          />
+        </SettingsRow>
+        <SettingsRow title="图标间距" subtitle="相邻图标之间的空隙">
+          <ValueSlider v-model:value="styleDraft.spacing" :min="4" :max="24" unit=" px" />
+        </SettingsRow>
+        <SettingsRow title="玻璃透明度" subtitle="越高越透，0 为纯白实心">
+          <ValueSlider
+            v-model:value="styleDraft.glassTransparency"
+            :min="0"
+            :max="98"
+            unit="%"
+            :ends="['不透明', '透明']"
+          />
+        </SettingsRow>
+
+        <div class="row-actions">
+          <a-button type="primary" :disabled="!styleDirty" @click="applyStyle">确认</a-button>
+          <a-button :disabled="!styleDirty" @click="resetStyle">还原</a-button>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection
+        title="磁贴"
+        :desc="`共 ${config.tiles.length} 项。按住一行拖动即可换位置，顺序即 Dock 上的显示顺序；「桌面整理」为内置入口，不可删除。`"
+      >
+        <SortableTiles :items="config.tiles" :key-of="tileKey" @change="persist('已调整顺序')">
+          <template #default="{ item: t, index: i }">
+            <SettingsRow :title="tileName(t)" :subtitle="tileSub(t)">
+              <template #lead>
+                <img
+                  v-if="'target' in t && iconMap[t.target]"
+                  class="row-img"
+                  :src="iconMap[t.target]"
+                  alt=""
+                />
+                <span v-else class="row-emoji">{{ tileEmoji(t) }}</span>
+              </template>
+              <a-button
+                v-if="!FIXED_KINDS.includes(t.kind)"
+                size="small"
+                type="text"
+                danger
+                @click="removeTile(i)"
+              >
+                删除
+              </a-button>
+            </SettingsRow>
+          </template>
+        </SortableTiles>
+
+        <div v-if="!config.tiles.length" class="empty">还没有磁贴，用下面的拖放区添加</div>
+      </SettingsSection>
+
+      <SettingsSection
+        title="添加磁贴"
+        desc="从资源管理器把 文件 / 文件夹 / 应用（exe、lnk）拖进来即可，支持多选；网站链接用下面的手动填写添加。"
+      >
+        <div class="drop" :class="{ on: dragActive }">
+          <div class="drop-ico">⬇</div>
+          <div class="drop-t">把 文件 / 文件夹 / 应用 拖到这里</div>
+          <div class="drop-s">松开即自动识别类型并添加</div>
+        </div>
+
+        <a-button type="text" class="link-btn" @click="adding = !adding">
+          {{ adding ? '收起手动填写' : '手动填写（路径 / 网站链接）' }}
+        </a-button>
+
+        <template v-if="adding">
+          <SettingsRow title="类型">
+            <a-select v-model:value="form.kind" style="width: 268px">
+              <a-select-option v-for="k in TILE_KINDS" :key="k.value" :value="k.value">
+                {{ k.label }}
+              </a-select-option>
+            </a-select>
+          </SettingsRow>
+          <SettingsRow
+            v-if="form.kind === 'web'"
+            title="打开方式"
+            subtitle="选一个本机浏览器；留空用系统默认浏览器"
+          >
+            <a-select v-model:value="form.browser" style="width: 268px" allow-clear>
+              <a-select-option value="">系统默认浏览器</a-select-option>
+              <a-select-option v-for="b in browsers" :key="b.path" :value="b.path">
+                {{ b.name }}
+              </a-select-option>
+            </a-select>
+          </SettingsRow>
+          <SettingsRow title="名称" subtitle="显示在磁贴提示里">
+            <a-input
+              v-model:value="form.name"
+              style="width: 268px"
+              :placeholder="form.kind === 'web' ? '例如：GitHub' : '例如：VSCode'"
+              @press-enter="addTile"
+            />
+          </SettingsRow>
+          <SettingsRow :title="form.kind === 'web' ? '网站链接' : '目标路径'">
+            <a-input
+              v-model:value="form.target"
+              style="width: 268px"
+              :placeholder="form.kind === 'web' ? '例如：github.com' : '例如：D:\Work\项目资料'"
+              @press-enter="addTile"
+            />
+          </SettingsRow>
+          <div class="row-actions">
+            <a-button type="primary" @click="addTile">添加到 Dock</a-button>
+          </div>
+        </template>
+      </SettingsSection>
+    </a-spin>
+  </div>
+</template>
+
+<style scoped>
+.badge {
+  font-size: 11.5px;
+  color: #fdba74;
+  background: rgba(251, 146, 60, 0.14);
+  border: 1px solid rgba(251, 146, 60, 0.3);
+  border-radius: 999px;
+  padding: 1px 9px;
+}
+
+.row-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.row-img {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4));
+}
+
+.row-emoji {
+  font-size: 17px;
+  line-height: 1;
+}
+
+.empty {
+  padding: 14px 16px;
+  font-size: 12.5px;
+  color: var(--fg-3);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-row);
+}
+
+.drop {
+  border: 1.5px dashed var(--line-strong);
+  border-radius: var(--r-row);
+  padding: 22px 16px;
+  text-align: center;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+
+.drop.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.drop-ico {
+  font-size: 18px;
+  color: var(--fg-3);
+  margin-bottom: 6px;
+}
+
+.drop-t {
+  font-size: 13px;
+  color: var(--fg-2);
+}
+
+.drop-s {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+
+.link-btn {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0 4px;
+  color: var(--accent-2);
+}
+</style>

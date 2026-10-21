@@ -1,0 +1,722 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { App as AntApp } from 'ant-design-vue'
+import type {
+  BrowserInfo,
+  LauncherConfig,
+  LauncherGroup,
+  LauncherPanel,
+  Tile,
+} from '@/shared/dock-config'
+import {
+  DEFAULT_LAUNCHER_CONFIG,
+  LAUNCHER_ALL_TAB,
+  LAUNCHER_DEFAULT_GROUP,
+  TILE_KINDS,
+  normalizeUrl,
+} from '@/shared/dock-config'
+import { useFileIcons } from '@/shared/file-icon'
+import SettingsSection from '@/components/settings/SettingsSection.vue'
+import SettingsRow from '@/components/settings/SettingsRow.vue'
+import ShortcutRecorder from '@/components/settings/ShortcutRecorder.vue'
+import SortableTiles from '@/components/settings/SortableTiles.vue'
+import ValueSlider from '@/components/settings/ValueSlider.vue'
+
+const { message } = AntApp.useApp()
+
+const config = ref<LauncherConfig>(structuredClone(DEFAULT_LAUNCHER_CONFIG))
+const panelDraft = ref<LauncherPanel>({ ...DEFAULT_LAUNCHER_CONFIG.panel })
+const loading = ref(true)
+const adding = ref(false)
+const dragActive = ref(false)
+const form = ref<{
+  kind: 'app' | 'file' | 'folder' | 'web'
+  name: string
+  target: string
+  /** 网站磁贴专用：选中的浏览器 exe 路径；'' = 系统默认 */
+  browser: string
+}>({
+  kind: 'app',
+  name: '',
+  target: '',
+  browser: '',
+})
+
+/** 本机已安装的浏览器（网站磁贴选择用哪个打开） */
+const browsers = ref<BrowserInfo[]>([])
+
+const panelDirty = computed(
+  () => JSON.stringify(panelDraft.value) !== JSON.stringify(config.value.panel),
+)
+
+const groups = computed(() => config.value.groups)
+const totalCount = computed(() => groups.value.reduce((n, g) => n + g.items.length, 0))
+
+/** 磁贴行的「分类」下拉选项 */
+const groupOptions = computed(() => groups.value.map((g) => ({ label: g.name, value: g.id })))
+
+/** 磁贴行的 emoji 兜底图标（与面板保持一致） */
+function tileEmoji(t: Tile): string {
+  if (t.kind === 'folder') return '📁'
+  if (t.kind === 'app') return '🚀'
+  if (t.kind === 'web') return '🌐'
+  return '📄'
+}
+
+/** 磁贴行副标题：网站磁贴附带所用浏览器 */
+function tileSub(t: Tile): string {
+  if (t.kind === 'web') {
+    const b = t.browser
+      ? (browsers.value.find((x) => x.path === t.browser)?.name ?? t.browser)
+      : '系统默认浏览器'
+    return `${t.target} · ${b}`
+  }
+  return t.target
+}
+
+/** 拖拽排序的稳定 key：跟着磁贴走而不是跟着索引走，换位时节点才会平滑移动 */
+function tileKey(t: Tile, i: number): string {
+  return `${t.kind}:${t.target || t.name || i}`
+}
+
+const iconMap = useFileIcons(computed(() => groups.value.flatMap((g) => g.items)))
+
+/* ---------------- 分类管理 ---------------- */
+
+const renamingGroup = ref('')
+const groupRenameValue = ref('')
+
+/**
+ * 分类胶囊顺序（含「全部」虚拟项）：直接用配置里的 tabOrder（拖拽组件会原位 splice 它），
+ * 空数组时兜底成「全部 + groups 顺序」。
+ */
+const tabOrder = computed(() => {
+  const raw = config.value.tabOrder ?? []
+  if (!raw.length) return [LAUNCHER_ALL_TAB, ...groups.value.map((g) => g.id)]
+  return raw
+})
+
+const tabKey = (id: string) => id
+
+function tabName(id: string): string {
+  if (id === LAUNCHER_ALL_TAB) return '全部'
+  return groups.value.find((g) => g.id === id)?.name ?? id
+}
+
+function tabSub(id: string): string {
+  if (id === LAUNCHER_ALL_TAB) return `全部磁贴 · ${totalCount.value} 项 · 内置视图`
+  const g = groups.value.find((x) => x.id === id)
+  return `${g?.items.length ?? 0} 项${id === LAUNCHER_DEFAULT_GROUP ? ' · 内置分组' : ''}`
+}
+
+/** 上移 / 下移一位（拖拽之外的键盘友好操作） */
+function moveTab(from: number, to: number) {
+  const arr = config.value.tabOrder
+  if (!arr.length || to < 0 || to >= arr.length) return
+  const [m] = arr.splice(from, 1)
+  arr.splice(to, 0, m)
+  persist('分类顺序已调整')
+}
+
+function addGroup() {
+  const id = `g${Date.now().toString(36)}`
+  groups.value.push({ id, name: '新分类', items: [] })
+  if (config.value.tabOrder?.length) config.value.tabOrder.push(id)
+  persist('已新建分类')
+  startGroupRename(id)
+}
+
+async function startGroupRename(id: string) {
+  renamingGroup.value = id
+  groupRenameValue.value = groups.value.find((g) => g.id === id)?.name ?? ''
+  await nextTick()
+  document.querySelector<HTMLInputElement>('.cat-rename-input')?.select()
+}
+
+function cancelGroupRename() {
+  renamingGroup.value = ''
+}
+
+async function commitGroupRename() {
+  const id = renamingGroup.value
+  if (!id) return
+  const g = groups.value.find((x) => x.id === id)
+  const value = groupRenameValue.value.trim()
+  renamingGroup.value = ''
+  if (!g || !value || value === g.name) return
+  g.name = value
+  await persist('分类已重命名')
+}
+
+/** 删除分类：磁贴退回「未分类」，不丢数据 */
+async function removeGroup(id: string) {
+  if (id === LAUNCHER_DEFAULT_GROUP) return
+  const idx = groups.value.findIndex((g) => g.id === id)
+  if (idx < 0) return
+  const g = groups.value[idx]
+  const fallback = groups.value.find((x) => x.id === LAUNCHER_DEFAULT_GROUP) ?? groups.value[0]
+  const moved = g.items.length
+  if (fallback && fallback !== g) fallback.items.push(...g.items)
+  groups.value.splice(idx, 1)
+  // 同步胶囊顺序，免得留下失效 id（Rust load 时也会清，这里即时清掉）
+  if (config.value.tabOrder?.length) {
+    config.value.tabOrder = config.value.tabOrder.filter((x) => x !== id)
+  }
+  await persist(
+    moved ? `已删除「${g.name}」，${moved} 个磁贴已回到未分类` : `已删除「${g.name}」`,
+  )
+}
+
+/* ---------------- 磁贴 ---------------- */
+
+async function removeTile(groupId: string, i: number) {
+  groups.value.find((g) => g.id === groupId)?.items.splice(i, 1)
+  await persist()
+}
+
+/** 把磁贴移到另一个分类（追加到末尾） */
+async function moveToGroup(fromGroup: string, index: number, toGroup: string) {
+  if (fromGroup === toGroup) return
+  const src = groups.value.find((g) => g.id === fromGroup)
+  const dst = groups.value.find((g) => g.id === toGroup)
+  if (!src || !dst || index < 0 || index >= src.items.length) return
+  const [t] = src.items.splice(index, 1)
+  dst.items.push(t)
+  await persist('已移动到该分类')
+}
+
+interface ProbeResult {
+  kind: 'app' | 'file' | 'folder'
+  name: string
+  target: string
+}
+
+let unlistenEnter: (() => void) | undefined
+let unlistenLeave: (() => void) | undefined
+let unlistenDropped: (() => void) | undefined
+
+onMounted(async () => {
+  await load()
+  await checkShortcut()
+  try {
+    browsers.value = await invoke<BrowserInfo[]>('list_browsers')
+  } catch (e) {
+    console.error('[launcher] list_browsers failed', e)
+  }
+  unlistenEnter = await listen('tauri://drag-enter', () => {
+    dragActive.value = true
+  })
+  unlistenLeave = await listen('tauri://drag-leave', () => {
+    dragActive.value = false
+  })
+  unlistenDropped = await listen<{ paths?: string[] }>('tauri://drag-drop', async (e) => {
+    dragActive.value = false
+    await addPaths(e.payload?.paths ?? [])
+  })
+})
+
+onUnmounted(() => {
+  unlistenEnter?.()
+  unlistenLeave?.()
+  unlistenDropped?.()
+})
+
+async function load() {
+  loading.value = true
+  try {
+    config.value = await invoke<LauncherConfig>('load_launcher_config')
+    panelDraft.value = { ...config.value.panel }
+    // tabOrder 兜底：旧配置没有该字段时（Rust 已规范化，双保险），按默认顺序补
+    if (!config.value.tabOrder?.length) {
+      config.value.tabOrder = [LAUNCHER_ALL_TAB, ...config.value.groups.map((g) => g.id)]
+    }
+  } catch (e) {
+    // 不能让异常穿出去：否则 onMounted 会被中断，后面的监听/自检都不执行
+    console.error('[launcher] load failed', e)
+  } finally {
+    loading.value = false
+  }
+  // 浏览器预览 / 无头截图用：带 ?demo 时灌入演示分类（Tauri 环境下会被真实配置覆盖）
+  try {
+    if (new URLSearchParams(location.search).has('demo')) {
+      config.value = {
+        groups: [
+          {
+            id: LAUNCHER_DEFAULT_GROUP,
+            name: '未分类',
+            items: [
+              { kind: 'app', name: '记事本', target: 'C:\\Windows\\System32\\notepad.exe' },
+              { kind: 'folder', name: 'Windows', target: 'C:\\Windows' },
+            ],
+          },
+          {
+            id: 'g2',
+            name: '开发工具',
+            items: [{ kind: 'app', name: 'VSCode', target: 'D:\\Apps\\Code.exe' }],
+          },
+          {
+            id: 'g3',
+            name: '文档',
+            items: [{ kind: 'file', name: '资料.zip', target: 'D:\\Docs\\资料.zip' }],
+          },
+        ],
+        panel: { width: 760, height: 520, glassTransparency: 45 },
+        shortcut: 'Ctrl+Alt+Space',
+        tabOrder: [LAUNCHER_ALL_TAB, LAUNCHER_DEFAULT_GROUP, 'g2', 'g3'],
+      }
+    }
+  } catch {
+    /* location 不可用时忽略 */
+  }
+}
+
+/** 点「确认」才把面板样式草稿写入配置并实时生效 */
+async function applyPanel() {
+  config.value.panel = { ...panelDraft.value }
+  await persist('面板样式已确认并生效')
+}
+
+function resetPanel() {
+  panelDraft.value = { ...config.value.panel }
+  message.info('已还原为当前生效的面板样式')
+}
+
+async function persist(tip = '已保存，桌面整理面板已实时生效') {
+  await invoke('save_launcher_config', { config: config.value })
+  message.success(tip)
+}
+
+/** 拖进来的文件一律进「未分类」 */
+async function addPaths(paths: string[]) {
+  if (!paths.length) return
+  const target = groups.value.find((g) => g.id === LAUNCHER_DEFAULT_GROUP) ?? groups.value[0]
+  if (!target) return
+  const added: Tile[] = []
+  for (const p of paths) {
+    try {
+      const r = await invoke<ProbeResult>('probe_path', { path: p })
+      added.push({ kind: r.kind, name: r.name, target: r.target })
+    } catch {
+      message.error(`无法添加：${p}`)
+    }
+  }
+  if (added.length) {
+    target.items.push(...added)
+    await persist(`已拖入添加 ${added.length} 个磁贴`)
+  }
+}
+
+function addTile() {
+  const { kind, name, target, browser } = form.value
+  if (!name.trim()) {
+    message.warning('名称不能为空')
+    return
+  }
+  const g = groups.value.find((x) => x.id === LAUNCHER_DEFAULT_GROUP) ?? groups.value[0]
+  if (kind === 'web') {
+    const url = normalizeUrl(target)
+    if (!url) {
+      message.warning('请输入合法的网站链接，例如 example.com 或 https://example.com')
+      return
+    }
+    g?.items.push({
+      kind: 'web',
+      name: name.trim(),
+      target: url,
+      browser: browser || undefined,
+    })
+  } else {
+    if (!target.trim()) {
+      message.warning('目标路径不能为空')
+      return
+    }
+    g?.items.push({ kind, name: name.trim(), target: target.trim() } as Tile)
+  }
+  adding.value = false
+  form.value = { kind: 'app', name: '', target: '', browser: '' }
+  persist()
+}
+
+/* ---------------- 全局快捷键 ---------------- */
+
+/** 快捷键是否真的注册上了（被别的程序占用时为 false） */
+const shortcutOk = ref(true)
+
+async function checkShortcut() {
+  try {
+    shortcutOk.value = await invoke<boolean>('launcher_shortcut_active')
+  } catch {
+    shortcutOk.value = true
+  }
+}
+
+/**
+ * 录制完即时保存（照 GlassDesk 的 ShortcutRecorder「录制后自动保存」）。
+ *
+ * 保存的是整份 config，其中 panel 用的是**已确认值**（panelDraft 草稿不在 config 里），
+ * 所以不会顺带把没点确认的面板样式写进去。
+ */
+async function onShortcut(accel: string) {
+  const previous = config.value.shortcut
+  if (accel === previous) return
+  config.value.shortcut = accel
+  try {
+    await invoke('save_launcher_config', { config: config.value })
+    message.success(accel ? `快捷键已更新：${accel}` : '已清除快捷键')
+  } catch (e) {
+    // 注册失败（多半是被别的程序占用）：回滚显示，让用户重录一个
+    config.value.shortcut = previous
+    message.error(String(e))
+  }
+  await checkShortcut()
+}
+
+/** 录制期间临时停用全局快捷键，免得按到旧键把面板弹出来抢焦点 */
+async function onRecording(rec: boolean) {
+  try {
+    await invoke('suspend_launcher_shortcut', { suspended: rec })
+  } catch {
+    /* 非 Tauri 环境忽略 */
+  }
+}
+</script>
+
+<template>
+  <div class="page">
+    <a-spin :spinning="loading">
+      <SettingsSection
+        title="分类"
+        desc="磁贴按分类分组显示。「未分类」是内置分组、不可删除；删除其他分类不会删除磁贴，它们会回到「未分类」。按住左侧手柄拖动，或用右侧 ↑↓ 调整胶囊顺序——「全部」和「未分类」也参与排序。"
+      >
+        <template #extra>
+          <a-button type="primary" ghost size="small" @click="addGroup">＋ 新建分类</a-button>
+        </template>
+
+        <SortableTiles :items="tabOrder" :key-of="tabKey" @change="persist('分类顺序已调整')">
+          <template #default="{ item: id, index: i }">
+            <SettingsRow :title="tabName(id)" :subtitle="tabSub(id)">
+              <template v-if="id === LAUNCHER_ALL_TAB">
+                <a-tag color="blue" style="margin: 0">视图</a-tag>
+              </template>
+              <template v-else>
+                <input
+                  v-if="renamingGroup === id"
+                  v-model="groupRenameValue"
+                  class="cat-rename-input"
+                  spellcheck="false"
+                  @keydown.enter="commitGroupRename"
+                  @keydown.esc="cancelGroupRename"
+                  @blur="commitGroupRename"
+                />
+                <template v-else>
+                  <a-button size="small" type="text" @click="startGroupRename(id)">重命名</a-button>
+                  <a-button
+                    v-if="id !== LAUNCHER_DEFAULT_GROUP"
+                    size="small"
+                    type="text"
+                    danger
+                    @click="removeGroup(id)"
+                  >
+                    删除
+                  </a-button>
+                </template>
+              </template>
+              <a-button
+                size="small"
+                type="text"
+                :disabled="i === 0"
+                title="上移"
+                @click="moveTab(i, i - 1)"
+              >
+                ↑
+              </a-button>
+              <a-button
+                size="small"
+                type="text"
+                :disabled="i === tabOrder.length - 1"
+                title="下移"
+                @click="moveTab(i, i + 1)"
+              >
+                ↓
+              </a-button>
+            </SettingsRow>
+          </template>
+        </SortableTiles>
+      </SettingsSection>
+
+      <SettingsSection
+        title="磁贴"
+        :desc="`共 ${totalCount} 项。按住一行拖动可在分类内换位置；每行的「分类」下拉可把磁贴移到别的分类。桌面整理面板里的操作与此完全同步。`"
+      >
+        <div v-for="g in groups" :key="g.id" class="cat-block">
+          <div class="cat-bar">
+            <span class="cat-bar-name">{{ g.name }}</span>
+            <span class="cat-bar-count">{{ g.items.length }} 项</span>
+          </div>
+
+          <SortableTiles :items="g.items" :key-of="tileKey" @change="persist('已调整顺序')">
+            <template #default="{ item: t, index: i }">
+              <SettingsRow :title="t.name" :subtitle="tileSub(t)">
+                <template #lead>
+                  <img
+                    v-if="iconMap[t.target]"
+                    class="row-img"
+                    :src="iconMap[t.target]"
+                    alt=""
+                  />
+                  <span v-else class="row-emoji">{{ tileEmoji(t) }}</span>
+                </template>
+                <a-select
+                  :value="g.id"
+                  size="small"
+                  style="width: 128px"
+                  :options="groupOptions"
+                  @change="moveToGroup(g.id, i, $event as string)"
+                />
+                <a-button size="small" type="text" danger @click="removeTile(g.id, i)">
+                  删除
+                </a-button>
+              </SettingsRow>
+            </template>
+          </SortableTiles>
+
+          <div v-if="!g.items.length" class="empty">这个分类还没有磁贴</div>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection
+        title="面板"
+        desc="面板以桌面中心为锚点，改宽高是向内外扩，不会跑偏；内容超出高度时面板内部滚动。拖动滑杆只改草稿，点「确认」后才生效。"
+      >
+        <template #extra>
+          <span v-if="panelDirty" class="badge">未确认</span>
+        </template>
+
+        <SettingsRow title="宽度" subtitle="居中面板的宽度">
+          <ValueSlider
+            v-model:value="panelDraft.width"
+            :min="480"
+            :max="1400"
+            :step="20"
+            unit=" px"
+          />
+        </SettingsRow>
+        <SettingsRow title="高度" subtitle="居中面板的高度">
+          <ValueSlider
+            v-model:value="panelDraft.height"
+            :min="320"
+            :max="960"
+            :step="20"
+            unit=" px"
+          />
+        </SettingsRow>
+        <SettingsRow title="玻璃透明度" subtitle="越高越透，0 为纯白实心">
+          <ValueSlider
+            v-model:value="panelDraft.glassTransparency"
+            :min="0"
+            :max="98"
+            unit="%"
+            :ends="['不透明', '透明']"
+          />
+        </SettingsRow>
+
+        <div class="row-actions">
+          <a-button type="primary" :disabled="!panelDirty" @click="applyPanel">确认</a-button>
+          <a-button :disabled="!panelDirty" @click="resetPanel">还原</a-button>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection
+        title="快捷键"
+        desc="全局生效：在任意窗口都能用它呼出 / 收起居中面板。点方框开始录制，按下组合键即刻保存；Esc 取消，Backspace 清除。录完会立即生效，无需点确认。"
+      >
+        <SettingsRow
+          title="开关桌面整理"
+          :subtitle="
+            shortcutOk
+              ? '建议至少带一个 Ctrl / Alt / Win 修饰键，否则会和正常打字抢键'
+              : '未生效：这个组合键已被系统或其他程序占用，请换一个'
+          "
+        >
+          <a-tag v-if="!shortcutOk" color="warning" style="margin: 0">未生效</a-tag>
+          <ShortcutRecorder
+            :value="config.shortcut"
+            @update:value="onShortcut"
+            @recording="onRecording"
+          />
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection
+        title="添加磁贴"
+        desc="从资源管理器把 文件 / 文件夹 / 应用（exe、lnk）拖进来即可，支持多选；网站链接用下面的手动填写添加。新磁贴会进「未分类」。"
+      >
+        <div class="drop" :class="{ on: dragActive }">
+          <div class="drop-ico">⬇</div>
+          <div class="drop-t">把 文件 / 文件夹 / 应用 拖到这里</div>
+          <div class="drop-s">松开即自动识别类型并添加</div>
+        </div>
+
+        <a-button type="text" class="link-btn" @click="adding = !adding">
+          {{ adding ? '收起手动填写' : '手动填写（路径 / 网站链接）' }}
+        </a-button>
+
+        <template v-if="adding">
+          <SettingsRow title="类型">
+            <a-select v-model:value="form.kind" style="width: 268px">
+              <a-select-option v-for="k in TILE_KINDS" :key="k.value" :value="k.value">
+                {{ k.label }}
+              </a-select-option>
+            </a-select>
+          </SettingsRow>
+          <SettingsRow
+            v-if="form.kind === 'web'"
+            title="打开方式"
+            subtitle="选一个本机浏览器；留空用系统默认浏览器"
+          >
+            <a-select v-model:value="form.browser" style="width: 268px" allow-clear>
+              <a-select-option value="">系统默认浏览器</a-select-option>
+              <a-select-option v-for="b in browsers" :key="b.path" :value="b.path">
+                {{ b.name }}
+              </a-select-option>
+            </a-select>
+          </SettingsRow>
+          <SettingsRow title="名称" subtitle="显示在磁贴下方">
+            <a-input
+              v-model:value="form.name"
+              style="width: 268px"
+              :placeholder="form.kind === 'web' ? '例如：GitHub' : '例如：项目资料'"
+              @press-enter="addTile"
+            />
+          </SettingsRow>
+          <SettingsRow :title="form.kind === 'web' ? '网站链接' : '目标路径'">
+            <a-input
+              v-model:value="form.target"
+              style="width: 268px"
+              :placeholder="form.kind === 'web' ? '例如：github.com' : '例如：D:\Work\项目资料'"
+              @press-enter="addTile"
+            />
+          </SettingsRow>
+          <div class="row-actions">
+            <a-button type="primary" @click="addTile">添加到桌面整理</a-button>
+          </div>
+        </template>
+      </SettingsSection>
+    </a-spin>
+  </div>
+</template>
+
+<style scoped>
+.badge {
+  font-size: 11.5px;
+  color: #fdba74;
+  background: rgba(251, 146, 60, 0.14);
+  border: 1px solid rgba(251, 146, 60, 0.3);
+  border-radius: 999px;
+  padding: 1px 9px;
+}
+
+.row-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.row-img {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4));
+}
+
+.row-emoji {
+  font-size: 17px;
+  line-height: 1;
+}
+
+.empty {
+  padding: 12px 16px;
+  font-size: 12.5px;
+  color: var(--fg-3);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-row);
+}
+
+.cat-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cat-bar {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 2px 0;
+}
+
+.cat-bar-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.cat-bar-count {
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+
+.cat-rename-input {
+  width: 200px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg-inset);
+  color: var(--fg);
+  font-size: 12.5px;
+  font-family: inherit;
+  outline: none;
+}
+
+.drop {
+  border: 1.5px dashed var(--line-strong);
+  border-radius: var(--r-row);
+  padding: 22px 16px;
+  text-align: center;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+
+.drop.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.drop-ico {
+  font-size: 18px;
+  color: var(--fg-3);
+  margin-bottom: 6px;
+}
+
+.drop-t {
+  font-size: 13px;
+  color: var(--fg-2);
+}
+
+.drop-s {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+
+.link-btn {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0 4px;
+  color: var(--accent-2);
+}
+</style>

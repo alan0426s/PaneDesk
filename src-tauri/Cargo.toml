@@ -1,0 +1,36 @@
+[package]
+name = "desk"
+version = "0.1.0"
+description = "A desktop management app"
+edition = "2021"
+rust-version = "1.77.2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 系统图标提取：手工合成 PNG 并用 base64 编成 data URL 回传前端
+png = "0.17"
+base64 = "0.22"
+# 全局快捷键（开关桌面整理面板）
+tauri-plugin-global-shortcut = "2"
+# 原生对话框（导出配置时选择保存位置）
+tauri-plugin-dialog = "2"
+encoding_rs = "0.8.35"
+reqwest = { version = "0.13.3", default-features = false, features = ["blocking"] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+# dev 档轻度优化：编译时间几乎不变，运行时明显更快
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

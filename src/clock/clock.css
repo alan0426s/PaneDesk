@@ -1,0 +1,99 @@
+/* 桌面时钟挂件：排版比例照 DesktopClock（MIT）的 Render()：
+ * 时间字号 = --ts；秒 = 0.42×；信息行 = 0.26×；内边距 0.40×；圆角 0.16×。
+ * 颜色：文字 #f2f2f2，强调色 #e8b56d，底色 #101010（--bg-alpha 控制不透明度）。 */
+
+html,
+body,
+#clock-app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  /* 窗口贴内容大小：卡片就是窗口 */
+  user-select: none;
+}
+
+.clock-card {
+  --text: #f2f2f2;
+  --accent: #e8b56d;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  box-sizing: border-box;
+  padding: calc(var(--ts) * 0.4);
+  /* 无底色：只留文字（挂在桌面层，与壁纸叠加） */
+  background: transparent;
+  font-family: 'Microsoft YaHei UI Light', 'Microsoft YaHei Light', 'Microsoft YaHei UI',
+    'Microsoft YaHei', 'PingFang SC', sans-serif;
+  color: var(--text);
+  cursor: default;
+}
+
+/* ---- 时间 ---- */
+.clock-time {
+  display: flex;
+  align-items: baseline;
+  line-height: 1;
+}
+.t-main {
+  font-size: var(--ts);
+  line-height: 1;
+  letter-spacing: 0.01em;
+  background: linear-gradient(180deg, #f2f2f2 0%, #fbfbfb 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(1px 2px 1px rgba(0, 0, 0, 0.35));
+}
+.t-sec {
+  margin-left: calc(var(--ts) * 0.12);
+  font-size: calc(var(--ts) * 0.42);
+  font-variant-numeric: tabular-nums;
+  color: rgba(242, 242, 242, 0.67);
+}
+
+/* ---- 时间下划线（强调色） ---- */
+.clock-rule {
+  width: 60%;
+  height: 2px;
+  margin-top: calc(var(--ts) * 0.06);
+  margin-bottom: calc(var(--ts) * 0.08);
+  background: rgba(232, 181, 109, 0.75);
+  border-radius: 1px;
+}
+
+/* ---- 信息行 ---- */
+.clock-date,
+.clock-lunar {
+  font-size: calc(var(--ts) * 0.26);
+  line-height: 1.35;
+  color: rgba(242, 242, 242, 0.8);
+  white-space: nowrap;
+}
+.clock-lunar {
+  margin-top: calc(var(--ts) * 0.13);
+}
+
+/* ---- 天气行（原版 0.20× 字号、alpha 190） ---- */
+.clock-weather {
+  margin-top: calc(var(--ts) * 0.13);
+  font-size: calc(var(--ts) * 0.2);
+  line-height: 1.35;
+  color: rgba(242, 242, 242, 0.75);
+  white-space: nowrap;
+}
+
+/* ---- 节日 / 节气 胶囊 ---- */
+.clock-pill {
+  margin-top: calc(var(--ts) * 0.13);
+  padding: calc(var(--ts) * 0.065) calc(var(--ts) * 0.21);
+  border-radius: 999px;
+  background: rgba(232, 181, 109, 0.18);
+  color: var(--accent);
+  font-size: calc(var(--ts) * 0.26);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}

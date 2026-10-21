@@ -1,0 +1,484 @@
+/* 随记：浅色卡片 + 列表/详情两视图 + 收起态边缘凸起 */
+
+/* 跟随窗口尺寸的基础重置：卡片 inset:0，窗口怎么缩放它就怎么变 */
+html,
+body,
+#memo-app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.memo {
+  position: fixed;
+  inset: 0;
+  overflow: visible;
+}
+
+/* ---- 便签卡片：毛玻璃（透明度由 --memo-alpha 控制，设置页可调） ---- */
+.memo-card {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 253, 244, var(--memo-alpha, 0.88));
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  backdrop-filter: blur(18px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  border-radius: 12px;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.9),
+    0 2px 8px rgba(40, 40, 60, 0.14),
+    0 10px 26px rgba(40, 40, 60, 0.16);
+  overflow: hidden;
+  /* 收起/展开时随窗口尺寸一起淡入淡出，盖掉「窗口还没长宽」的那几帧 */
+  transition: opacity 0.14s linear;
+}
+
+/* ---- 头部（拖动区：自定义拖动 + 吸附，见 MemoApp 的 onHeadDown） ---- */
+.memo-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px 5px 10px;
+  cursor: default;
+  flex: none;
+}
+.memo-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f0b429;
+  box-shadow: 0 0 0 2px rgba(240, 180, 41, 0.25);
+  flex: none;
+}
+.memo-title {
+  flex: 1;
+  font-size: 12px;
+  color: rgba(90, 80, 50, 0.75);
+  user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* DeskBox 用的是 Segoe Fluent Icons 字形（返回 E72B / 编辑 E70F / 完成 E73E /
+   固定 E718·E840 / 复制 E8C8 / 删除 E74D / 加号 E710）。Win11 有 Fluent Icons，
+   Win10 退到 MDL2 Assets，字形码位两边一致。 */
+.memo-iconbtn,
+.memo-op,
+.memo-add-plus {
+  font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets', sans-serif;
+}
+
+/* ---- 「＋ 添加随记」：对应 DeskBox 的 AddNoteCard 整条卡片按钮 ---- */
+.memo-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 20px);
+  margin: 0 10px 8px;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.55);
+  font-size: 12px;
+  color: rgba(90, 80, 50, 0.7);
+  cursor: pointer;
+  text-align: left;
+  flex: none;
+  transition: background 0.15s;
+}
+.memo-add:hover {
+  background: rgba(255, 255, 255, 0.8);
+}
+.memo-add-plus {
+  font-size: 14px;
+  line-height: 1;
+  color: rgba(90, 80, 50, 0.55);
+}
+
+/* ---- 列表：卡片式条目，hover 浮出复制/固定 ---- */
+.memo-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 10px 10px;
+  /* 滚动条隐藏但仍可滚（与桌面整理面板一致） */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.memo-list::-webkit-scrollbar {
+  display: none;
+}
+.memo-item {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 9px;
+  margin-bottom: 5px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.5);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.memo-item:hover {
+  background: rgba(255, 255, 255, 0.82);
+}
+.memo-item-main {
+  flex: 1;
+  min-width: 0;
+}
+.memo-item-text {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #3c3830;
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.memo-item-time {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: rgba(90, 80, 50, 0.5);
+}
+.memo-pin-mark {
+  margin-right: 4px;
+  font-size: 9px;
+}
+/* ---- 草稿卡片：「＋ 添加随记」后在列表里就地写，不切页 ---- */
+.memo-item.draft {
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: inset 0 0 0 1.5px rgba(240, 180, 41, 0.5);
+  cursor: text;
+}
+.memo-item.draft .memo-item-main {
+  /* 右边给常驻的「完成」按钮让位，别让文字压到它下面 */
+  padding-right: 26px;
+}
+
+/* 草稿卡片 = 富文本工具栏 + 编辑区，和详情页编辑态同一套手感，
+   区别只是它就在列表里，不切页。 */
+.memo-draft-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.memo-tools-inline {
+  padding: 0;
+  gap: 1px;
+}
+.memo-tools-inline button {
+  min-width: 20px;
+  height: 20px;
+  font-size: 11px;
+  padding: 0 3px;
+}
+.memo-tools-inline .c {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+.memo-draft {
+  min-height: 62px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.62);
+  box-shadow: inset 0 0 0 1px rgba(90, 80, 50, 0.1);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #3c3830;
+  outline: none;
+  word-break: break-word;
+}
+.memo-draft:empty::before {
+  content: attr(data-ph);
+  color: rgba(90, 80, 50, 0.35);
+}
+.memo-draft ul,
+.memo-draft ol {
+  padding-left: 18px;
+  margin: 2px 0;
+}
+
+/* DeskBox 同款：hover 时右上浮出一组小按钮 */
+.memo-item.draft .memo-item-ops {
+  display: flex;
+}
+.memo-item-ops {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  display: none;
+  gap: 1px;
+  padding: 1px;
+  border-radius: 6px;
+  background: rgba(255, 253, 244, 0.94);
+  box-shadow: 0 2px 8px rgba(40, 40, 60, 0.14);
+}
+.memo-item:hover .memo-item-ops {
+  display: flex;
+}
+.memo-op {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  font-size: 11px;
+  line-height: 1;
+  color: rgba(90, 80, 50, 0.7);
+  cursor: pointer;
+  padding: 0;
+}
+.memo-op:hover {
+  background: rgba(90, 80, 50, 0.12);
+}
+.memo-list-empty {
+  padding: 26px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: rgba(90, 80, 50, 0.4);
+}
+
+/* ---- 详情页 ---- */
+.memo-detail-head {
+  gap: 2px;
+}
+.memo-detail-head .memo-iconbtn:first-child {
+  margin-right: 2px;
+}
+.memo-detail-time {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: 10.5px;
+  color: rgba(90, 80, 50, 0.5);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  user-select: none;
+}
+.memo-read {
+  flex: 1;
+  margin: 0 10px 8px;
+  padding: 9px 11px;
+  background: rgba(255, 255, 255, 0.55);
+  border-radius: 8px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #3c3830;
+  word-break: break-word;
+  scrollbar-width: none;
+}
+.memo-read::-webkit-scrollbar {
+  display: none;
+}
+.memo-read ul,
+.memo-read ol {
+  padding-left: 20px;
+  margin: 4px 0;
+}
+.memo-detail-foot {
+  flex: none;
+  padding: 0 12px 8px;
+  font-size: 10.5px;
+  color: rgba(90, 80, 50, 0.42);
+  user-select: none;
+}
+
+/* ---- 底部反馈条（可带「撤回」） ---- */
+.memo-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 24px);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(48, 44, 36, 0.92);
+  color: #fff;
+  font-size: 11.5px;
+  box-shadow: 0 6px 18px rgba(20, 20, 30, 0.28);
+  z-index: 20;
+}
+.memo-toast-action {
+  border: none;
+  background: transparent;
+  color: #ffd76a;
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+}
+.mtoast-enter-active,
+.mtoast-leave-active {
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
+}
+.mtoast-enter-from,
+.mtoast-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 6px);
+}
+.memo-count {
+  font-size: 11px;
+  color: rgba(90, 80, 50, 0.55);
+  margin-right: auto;
+  user-select: none;
+}
+/* 面板收起 / 常驻：小文字按钮（图标表达不清这个动作） */
+.memo-panel-toggle {
+  height: 20px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
+  background: rgba(90, 80, 50, 0.08);
+  font-size: 10.5px;
+  line-height: 20px;
+  color: rgba(90, 80, 50, 0.7);
+  cursor: pointer;
+  flex: none;
+}
+.memo-panel-toggle:hover {
+  background: rgba(90, 80, 50, 0.16);
+}
+/* 头部图标按钮：28×28，对应 DeskBox 详情页那条 QuickCaptureSharedDetailIconButtonStyle */
+.memo-iconbtn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 13px;
+  line-height: 1;
+  color: rgba(90, 80, 50, 0.7);
+  cursor: pointer;
+  padding: 0;
+  flex: none;
+}
+.memo-iconbtn:hover {
+  background: rgba(90, 80, 50, 0.1);
+}
+.memo-iconbtn.on {
+  background: rgba(240, 180, 41, 0.16);
+}
+.memo-iconbtn.danger:hover {
+  background: rgba(214, 69, 69, 0.14);
+}
+
+/* ---- 工具栏 ---- */
+.memo-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px 6px 10px;
+  flex: none;
+}
+.memo-tools button {
+  min-width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  font-size: 12px;
+  color: rgba(90, 80, 50, 0.8);
+  cursor: pointer;
+  padding: 0 4px;
+  line-height: 1;
+}
+.memo-tools button:hover {
+  background: rgba(90, 80, 50, 0.1);
+}
+.memo-tools .c {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  font-size: 9px;
+  color: #5a5032;
+}
+.memo-tools .sep {
+  width: 1px;
+  height: 14px;
+  background: rgba(90, 80, 50, 0.2);
+  margin: 0 3px;
+}
+
+/* ---- 编辑区 ---- */
+.memo-editor {
+  flex: 1;
+  margin: 0 10px 10px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.55);
+  border-radius: 8px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #3c3830;
+  outline: none;
+  word-break: break-word;
+}
+.memo-editor:empty::before {
+  content: '记点什么…';
+  color: rgba(90, 80, 50, 0.35);
+}
+.memo-editor ul,
+.memo-editor ol {
+  padding-left: 20px;
+  margin: 4px 0;
+}
+
+/* ---- 收起态：整个窗口被 Rust 挪到屏幕上方之外，屏幕上一点边都不留 ----
+ * （老版 QQ 的贴边隐藏：平时看不见，鼠标撞到屏幕上沿才滑下来）
+ * 所以这里没有"凸起/横条"元素，卡片直接透明——窗口在屏幕外，画什么都不会露。 */
+.memo.hidden:not(.expanded) .memo-card {
+  /* ⚠️ 这里不能用 display:none：display 切换没法过渡，于是展开的第一帧卡片就以
+     「面板宽 × 14px 高」的扁条形态整块画出来（窗口还没长高），观感就是
+     「先冒出一条压扁的面板，再慢慢长开」。改成透明度过渡后，卡片在窗口长到够高
+     之前基本不可见，看到的是从屏幕上沿平滑滑下来。 */
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---- 边缘缩放热区 ---- */
+.memo-grip {
+  position: absolute;
+  z-index: 3;
+}
+.grip-e {
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 100%;
+  cursor: ew-resize;
+}
+.grip-s {
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 6px;
+  cursor: ns-resize;
+}
+.grip-se {
+  bottom: 0;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+}

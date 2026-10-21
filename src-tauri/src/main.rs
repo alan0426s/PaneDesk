@@ -1,0 +1,390 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod config;
+mod clock;
+mod memo;
+mod sys;
+mod sysmon;
+mod snap;
+// 玻璃一律走前端 CSS 毛玻璃（backdrop-filter）。
+// 截屏/折射相关源文件（wgc.rs、glass_layer.rs、glass_optics.rs）保留在磁盘上但不参与编译。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager};
+
+struct WorkArea {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale: f64,
+}
+
+/// 录制快捷键期间临时停用已注册的全局快捷键 ——
+/// 否则录制时按到旧键会把面板弹出来抢焦点，录制直接断掉。
+pub struct HotkeySuspended(pub AtomicBool);
+
+/// 启动台面板最近一次应用的尺寸（CSS px）。尺寸没变时不再重新居中，
+/// 以免把用户手动拖动过的位置拽回屏幕中央。
+pub struct LauncherPlacement(pub std::sync::Mutex<(f64, f64)>);
+
+impl Default for LauncherPlacement {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new((0.0, 0.0)))
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    // 只在按下时触发，否则松开还会再来一次
+                    if event.state != tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        return;
+                    }
+                    let suspended = app
+                        .try_state::<HotkeySuspended>()
+                        .map(|s| s.0.load(Ordering::Relaxed))
+                        .unwrap_or(false);
+                    if !suspended {
+                        commands::toggle_launcher_window(app);
+                    }
+                })
+                .build(),
+        )
+        // 原生对话框：导出配置时弹「另存为」让用户选保存位置
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // 托盘菜单只保留「退出」；左键单击不弹菜单，设置走双击
+            let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&quit])?;
+
+            let icon = app.default_window_icon().unwrap().clone();
+            TrayIconBuilder::new()
+                .icon(icon)
+                .tooltip("Desk · 双击打开设置 · 右键退出")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| {
+                    if event.id().as_ref() == "quit" {
+                        app.exit(0);
+                    }
+                })
+                .on_tray_icon_event(|tray, event| {
+                    // 双击托盘图标 → 打开设置（Windows 专属事件）
+                    if let TrayIconEvent::DoubleClick { button, .. } = event {
+                        if button == MouseButton::Left {
+                            open_settings(tray.app_handle());
+                        }
+                    }
+                })
+                .build(app)?;
+
+            position_dock(app.handle());
+            // dock 右键菜单兜底关闭：dock 是常驻桌面层窗口，**窗口之外的点击
+            // 进不了页面**（window pointerdown 收不到），只能靠窗口失焦事件。
+            // 用户点了别处 → dock 失焦 → 通知前端收起菜单/重命名态。
+            if let Some(dock) = app.get_webview_window("dock") {
+                let dock_app = app.handle().clone();
+                dock.on_window_event(move |event| {
+                    if let tauri::WindowEvent::Focused(false) = event {
+                        let _ = dock_app.emit_to("dock", "dock-blur", ());
+                    }
+                });
+            }
+            app.manage(LauncherPlacement::default());
+            // 必须早于快捷键注册：handler 会读这个状态
+            app.manage(HotkeySuspended(AtomicBool::new(false)));
+            setup_launcher(app.handle());
+            hide_main_instead_of_close(app.handle());
+            spawn_dock_keeper(app.handle());
+                        // 随记：按 memos.json 恢复单窗口面板（常驻/隐藏两种状态）
+            memo::init(app.handle());
+            // 桌面时钟挂件：按 clock.json 决定是否创建
+            clock::init(app.handle());
+            // 系统监控挂件（CPU/内存/磁盘/网速）：按 sysmon.json 决定是否创建
+            sysmon::init(app.handle());
+
+            // 全局快捷键：开关桌面整理面板（注册失败只记日志，不让应用起不来）
+            match config::load_launcher(app.handle()) {
+                Ok(cfg) => {
+                    if let Err(e) = commands::apply_launcher_shortcut(app.handle(), &cfg.shortcut) {
+                        eprintln!("[shortcut] {e}");
+                    }
+                }
+                Err(e) => eprintln!("[shortcut] load launcher config failed: {e}"),
+            }
+
+            // 主窗口自绘标题栏（decorations: false），补上 Win11 系统圆角
+            if let Some(w) = app.get_webview_window("main") {
+                if let Ok(hwnd) = w.hwnd() {
+                    sys::round_corners(hwnd.0 as isize);
+                }
+            }
+
+            #[cfg(debug_assertions)]
+            if let Some(w) = app.get_webview_window("main") {
+                w.open_devtools();
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::load_dock_config,
+            commands::save_dock_config,
+            commands::open_target,
+            commands::open_url,
+            commands::list_browsers,
+            commands::toggle_desktop_icons,
+            commands::set_desktop_icons,
+            commands::desktop_icons_visible,
+            commands::autostart_enabled,
+            commands::set_autostart,
+            commands::show_main_window,
+            commands::probe_path,
+            commands::file_icon,
+            commands::rename_target,
+            commands::export_configs,
+            commands::export_configs_dialog,
+            commands::import_configs,
+            commands::load_launcher_config,
+            commands::save_launcher_config,
+            commands::toggle_launcher,
+            commands::hide_launcher,
+            commands::suspend_launcher_shortcut,
+            commands::launcher_shortcut_active,
+            memo::load_memo_store,
+            memo::list_notes,
+            memo::create_note,
+            memo::save_note_content,
+            memo::delete_note,
+            memo::restore_note,
+            memo::pin_note,
+            memo::copy_text,
+            memo::save_memo_panel,
+            memo::show_memo_panel,
+            memo::slide_memo,
+            memo::memo_begin_resize,
+            memo::load_memo_settings,
+            memo::save_memo_settings,
+            memo::memo_set_edge_x,
+            memo::memo_commit_edge_x,
+            memo::memo_watch_pause,
+            memo::memo_drag_move,
+            memo::memo_drag_end,
+            clock::load_clock_settings,
+            clock::save_clock_settings,
+            clock::set_clock_enabled,
+            clock::clock_resize,
+            clock::clock_save_pos,
+            clock::clock_drag_move,
+            clock::clock_weather,
+            clock::weather_search,
+            clock::set_clock_city,
+            sysmon::load_sysmon_settings,
+            sysmon::save_sysmon_settings,
+            sysmon::set_sysmon_enabled,
+            sysmon::sysmon_resize,
+            sysmon::sysmon_save_pos,
+            sysmon::sysmon_drag_move,
+            sysmon::sysmon_set_mode,
+            sysmon::sysmon_snapshot,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+/// 打开设置：把主窗口叫回来并让前端切到设置页。
+///
+/// 主窗口的关闭是「隐藏」而非销毁（见 `hide_main_instead_of_close`），所以这里
+/// 直接 show 即可；若它正处在最小化态则先无激活恢复。
+fn open_settings(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        if let Ok(hwnd) = w.hwnd() {
+            sys::restore_if_minimized(hwnd.0 as isize);
+        }
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    if let Err(e) = app.emit("app-open-settings", "dock") {
+        eprintln!("[tray] emit app-open-settings failed: {e}");
+    }
+}
+
+fn primary_work_area(app: &tauri::AppHandle) -> Option<WorkArea> {
+    let monitor = app.primary_monitor().ok().flatten()?;
+    let area = monitor.work_area();
+    Some(WorkArea {
+        x: area.position.x,
+        y: area.position.y,
+        width: area.size.width,
+        height: area.size.height,
+        scale: monitor.scale_factor(),
+    })
+}
+
+fn position_dock(app: &tauri::AppHandle) {
+    let Some(dock) = app.get_webview_window("dock") else {
+        return;
+    };
+    // 工具窗口样式：躲开 Windows「显示桌面」的全量最小化
+    if let Ok(hwnd) = dock.hwnd() {
+        sys::make_tool_window(hwnd.0 as isize);
+    }
+    // 常驻模式：确保窗口可交互（不穿透）
+    let _ = dock.set_ignore_cursor_events(false);
+    let Some(area) = primary_work_area(app) else {
+        return;
+    };
+    let w = 800.0 * area.scale;
+    let h = 144.0 * area.scale;
+    let x = area.x as f64 + (area.width as f64 - w) / 2.0;
+    let y = area.y as f64 + area.height as f64 - h - 6.0 * area.scale;
+    let _ = dock.set_position(tauri::PhysicalPosition {
+        x: x as i32,
+        y: y as i32,
+    });
+}
+
+/// 按面板尺寸摆放启动台窗口：尺寸 = 面板尺寸 + 少量留白（只给入场动画用，面板已无阴影）。
+///
+/// `force = false` 且尺寸与上次相同时直接跳过 —— 用户把面板拖到别处后，
+/// 改透明度、增删磁贴等保存动作不会再把它拽回屏幕中央。
+pub fn place_launcher_window(
+    app: &tauri::AppHandle,
+    panel_width: f64,
+    panel_height: f64,
+    force: bool,
+) {
+    let Some(launcher) = app.get_webview_window("launcher") else {
+        return;
+    };
+    let Some(area) = primary_work_area(app) else {
+        return;
+    };
+    if !force {
+        if let Some(state) = app.try_state::<LauncherPlacement>() {
+            let last = state.0.lock().map(|v| *v).unwrap_or((0.0, 0.0));
+            if last == (panel_width, panel_height) {
+                return;
+            }
+        }
+    }
+    if let Some(state) = app.try_state::<LauncherPlacement>() {
+        if let Ok(mut last) = state.0.lock() {
+            *last = (panel_width, panel_height);
+        }
+    }
+    /// CSS px，面板四周的窗口留白。**必须 ≥ 面板外投影的最大外延
+    /// （offsetY + blurY）加上入场动画的下移量** —— 窗口边界之外的像素会被直接
+    /// 裁掉，留白不够时阴影会在底边被切出一条硬边（面板看着像被"割裂"）。
+    /// 当前：shadow-short 最远 `0 8px 22px` = 30，入场下移 4 → 34，留 36 有 2px 余量。
+    /// 改那边投影数值时记得同步这里。
+    const PADDING: f64 = 36.0;
+    let w = ((panel_width + PADDING * 2.0) * area.scale).min(area.width as f64);
+    let h = ((panel_height + PADDING * 2.0) * area.scale).min(area.height as f64);
+    let x = area.x as f64 + (area.width as f64 - w) / 2.0;
+    let y = area.y as f64 + (area.height as f64 - h) / 2.0;
+    let _ = launcher.set_size(tauri::PhysicalSize {
+        width: w as u32,
+        height: h as u32,
+    });
+    let _ = launcher.set_position(tauri::PhysicalPosition {
+        x: x as i32,
+        y: y as i32,
+    });
+}
+
+/// 启动台窗口：按面板尺寸摆到桌面中央，关闭改为隐藏。
+fn setup_launcher(app: &tauri::AppHandle) {
+    let Some(launcher) = app.get_webview_window("launcher") else {
+        return;
+    };
+    let panel = config::load_launcher(app).map(|c| c.panel).unwrap_or_default();
+    place_launcher_window(app, panel.width, panel.height, true);
+    let launcher_to_hide = launcher.clone();
+    launcher.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = launcher_to_hide.hide();
+        }
+    });
+}
+
+fn hide_main_instead_of_close(app: &tauri::AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let main_to_hide = main.clone();
+        main.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = main_to_hide.hide();
+            }
+        });
+    }
+}
+
+/// Dock 常驻桌面层的守护线程（照 DeskBox 的 DesktopPinned 方案）。
+///
+/// 核心是**把 Explorer 桌面图标宿主 SHELLDLL_DefView 设为窗口 owner**：
+/// - owner 关系只给出「永远在桌面之上」这一个最低约束，普通应用窗口照样盖得住它；
+/// - 它让窗口能扛过 Windows「显示桌面」（Win+D）—— 这是 DeskBox 源码里写明采用该方案的动机。
+/// 附带的保活（都幂等、只在需要时动作，避免重发 HWND_BOTTOM 造成闪烁）：
+/// 1. `WS_EX_TOOLWINDOW` —— tao 会整体重写 ex-style 把它抹掉；
+/// 2. 被最小化 / 被隐藏则无激活拉回；
+/// 3. Explorer 重启后重新寻找桌面图标宿主并重新附加。
+fn spawn_dock_keeper(app: &tauri::AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut def_view: isize = 0;
+        let mut placed = false;
+        let mut last_log = Instant::now() - Duration::from_secs(5);
+
+        loop {
+            std::thread::sleep(Duration::from_millis(80));
+            let Some(dock) = app.get_webview_window("dock") else {
+                return;
+            };
+
+            let visible = dock.is_visible().unwrap_or(false);
+            let hwnd = dock.hwnd().map(|h| h.0 as isize).ok();
+            let minimized = hwnd.map(sys::is_minimized).unwrap_or(false);
+            let mut owner_ok = false;
+
+            if let Some(raw) = hwnd {
+                // Explorer 重启后旧的桌面图标宿主会失效，重新寻找
+                if def_view == 0 || !sys::is_window(def_view) {
+                    def_view = sys::find_desktop_icon_view();
+                    placed = false;
+                }
+                // 桌面层 owner 附加（只给最低位置约束 + 扛过「显示桌面」）
+                if def_view != 0 && (!placed || sys::owner_of(raw) != def_view) {
+                    placed = sys::attach_to_desktop_layer(raw, def_view);
+                }
+                owner_ok = def_view != 0 && sys::owner_of(raw) == def_view;
+
+                sys::ensure_tool_window(raw);
+                if minimized {
+                    sys::restore_if_minimized(raw);
+                }
+                if !visible {
+                    sys::show_no_activate(raw);
+                }
+            }
+
+            if last_log.elapsed() >= Duration::from_secs(2) {
+                last_log = Instant::now();
+                let (fg_class, fg_rect) = sys::foreground_info();
+                eprintln!(
+                    "[dock] visible={visible} minimized={minimized} owner_ok={owner_ok} def_view=0x{def_view:X} fg={fg_class} fg_rect=({},{},{},{})",
+                    fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom
+                );
+            }
+        }
+    });
+}

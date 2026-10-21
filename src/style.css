@@ -1,0 +1,77 @@
+/* 全局基调：深色（对齐 DeskBox 的设置中心），配色令牌统一在此处，组件只引用变量 */
+
+:root {
+  color-scheme: dark;
+
+  /* 面 */
+  --bg-window: #131316;
+  --bg-nav: #17171b;
+  --bg-panel: #1b1b20;
+  --bg-row: #24242a;
+  --bg-row-hover: #2c2c33;
+  --bg-inset: #33333c;
+
+  /* 线 */
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.13);
+
+  /* 字 */
+  --fg: #f3f3f5;
+  --fg-2: #9d9da8;
+  --fg-3: #6d6d78;
+
+  /* 强调色（DeskBox 的紫） */
+  --accent: #a855f7;
+  --accent-2: #c084fc;
+  --accent-soft: rgba(168, 85, 247, 0.16);
+
+  --danger: #f87171;
+
+  --r-panel: 12px;
+  --r-row: 10px;
+  --nav-w: 236px;
+  --titlebar-h: 46px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--bg-window);
+  color: var(--fg);
+  font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 细滚动条（照 GlassDesk：滑柄 6px、圆角、默认半透明） */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 5px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+/* 选中文字用强调色，避免默认蓝与深色主题打架 */
+::selection {
+  background: var(--accent-soft);
+  color: #fff;
+}

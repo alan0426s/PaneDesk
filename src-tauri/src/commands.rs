@@ -1,0 +1,524 @@
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
+
+/* ---------------- 配置导出 / 导入 ----------------
+ * 全部配置都在 app_config_dir 下的 6 个 json 里。导出把它们打包成单个
+ * 备份文件（files 值为各文件的原始文本，零信息损失）；导入按白名单
+ * 文件名原子写回，并按文件类型发事件让各窗口热更新。
+ */
+
+/// 允许进备份的配置文件白名单（同时充当导入时的防路径逃逸名单）
+const BACKUP_FILE_NAMES: [&str; 6] = [
+    "dock.config.json",
+    "launcher.config.json",
+    "memos.json",
+    "memo.settings.json",
+    "clock.json",
+    "sysmon.json",
+];
+
+fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+/// 导出：读全部配置打包成单个 JSON 字符串（前端转 Blob 下载）
+#[tauri::command]
+pub fn export_configs(app: AppHandle) -> Result<String, String> {
+    let dir = config_dir(&app)?;
+    let mut files = serde_json::Map::new();
+    for name in BACKUP_FILE_NAMES {
+        let p = dir.join(name);
+        if !p.exists() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+        // 坏文件（写了一半的）不进备份，免得导入时把坏数据扩散
+        if serde_json::from_str::<serde_json::Value>(&text).is_ok() {
+            files.insert(name.to_string(), serde_json::Value::String(text));
+        } else {
+            eprintln!("[backup] skip invalid json: {name}");
+        }
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let payload = serde_json::json!({
+        "app": "desk",
+        "kind": "desk-config-backup",
+        "version": 1,
+        "exportedAtUnix": now,
+        "files": files,
+    });
+    serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
+}
+
+/// 导入：解析备份、按白名单原子写回各配置文件，返回实际写入的文件名列表。
+/// 写完后按文件类型发事件，让已打开的窗口热更新（memos.json 的窗口增删
+/// 无法热切换，需重启，调用方应提示）。
+#[tauri::command]
+pub fn import_configs(app: AppHandle, payload: String) -> Result<Vec<String>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(&payload).map_err(|e| format!("备份文件不是合法 JSON：{e}"))?;
+    let files = v
+        .get("files")
+        .and_then(|f| f.as_object())
+        .ok_or("备份文件缺少 files 字段，不是 Desk 的配置备份")?;
+    if files.is_empty() {
+        return Err("备份中没有任何配置文件".into());
+    }
+    let dir = config_dir(&app)?;
+    let mut written: Vec<String> = Vec::new();
+    for (name, content) in files {
+        // 白名单校验：只接受裸文件名，挡掉 ../ 之类
+        if !BACKUP_FILE_NAMES.contains(&name.as_str()) {
+            return Err(format!("备份中包含未知配置文件：{name}"));
+        }
+        let text = content
+            .as_str()
+            .ok_or_else(|| format!("{name} 的内容不是文本"))?;
+        serde_json::from_str::<serde_json::Value>(text)
+            .map_err(|e| format!("{name} 不是合法 JSON：{e}"))?;
+        let path = dir.join(name);
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        written.push(name.clone());
+    }
+
+    // 热更新广播（窗口未创建时 emit 失败无副作用）
+    for name in &written {
+        match name.as_str() {
+            "dock.config.json" => {
+                let _ = app.emit("dock-config-changed", ());
+            }
+            "launcher.config.json" => {
+                let _ = app.emit("launcher-config-changed", ());
+            }
+            "clock.json" => {
+                let _ = app.emit_to("clock", "clock-settings", ());
+            }
+            "sysmon.json" => {
+                let _ = app.emit_to("sysmon", "sysmon-settings", ());
+            }
+            "memo.settings.json" => {
+                for (label, w) in app.webview_windows() {
+                    if label.starts_with("memo-") {
+                        let _ = w.emit("memo-settings", ());
+                    }
+                }
+            }
+            "memos.json" => {
+                // 随记现在是单窗口多条目，导入后可直接热刷新（不用重启）
+                let _ = app.emit_to("memo-notes", "memo-notes-changed", ());
+                let _ = app.emit_to("memo-notes", "memo-panel-reload", ());
+            }
+            _ => {}
+        }
+    }
+    Ok(written)
+}
+
+/// 导出（带「另存为」对话框）：先打包，再让用户选保存位置（含文件名）。
+/// 返回 Some(保存路径) = 已写入；None = 用户取消；Err = 出错。
+#[tauri::command]
+pub async fn export_configs_dialog(app: AppHandle) -> Result<Option<String>, String> {
+    let text = export_configs(app.clone())?;
+    let (tx, rx) = std::sync::mpsc::channel::<Option<tauri_plugin_dialog::FilePath>>();
+    app.dialog()
+        .file()
+        .set_title("导出配置备份")
+        .add_filter("配置备份", &["json"])
+        .save_file(move |p| {
+            let _ = tx.send(p);
+        });
+    // 对话框是模态的，用户必须响应；async command 里阻塞等待无碍
+    let picked = rx.recv().map_err(|e| e.to_string())?;
+    match picked {
+        Some(p) => {
+            let path = p
+                .as_path()
+                .ok_or_else(|| "无效的保存路径".to_string())?;
+            std::fs::write(path, text).map_err(|e| e.to_string())?;
+            Ok(Some(path.to_string_lossy().to_string()))
+        }
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub fn load_dock_config(app: AppHandle) -> Result<crate::config::DockConfig, String> {
+    crate::config::load(&app)
+}
+
+#[tauri::command]
+pub fn save_dock_config(
+    app: AppHandle,
+    config: crate::config::DockConfig,
+) -> Result<(), String> {
+    crate::config::save(&app, &config)?;
+    if let Err(e) = app.emit("dock-config-changed", ()) {
+        eprintln!("[config] emit dock-config-changed failed: {e}");
+    }
+    Ok(())
+}
+
+/// 用系统 shell 打开一个本地路径 / URL（`ShellExecuteW`）。
+///
+/// **不要退回 `cmd /C start`**：那要创建 cmd.exe 进程、再由它创建目标进程 ——
+/// 两次进程创建，叠上火绒这类实时扫描，用户点磁贴到窗口出现会明显顿一下
+/// （这就是「点了要等一小会才打开」的来源）。ShellExecuteW 是本进程直接调
+/// shell32，同步返回，少两次进程创建。
+///
+/// 返回值 > 32 才是成功，≤ 32 是错误码（2 = 文件未找到，5 = 拒绝访问…）。
+fn shell_open(target: &str, workdir: Option<&str>) -> Result<(), String> {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            verb: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    fn wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+    let file = wide(target);
+    let verb = wide("open");
+    let dir = workdir.map(wide);
+    // 工作目录：给了就用（有些程序按 CWD 找自己的资源），没给就继承本进程
+    let rc = unsafe {
+        ShellExecuteW(
+            0,
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    if rc > 32 {
+        Ok(())
+    } else {
+        Err(format!("打开失败（ShellExecute 返回 {rc}）：{target}"))
+    }
+}
+
+#[tauri::command]
+pub fn open_target(target: String) -> Result<(), String> {
+    // 工作目录取目标所在文件夹：exe / 快捷方式 / 文档都按自己目录起更稳
+    let workdir = std::path::Path::new(&target)
+        .parent()
+        .filter(|p| p.is_dir())
+        .map(|p| p.to_string_lossy().to_string());
+    shell_open(&target, workdir.as_deref())
+}
+
+/// 用指定浏览器或系统默认浏览器打开网站链接。
+///
+/// - `browser` 为 Some(exe 路径)：直接起进程（用户给这个磁贴指定了浏览器）；
+/// - None：ShellExecuteW 交给系统的 URL 协议处理器 = 系统默认浏览器。
+///
+/// 默认路径不用 `cmd start`：URL 里的 `&` `?` `#` 会被 cmd 当特殊字符拆掉。
+#[tauri::command]
+pub fn open_url(url: String, browser: Option<String>) -> Result<(), String> {
+    if let Some(exe) = browser.filter(|b| !b.trim().is_empty()) {
+        std::process::Command::new(&exe)
+            .arg(&url)
+            .spawn()
+            .map_err(|e| format!("用 {exe} 打开失败：{e}"))?;
+        return Ok(());
+    }
+
+    shell_open(&url, None)
+}
+
+/// 探测本机已安装的浏览器（供网站磁贴选择用哪个打开）。
+///
+/// 走注册表 `App Paths`（安装器都会写，不限于常见盘符），
+/// 依次查 HKLM、HKLM\WOW6432Node（32 位程序）、HKCU，取第一个命中的；
+/// 再校验 exe 真实存在，过滤掉“注册表还在但软件已卸载”的残留。
+#[tauri::command]
+pub fn list_browsers() -> Vec<crate::sys::BrowserInfo> {
+    crate::sys::list_browsers()
+}
+
+#[tauri::command]
+pub fn toggle_desktop_icons() -> Result<bool, String> {
+    crate::sys::toggle_desktop_icons()
+}
+
+/// 显隐桌面图标（设置页开关用：显式设置，不翻转）。
+#[tauri::command]
+pub fn set_desktop_icons(visible: bool) -> Result<bool, String> {
+    crate::sys::set_desktop_icons(visible)
+}
+
+/// 查询桌面图标当前是否可见。
+#[tauri::command]
+pub fn desktop_icons_visible() -> Result<bool, String> {
+    crate::sys::desktop_icons_visible()
+}
+
+/// 开机自启动当前是否启用。
+#[tauri::command]
+pub fn autostart_enabled() -> bool {
+    crate::sys::autostart_enabled()
+}
+
+/// 设置 / 取消开机自启动，返回最终是否启用。
+#[tauri::command]
+pub fn set_autostart(enable: bool) -> Result<bool, String> {
+    crate::sys::set_autostart(enable)
+}
+
+#[derive(serde::Serialize)]
+pub struct RenameResult {
+    pub target: String,
+    pub name: String,
+}
+
+/// 重命名磁盘上的真实文件/文件夹，并返回新的显示名与路径。
+///
+/// - 文件保留原扩展名，只改主干（与资源管理器一致，避免改坏关联）；
+/// - 文件夹整体改名；
+/// - 目标不在磁盘上（已删除等）时只返回新显示名，不报错；
+/// - 拒绝空名与 Windows 非法字符，目标已存在时直接报错。
+#[tauri::command]
+pub fn rename_target(path: String, name: String) -> Result<RenameResult, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("名称不能为空".into());
+    }
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    {
+        return Err("名称不能包含 \\ / : * ? \" < > |".into());
+    }
+
+    let src = std::path::Path::new(&path);
+    if !src.exists() {
+        return Ok(RenameResult {
+            target: path,
+            name: trimmed.to_string(),
+        });
+    }
+
+    let is_dir = src.is_dir();
+    let parent = src
+        .parent()
+        .ok_or_else(|| "无法定位父目录".to_string())?
+        .to_path_buf();
+    let file_name = if is_dir {
+        trimmed.to_string()
+    } else {
+        match src.extension().and_then(|e| e.to_str()) {
+            Some(ext) if !ext.is_empty() => format!("{trimmed}.{ext}"),
+            _ => trimmed.to_string(),
+        }
+    };
+    let dst = parent.join(&file_name);
+    if dst.as_path() == src {
+        return Ok(RenameResult {
+            target: path,
+            name: trimmed.to_string(),
+        });
+    }
+    if dst.exists() {
+        return Err("同名文件已存在".into());
+    }
+    std::fs::rename(src, &dst).map_err(|e| format!("重命名失败：{e}"))?;
+    Ok(RenameResult {
+        target: dst.to_string_lossy().to_string(),
+        name: trimmed.to_string(),
+    })
+}
+
+#[tauri::command]
+pub fn show_main_window(app: AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn load_launcher_config(app: AppHandle) -> Result<crate::config::LauncherConfig, String> {
+    crate::config::load_launcher(&app)
+}
+
+#[tauri::command]
+pub fn save_launcher_config(
+    app: AppHandle,
+    config: crate::config::LauncherConfig,
+) -> Result<(), String> {
+    // 快捷键变了就先试注册：失败直接返回错误且**不落盘**，让用户换一个 ——
+    // 否则会存下一个用不了的值，下次启动才发现。失败时把旧的注册回去。
+    let previous = crate::config::load_launcher(&app)
+        .map(|c| c.shortcut)
+        .unwrap_or_default();
+    if config.shortcut != previous {
+        if let Err(e) = apply_launcher_shortcut(&app, &config.shortcut) {
+            let _ = apply_launcher_shortcut(&app, &previous);
+            return Err(e);
+        }
+    }
+    crate::config::save_launcher(&app, &config)?;
+    // 面板宽高可能改了：尺寸变化时才重新居中（用户拖动过的位置不打扰）
+    crate::place_launcher_window(&app, config.panel.width, config.panel.height, false);
+    if let Err(e) = app.emit("launcher-config-changed", ()) {
+        eprintln!("[launcher] emit launcher-config-changed failed: {e}");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn toggle_launcher(app: AppHandle) -> Result<(), String> {
+    toggle_launcher_window(&app);
+    Ok(())
+}
+
+/// 开关桌面整理面板（命令 / 托盘 / 全局快捷键三处共用）。
+pub fn toggle_launcher_window(app: &AppHandle) {
+    use tauri::Manager;
+    let Some(w) = app.get_webview_window("launcher") else {
+        return;
+    };
+    if let Ok(hwnd) = w.hwnd() {
+        crate::sys::restore_if_minimized(hwnd.0 as isize);
+    }
+    if w.is_visible().unwrap_or(false) {
+        let _ = w.hide();
+    } else {
+        let _ = w.show();
+        let _ = w.set_focus();
+        if let Err(e) = w.emit("launcher-shown", ()) {
+            eprintln!("[launcher] emit launcher-shown failed: {e}");
+        }
+    }
+}
+
+/// 注册全局快捷键（先全清再注册 —— 只用一个键，全清比逐个比对省事）。
+/// 传空串表示只清不注册。
+///
+/// global-hotkey 的解析规则：**修饰符在前、主键在后**；修饰符认
+/// Ctrl/Control、Alt/Option、Shift、Cmd/Command/Super，主键认 `KeyboardEvent.code`
+/// 那种写法（KeyA / Digit1 / Space / F1）。
+pub fn apply_launcher_shortcut(app: &AppHandle, accelerator: &str) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let gs = app.global_shortcut();
+    if let Err(e) = gs.unregister_all() {
+        eprintln!("[shortcut] unregister_all failed: {e}");
+    }
+    let accel = accelerator.trim();
+    if accel.is_empty() {
+        return Ok(());
+    }
+    gs.register(accel)
+        .map_err(|e| format!("快捷键「{accel}」注册失败，可能已被系统或其他程序占用：{e}"))
+}
+
+/// 录制快捷键期间临时停用全局快捷键，避免录制时按到旧键把面板弹出来抢焦点。
+#[tauri::command]
+pub fn suspend_launcher_shortcut(app: AppHandle, suspended: bool) -> Result<(), String> {
+    use tauri::Manager;
+    app.state::<crate::HotkeySuspended>()
+        .0
+        .store(suspended, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// 当前配置的快捷键是否真的注册上了。
+///
+/// 启动阶段注册失败只会打日志（不能因为一个键被占用就让应用起不来），
+/// 设置页靠这个把「没生效」明明白白显示出来。未配置（空串）视为正常。
+#[tauri::command]
+pub fn launcher_shortcut_active(app: AppHandle) -> Result<bool, String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let cfg = crate::config::load_launcher(&app)?;
+    if cfg.shortcut.trim().is_empty() {
+        return Ok(true);
+    }
+    Ok(app.global_shortcut().is_registered(cfg.shortcut.as_str()))
+}
+
+#[tauri::command]
+pub fn hide_launcher(app: AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("launcher") {
+        let _ = w.hide();
+    }
+    Ok(())
+}
+
+/// 取磁贴目标的系统真实图标，返回 `data:image/png;base64,...`；取不到则返回 null，
+/// 由前端回落到内置色块样式（普通文件设计上就走色块，见前端 wantsSystemIcon）。
+///
+/// 放到独立线程执行：图标提取需要 COM，而线程公寓要么 STA 要么 MTA、会跟着线程走，
+/// 不能借命令所在线程临时切换。
+#[tauri::command]
+pub fn file_icon(path: String, size: Option<u32>) -> Result<Option<String>, String> {
+    let px = size.unwrap_or(96).clamp(16, 256) as i32;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::sys::icon_data_url(&path, px));
+    });
+    Ok(rx
+        .recv_timeout(std::time::Duration::from_secs(8))
+        .unwrap_or(None))
+}
+
+#[derive(serde::Serialize)]
+pub struct ProbeResult {
+    pub kind: String,
+    pub name: String,
+    pub target: String,
+}
+
+#[tauri::command]
+pub fn probe_path(path: String) -> Result<ProbeResult, String> {
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err(format!("路径不存在: {path}"));
+    }
+    let file_name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.clone());
+    let name = if p.is_dir() {
+        file_name.clone()
+    } else {
+        p.file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(file_name)
+    };
+    let kind = if p.is_dir() {
+        "folder"
+    } else {
+        match p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_lowercase())
+            .as_deref()
+        {
+            Some("exe") | Some("lnk") | Some("url") | Some("bat") | Some("cmd") => "app",
+            _ => "file",
+        }
+    };
+    Ok(ProbeResult {
+        kind: kind.to_string(),
+        name,
+        target: path,
+    })
+}

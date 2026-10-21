@@ -1,0 +1,213 @@
+html,
+body,
+#dock-app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+}
+
+.dock-root {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+/* 右键重命名：输入框悬浮在 Dock 窗口顶部空档（不占面板空间，也不会被窗口裁掉） */
+.dock-rename {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  z-index: 20;
+}
+
+.dock-rename-input {
+  width: 200px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(22, 119, 255, 0.65);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.96);
+  color: #1f1f1f;
+  font-size: 13px;
+  outline: none;
+  box-shadow: 0 4px 14px rgba(22, 30, 60, 0.18);
+}
+
+.dock-notice {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  z-index: 30;
+}
+
+/* 右键菜单：横条贴在 Dock 面板上沿之上 */
+.dock-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  z-index: 25;
+}
+
+.dock-menu-bar {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  box-shadow: 0 8px 22px rgba(22, 30, 60, 0.18);
+}
+
+.dock-menu-item {
+  border: 0;
+  background: transparent;
+  padding: 4px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: #262626;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+.dock-menu-item:hover {
+  background: rgba(22, 119, 255, 0.12);
+  color: #1677ff;
+}
+
+.dock-menu-item.danger:hover {
+  background: rgba(255, 59, 48, 0.14);
+  color: #cf1322;
+}
+
+.dock-panel {
+  padding: 6px 10px 4px;
+  /* 12px：液态变体的深色投影外延 3+9=12，窗口边界外像素会被裁掉，
+   * 这个下边距正好装下投影，不会切出硬边（改投影数值时同步这里） */
+  margin-bottom: 12px;
+}
+
+
+.strip {
+  position: relative;
+}
+
+.tile {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transform-origin: center bottom;
+  user-select: none;
+  touch-action: none;
+  /* 换位时平滑滑动。left 只随顺序变化（槽位中心与指针无关，放大只改 scale），
+     所以这里加过渡不会拖慢放大效果 */
+  transition:
+    left 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.15s ease;
+}
+
+.tile::after {
+  content: attr(data-name);
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  transform: translateX(-50%) scale(calc(1 / var(--s, 1)));
+  transform-origin: center bottom;
+  background: rgba(20, 20, 22, 0.82);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 3px 9px;
+  border-radius: 6px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+
+.tile:hover::after {
+  opacity: 1;
+}
+
+/* 拖拽排序反馈 */
+.tile.dragging {
+  opacity: 0.35;
+}
+
+.tile.drag-over::before {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border-radius: 12px;
+  border: 2px dashed rgba(22, 119, 255, 0.8);
+  background: rgba(22, 119, 255, 0.1);
+  pointer-events: none;
+}
+
+.tile-fixed {
+  width: 100%;
+  height: 100%;
+  color: #1677ff;
+}
+
+.tile-fixed svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.tile-icon {
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+.tile-ext {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+/* 网站磁贴：色块上放一个地球 emoji（比 "WEB" 字样更直观） */
+.tile-web {
+  font-size: 20px;
+  line-height: 1;
+}
+
+/* 系统真实图标：铺满磁贴，带一点点投影让它在玻璃上“立”起来 */
+.tile-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.26));
+}

@@ -1,0 +1,844 @@
+//! 随记（Quick Capture）：**一个面板装多条笔记**，窗口 label 固定 `memo-notes`。
+//!
+//! 交互（对照 DeskBox 的 Quick Capture）：
+//! - **列表**：每条一行，显示更新时间 + 两三行正文预览；点进去是编辑视图。
+//!   **新增就在列表里**：点「＋ 添加随记」在顶部插一张草稿卡片就地写，不切页。
+//! - **编辑**：顶部 `← 返回 / 复制 / 删除`，下面是富文本工具栏 + 编辑区，输入防抖 600ms 落盘。
+//! - 窗口双状态：常驻（pinned，贴桌面层扛 Win+D、头部拖动 + 吸附）/ 隐藏（hidden，
+//!   **整个窗口挪到屏幕上方之外，屏幕上一点边都不留**（老版 QQ 的贴边隐藏）；
+//!   鼠标撞到屏幕顶部、横坐标落在面板那一段时向下滑出整块面板，指针离开再滑回去）。
+//!
+//! 持久化：`memos.json` = `{ panel, notes }`（camelCase）。
+//! **旧版是「一条备忘录一个窗口」的 `Vec<MemoCfg>`，load_store 里自动迁移**：
+//! 取第一条的几何当面板几何，各条的正文变成列表里的一条条随记。
+
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+use crate::sys;
+
+/// 单窗口：标签固定（snap.rs 按 `memo-` 前缀识别挂件，保持不变）
+const LABEL: &str = "memo-notes";
+
+/// 收起态横条高度（CSS px）。宽度跟面板宽度走（见 tab_rect），不再固定。
+/// 改这里要同步前端 MemoApp 的 TAB_H / memo.css 的 .memo-tab。
+const TAB_H: f64 = 14.0;
+/// 横条最小宽度，同时也是窗口 min_inner_size 的宽（否则系统不让缩这么窄）
+const TAB_MIN_W: f64 = 160.0;
+/// 面板默认尺寸
+const DEFAULT_W: f64 = 320.0;
+const DEFAULT_H: f64 = 460.0;
+
+#[derive(Clone, Debug)]
+struct WatchState {
+    mode: String,
+    expanded: bool,
+    last_action: Instant,
+    /// 启动亮相：这段时间内不判「指针离开」，让面板先停一会儿再收回
+    grace: Option<Instant>,
+}
+
+static WATCH: LazyLock<Mutex<WatchState>> = LazyLock::new(|| {
+    Mutex::new(WatchState {
+        mode: "pinned".into(),
+        expanded: false,
+        last_action: Instant::now() - Duration::from_secs(5),
+        grace: None,
+    })
+});
+/// 暂停自动展开/收回判定（凸起拖动、刚展开的冷静期、输入期间）
+static PAUSE_UNTIL: LazyLock<Mutex<Option<Instant>>> = LazyLock::new(|| Mutex::new(None));
+
+// ---------------------------------------------------------------------------
+// 数据
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoNote {
+    pub id: String,
+    /// 富文本 HTML
+    #[serde(default)]
+    pub content: String,
+    /// 固定（列表里排在最前，DeskBox 的「固定」视图同义）
+    #[serde(default)]
+    pub pinned: bool,
+    /// 创建时间（ms）
+    #[serde(default)]
+    pub created_at: u64,
+    /// 最后修改时间（ms since epoch）
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoPanel {
+    /// 常驻态窗口左上角（CSS 逻辑 px）
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    /// "pinned" | "hidden"
+    pub mode: String,
+    /// 收起时停靠的屏幕边缘：**恒为 "top"**（老版 QQ 那样收在屏幕最上面）。
+    /// 旧版存过 "left"/"right"，load 时统一规范化成 "top"。
+    pub edge: String,
+}
+
+impl Default for MemoPanel {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            w: DEFAULT_W,
+            h: DEFAULT_H,
+            mode: "pinned".into(),
+            edge: "top".into(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoStore {
+    #[serde(default)]
+    pub panel: MemoPanel,
+    #[serde(default)]
+    pub notes: Vec<MemoNote>,
+}
+
+/// 旧格式（一窗一条）——只用于迁移，不参与写回
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OldMemo {
+    #[serde(default)]
+    x: f64,
+    #[serde(default)]
+    y: f64,
+    #[serde(default)]
+    w: f64,
+    #[serde(default)]
+    h: f64,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    content: String,
+}
+
+/// 备忘录外观设置（全局）：毛玻璃不透明度
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoSettings {
+    /// 卡片不透明度 0..100（越低越透）
+    pub glass: f64,
+}
+
+impl Default for MemoSettings {
+    fn default() -> Self {
+        Self { glass: 88.0 }
+    }
+}
+
+fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+fn store_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(config_dir(app)?.join("memos.json"))
+}
+
+fn settings_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(config_dir(app)?.join("memo.settings.json"))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 新的一条随记（创建/迁移共用）
+fn new_note(content: String) -> MemoNote {
+    let t = now_ms();
+    MemoNote { id: format!("n{t:x}"), content, pinned: false, created_at: t, updated_at: t }
+}
+
+fn load_settings(app: &AppHandle) -> MemoSettings {
+    let Ok(path) = settings_path(app) else { return MemoSettings::default() };
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(app: &AppHandle, s: &MemoSettings) -> Result<(), String> {
+    let path = settings_path(app)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(s).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 剥标签取纯文本（判空 / 复制 / 列表预览都用它）
+fn plain(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&nbsp;", " ").replace('\u{200b}', "").trim().to_string()
+}
+
+fn load_store(app: &AppHandle) -> MemoStore {
+    let Ok(path) = store_path(app) else { return MemoStore::default() };
+    let Ok(text) = std::fs::read_to_string(&path) else { return MemoStore::default() };
+    if let Ok(s) = serde_json::from_str::<MemoStore>(&text) {
+        let mut s = s;
+        if s.panel.w < 120.0 || s.panel.h < 120.0 {
+            s.panel.w = DEFAULT_W;
+            s.panel.h = DEFAULT_H;
+        }
+        if s.panel.mode.is_empty() {
+            s.panel.mode = "pinned".into();
+        }
+        // 收起位置只有「屏幕顶部」一种了，旧配置的 left/right 一并规范化
+        if s.panel.edge != "top" {
+            s.panel.edge = "top".into();
+        }
+        return s;
+    }
+    // 旧格式迁移：Vec<MemoCfg>（一条一个窗口）
+    if let Ok(old) = serde_json::from_str::<Vec<OldMemo>>(&text) {
+        let panel = old.first().map_or_else(MemoPanel::default, |m| MemoPanel {
+            x: m.x,
+            y: m.y,
+            w: if m.w >= 120.0 { m.w } else { DEFAULT_W },
+            h: if m.h >= 120.0 { m.h } else { DEFAULT_H },
+            mode: if m.mode.is_empty() { "pinned".into() } else { m.mode.clone() },
+            edge: "top".into(),
+        });
+        let mut notes: Vec<MemoNote> = old
+            .iter()
+            .filter(|m| !plain(&m.content).is_empty())
+            .map(|m| new_note(m.content.clone()))
+            .collect();
+        // 每条间隔 1ms，避免 id / 排序时间全等
+        for (i, n) in notes.iter_mut().enumerate() {
+            n.id = format!("n{:x}", now_ms() + i as u64);
+            n.created_at = now_ms() + i as u64;
+            n.updated_at = now_ms() + i as u64;
+        }
+        if notes.is_empty() {
+            notes.push(new_note(String::new()));
+        }
+        return MemoStore { panel, notes };
+    }
+    MemoStore::default()
+}
+
+fn save_store(app: &AppHandle, s: &MemoStore) -> Result<(), String> {
+    let path = store_path(app)?;
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn notify(app: &AppHandle, event: &str) {
+    let _ = app.emit_to(LABEL, event, ());
+}
+
+/// 写剪贴板（CF_UNICODETEXT）。系统没装 tauri-plugin-clipboard，这里手写，
+/// 免得为一次复制多引一个插件；SetClipboardData 成功后句柄归系统所有，不能 free。
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: isize) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(fmt: u32, mem: isize) -> isize;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
+        fn GlobalLock(mem: isize) -> *mut u16;
+        fn GlobalUnlock(mem: isize) -> i32;
+        fn GlobalFree(mem: isize) -> isize;
+    }
+
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * 2;
+    unsafe {
+        if OpenClipboard(0) == 0 {
+            return Err("打开剪贴板失败（可能被其他程序占用，稍后再试）".into());
+        }
+        let _ = EmptyClipboard();
+        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if mem == 0 {
+            let _ = CloseClipboard();
+            return Err("剪贴板内存分配失败".into());
+        }
+        let p = GlobalLock(mem);
+        if p.is_null() {
+            let _ = GlobalFree(mem);
+            let _ = CloseClipboard();
+            return Err("剪贴板内存锁定失败".into());
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+        let _ = GlobalUnlock(mem);
+        if SetClipboardData(CF_UNICODETEXT, mem) == 0 {
+            let _ = GlobalFree(mem);
+            let _ = CloseClipboard();
+            return Err("写入剪贴板失败".into());
+        }
+        let _ = CloseClipboard();
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 几何
+// ---------------------------------------------------------------------------
+
+/// 主显示器工作区（逻辑 px）：(x, y, w, h, scale)
+fn work_area(app: &AppHandle) -> (f64, f64, f64, f64, f64) {
+    if let Ok(Some(m)) = app.primary_monitor() {
+        let s = m.scale_factor();
+        let p = m.position();
+        let size = m.size();
+        (
+            p.x as f64 / s,
+            p.y as f64 / s,
+            size.width as f64 / s,
+            size.height as f64 / s,
+            s,
+        )
+    } else {
+        (0.0, 0.0, 1920.0, 1080.0, 1.0)
+    }
+}
+
+/// 收起态矩形（x, y, w, h）：**整个窗口挪到屏幕上方之外**，一点边都不留
+/// （老版 QQ 的贴边隐藏就是这个观感：屏幕上光秃秃，鼠标撞到屏幕上沿才滑出来）。
+/// y = wa_y − TAB_H 让窗口底边正好压在屏幕顶边上，于是「窗口下边缘 ≤ 屏幕顶边
+/// + pad」天然就是「光标撞到屏幕顶部这一条」的命中判定。
+fn tab_rect(panel: &MemoPanel, wa_x: f64, wa_y: f64, wa_w: f64, _wa_h: f64) -> (f64, f64, f64, f64) {
+    let w = panel.w.clamp(TAB_MIN_W, wa_w.max(TAB_MIN_W));
+    let x = panel.x.clamp(wa_x, (wa_x + wa_w - w).max(wa_x));
+    (x, wa_y - TAB_H, w, TAB_H)
+}
+
+/// 常驻矩形：完整尺寸，位置由 panel.x/y 决定（可吸附到别的挂件旁）
+fn docked_rect(panel: &MemoPanel, wa_x: f64, wa_y: f64, wa_w: f64, wa_h: f64) -> (f64, f64, f64, f64) {
+    let x = panel.x.clamp(wa_x, (wa_x + wa_w - panel.w).max(wa_x));
+    let y = panel.y.clamp(wa_y, (wa_y + wa_h - panel.h).max(wa_y));
+    (x, y, panel.w, panel.h)
+}
+
+/// 隐藏态「悬停滑出」矩形：顶边钉在工作区上沿，从横条往下长出来。
+/// 横向跟横条同 x 同宽，所以动画只有「高度增长 + 无位移」，观感就是向下滑出。
+fn expanded_rect(panel: &MemoPanel, wa_x: f64, wa_y: f64, wa_w: f64, wa_h: f64) -> (f64, f64, f64, f64) {
+    let w = panel.w.clamp(TAB_MIN_W, wa_w.max(TAB_MIN_W));
+    let h = panel.h.clamp(160.0, wa_h.max(160.0));
+    let x = panel.x.clamp(wa_x, (wa_x + wa_w - w).max(wa_x));
+    (x, wa_y, w, h)
+}
+
+fn sync_watch(panel: &MemoPanel) {
+    let mut w = WATCH.lock().unwrap();
+    w.mode = panel.mode.clone();
+    if panel.mode != "hidden" {
+        w.expanded = false;
+    }
+}
+
+fn set_expanded(v: bool) {
+    let mut w = WATCH.lock().unwrap();
+    w.expanded = v;
+    w.last_action = Instant::now();
+}
+
+fn pause(ms: u64) {
+    *PAUSE_UNTIL.lock().unwrap() = Some(Instant::now() + Duration::from_millis(ms));
+}
+
+fn paused() -> bool {
+    let p = PAUSE_UNTIL.lock().unwrap();
+    p.map(|t| t > Instant::now()).unwrap_or(false)
+}
+
+// ---------------------------------------------------------------------------
+// 建窗 / 悬停监控
+// ---------------------------------------------------------------------------
+
+fn spawn_window(app: &AppHandle, panel: &MemoPanel) -> Result<(), String> {
+    if app.get_webview_window(LABEL).is_some() {
+        return Ok(());
+    }
+    let (wa_x, wa_y, wa_w, wa_h, _s) = work_area(app);
+    let (x, y, w, h) = if panel.mode == "hidden" {
+        tab_rect(panel, wa_x, wa_y, wa_w, wa_h)
+    } else {
+        docked_rect(panel, wa_x, wa_y, wa_w, wa_h)
+    };
+    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("memo.html".into()))
+        .title("随记")
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .skip_taskbar(true)
+        .resizable(true)
+        .focused(false)
+        // 最小尺寸放到横条大小，否则收起时系统不让窗口缩这么矮
+        .min_inner_size(TAB_MIN_W, TAB_H)
+        .inner_size(w, h)
+        .position(x, y)
+        .build()
+        .map_err(|e| e.to_string())?;
+    if let Some(win) = app.get_webview_window(LABEL) {
+        if let Ok(hwnd) = win.hwnd() {
+            let dv = sys::find_desktop_icon_view();
+            if dv != 0 {
+                sys::attach_to_desktop_layer(hwnd.0 as isize, dv);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 旧版 memos.json 是数组（`Vec<MemoCfg>`），新格式是对象
+fn is_legacy_store(app: &AppHandle) -> bool {
+    let Ok(path) = store_path(app) else { return false };
+    std::fs::read_to_string(&path)
+        .map(|t| t.trim_start().starts_with('['))
+        .unwrap_or(false)
+}
+
+/// setup：恢复面板窗口 + 启动边缘悬停监控
+pub fn init(app: &AppHandle) {
+    let legacy = is_legacy_store(app);
+    let mut store = load_store(app);
+    // 首次运行 / 迁移后没有条目：给一条空的，面板不至于空着
+    if store.notes.is_empty() {
+        store.notes.push(new_note(String::new()));
+        if let Err(e) = save_store(app, &store) {
+            eprintln!("[memo] seed store failed: {e}");
+        }
+    } else if legacy {
+        // 旧格式立刻按新格式落盘：否则每次 load 都会重新迁移一遍，
+        // note id / 时间每次都不一样（编辑中的条目会对不上号）
+        if let Err(e) = save_store(app, &store) {
+            eprintln!("[memo] migrate store failed: {e}");
+        }
+    }
+    sync_watch(&store.panel);
+    if let Err(e) = spawn_window(app, &store.panel) {
+        eprintln!("[memo] spawn failed: {e}");
+    }
+    let app2 = app.clone();
+    std::thread::spawn(move || watch_loop(app2));
+    // 收起态启动：先整块滑出来亮相，告诉用户它收在屏幕顶部哪一段。
+    // 不做这一步屏幕上完全是空的（一个像素都不露），用户根本不知道往哪碰。
+    // 亮相期间（2.5s）watch_loop 不收回，指针一离开就照常自己缩回去。
+    if store.panel.mode == "hidden" {
+        let app3 = app.clone();
+        std::thread::spawn(move || {
+            {
+                let mut w = WATCH.lock().unwrap();
+                w.grace = Some(Instant::now() + Duration::from_millis(2500));
+            }
+            std::thread::sleep(Duration::from_millis(120));
+            slide_impl(app3.clone(), "expand".into());
+            let _ = app3.emit_to(LABEL, "memo-expanded", ());
+        });
+    }
+}
+
+/// 光标靠近收起态凸起 → 展开；离开展开窗口 28px 以上 → 收回。
+/// 用物理像素 + 滞回阈值，避免小窗口下 pointer 事件抖动/漏报。
+fn watch_loop(app: AppHandle) {
+    loop {
+        std::thread::sleep(Duration::from_millis(55));
+        // 编辑视图里光标在窗口内，不会误收；暂停期间整体跳过
+        if paused() {
+            continue;
+        }
+        let (cx, cy) = sys::cursor_pos();
+        let (cx, cy) = (cx as f64, cy as f64);
+        let now = Instant::now();
+        let (mode, expanded, last) = {
+            let w = WATCH.lock().unwrap();
+            (w.mode.clone(), w.expanded, w.last_action)
+        };        if mode != "hidden" {
+            continue;
+        }
+        if now.duration_since(last) < Duration::from_millis(300) {
+            continue; // 动作冷却，等 tween 落地
+        }
+        let Some(win) = app.get_webview_window(LABEL) else { continue };
+        let (Ok(p), Ok(sz)) = (win.outer_position(), win.outer_size()) else { continue };
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let x0 = p.x as f64;
+        let y0 = p.y as f64;
+        let x1 = x0 + sz.width as f64;
+        let y1 = y0 + sz.height as f64;
+
+        if !expanded {
+            // 收起态：窗口整个在屏幕上方之外（y0 ≈ −14, y1 ≈ 工作区上沿），
+            // 所以这个判定等于「光标撞到屏幕顶部这一条，且横坐标落在面板那一段」。
+            // 左右放宽 6px，下方放宽 12px 作为手感容差。
+            let pad_x = 6.0 * scale;
+            let pad_y = 12.0 * scale;
+            if cx >= x0 - pad_x && cx <= x1 + pad_x && cy >= y0 - pad_y && cy <= y1 + pad_y {
+                set_expanded(true);
+                slide_impl(app.clone(), "expand".into());
+                let _ = app.emit_to(LABEL, "memo-expanded", ());
+            }
+        } else {
+            // 启动亮相期间先别收回（否则刚起来就自己缩回去，用户根本看不清它在哪）
+            let in_grace = {
+                let w = WATCH.lock().unwrap();
+                w.grace.map(|g| Instant::now() < g).unwrap_or(false)
+            };
+            if in_grace {
+                continue;
+            }
+            // 展开态：指针离开窗口 28px 以上才收回（拖边缘缩放不会被误收）
+            let m = 28.0 * scale;
+            if cx < x0 - m || cx > x1 + m || cy < y0 - m || cy > y1 + m {
+                set_expanded(false);
+                slide_impl(app.clone(), "collapse".into());
+                let _ = app.emit_to(LABEL, "memo-collapsed", ());
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// commands：数据
+// ---------------------------------------------------------------------------
+
+/// 面板 + 全部随记（前端一次拿全量）
+#[tauri::command]
+pub fn load_memo_store(app: AppHandle) -> MemoStore {
+    load_store(&app)
+}
+
+/// 设置页：只列随记
+#[tauri::command]
+pub fn list_notes(app: AppHandle) -> Vec<MemoNote> {
+    load_store(&app).notes
+}
+
+/// 新建一条（插到最前），并通知面板/设置页刷新
+#[tauri::command]
+pub fn create_note(app: AppHandle) -> Result<MemoNote, String> {
+    let mut store = load_store(&app);
+    let note = new_note(String::new());
+    store.notes.insert(0, note.clone());
+    save_store(&app, &store)?;
+    notify(&app, "memo-notes-changed");
+    Ok(note)
+}
+
+/// 固定 / 取消固定（固定的排在列表最前）
+#[tauri::command]
+pub fn pin_note(app: AppHandle, id: String, pinned: bool) -> Result<(), String> {
+    let mut store = load_store(&app);
+    let Some(n) = store.notes.iter_mut().find(|n| n.id == id) else {
+        return Err("这条随记已不存在".into());
+    };
+    n.pinned = pinned;
+    save_store(&app, &store)?;
+    notify(&app, "memo-notes-changed");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_note_content(app: AppHandle, id: String, content: String) -> Result<u64, String> {
+    let mut store = load_store(&app);
+    let Some(n) = store.notes.iter_mut().find(|n| n.id == id) else {
+        return Err("这条随记已不存在".into());
+    };
+    n.content = content;
+    n.updated_at = now_ms();
+    let ts = n.updated_at;
+    save_store(&app, &store)?;
+    Ok(ts)
+}
+
+#[tauri::command]
+pub fn delete_note(app: AppHandle, id: String) -> Result<(), String> {
+    let mut store = load_store(&app);
+    store.notes.retain(|n| n.id != id);
+    save_store(&app, &store)?;
+    notify(&app, "memo-notes-changed");
+    Ok(())
+}
+
+/// 撤回删除：把删掉的那条原样写回（DeskBox 删除后给「撤回」用的是同一个思路）
+#[tauri::command]
+pub fn restore_note(app: AppHandle, note: MemoNote) -> Result<(), String> {
+    let mut store = load_store(&app);
+    if !store.notes.iter().any(|n| n.id == note.id) {
+        store.notes.push(note);
+    }
+    save_store(&app, &store)?;
+    notify(&app, "memo-notes-changed");
+    Ok(())
+}
+
+/// 复制纯文本到剪贴板（随记的「复制」按纯文本复制，与 DeskBox 一致）
+#[tauri::command]
+pub fn copy_text(text: String) -> Result<(), String> {
+    copy_to_clipboard(&text)
+}
+
+// ---------------------------------------------------------------------------
+// commands：面板窗口
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn save_memo_panel(app: AppHandle, panel: MemoPanel) -> Result<(), String> {
+    let mut store = load_store(&app);
+    store.panel = panel.clone();
+    save_store(&app, &store)?;
+    sync_watch(&panel);
+    let _ = app.emit_to(LABEL, "memo-panel", &panel);
+    Ok(())
+}
+
+/// 设置页「显示」：窗口不在就重建；隐藏态顺带滑出
+#[tauri::command]
+pub fn show_memo_panel(app: AppHandle) {
+    let store = load_store(&app);
+    if app.get_webview_window(LABEL).is_none() {
+        // 建窗必须另起线程：Windows 上在同步命令里 build 会死锁，而
+        // `run_on_main_thread` 在主线程调用时是内联执行的（tauri-runtime-wry
+        // src/lib.rs:263-273），等于没换线程。
+        let app2 = app.clone();
+        let panel = store.panel.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = spawn_window(&app2, &panel) {
+                eprintln!("[memo] spawn failed: {e}");
+            }
+        });
+        return;
+    }
+    let Some(win) = app.get_webview_window(LABEL) else { return };
+    let _ = win.show();
+    let _ = win.set_focus();
+    if store.panel.mode == "hidden" {
+        set_expanded(true);
+        slide_impl(app.clone(), "expand".into());
+        let _ = app.emit_to(LABEL, "memo-expanded", ());
+    }
+}
+
+#[tauri::command]
+pub fn slide_memo(app: AppHandle, action: String) {
+    slide_impl(app, action);
+}
+
+/// 收起/展开：位置与尺寸一起缓动。
+/// 两端**上沿都钉在工作区顶部**（`y = wa_y`），所以动画只有「高度增长/收缩」，
+/// 观感是老版 QQ 那样「从屏幕最上面滑下来 / 缩回屏幕最上面」，不会有横向漂移。
+fn slide_impl(app: AppHandle, action: String) {
+    let Some(win) = app.get_webview_window(LABEL) else { return };
+    let mut store = load_store(&app);
+    let (wa_x, wa_y, wa_w, wa_h, scale) = work_area(&app);
+    let (Ok(p), Ok(s)) = (win.outer_position(), win.outer_size()) else { return };
+    let fx = p.x as f64 / scale;
+    let fy = p.y as f64 / scale;
+    let fw = s.width as f64 / scale;
+    let fh = s.height as f64 / scale;
+
+    let (tx, ty, tw, th) = match action.as_str() {
+        "expand" => {
+            set_expanded(true);
+            expanded_rect(&store.panel, wa_x, wa_y, wa_w, wa_h)
+        }
+        "collapse" => {
+            set_expanded(false);
+            // 收起位置 = 当前面板的横向位置（所以拖到哪就收在哪一段）
+            store.panel.edge = "top".into();
+            store.panel.x = fx.clamp(wa_x, (wa_x + wa_w - TAB_MIN_W).max(wa_x));
+            store.panel.y = wa_y;
+            // 收起瞬间以窗口真实尺寸落盘：前端 resize 保存有防抖，收起常赶在防抖前
+            if fw > TAB_MIN_W && fh > TAB_H * 2.0 {
+                store.panel.w = fw;
+                store.panel.h = fh;
+            }
+            if let Err(e) = save_store(&app, &store) {
+                eprintln!("[memo] collapse persist failed: {e}");
+            } else {
+                let _ = app.emit_to(LABEL, "memo-panel", &store.panel);
+            }
+            tab_rect(&store.panel, wa_x, wa_y, wa_w, wa_h)
+        }
+        _ => return,
+    };
+
+    let steps = 16u32;
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let e = 1.0 - (1.0 - t).powi(3); // easeOutCubic
+            let x = fx + (tx - fx) * e;
+            let y = fy + (ty - fy) * e;
+            let w = fw + (tw - fw) * e;
+            let h = fh + (th - fh) * e;
+            if let Some(w_win) = app2.get_webview_window(LABEL) {
+                let _ = w_win.set_size(tauri::PhysicalSize::new(
+                    (w * scale).round().max(1.0) as u32,
+                    (h * scale).round().max(1.0) as u32,
+                ));
+                let _ = w_win.set_position(tauri::PhysicalPosition::new(
+                    (x * scale).round() as i32,
+                    (y * scale).round() as i32,
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(14));
+        }
+        // 收/展到位后强制重绘：WebView2 的 layout viewport 异步跟 WM_SIZE，
+        // 单次重绘可能打在旧 viewport 上，补三次覆盖它追上的时刻。
+        for delay in [0u64, 100, 260] {
+            if delay > 0 {
+                std::thread::sleep(Duration::from_millis(delay));
+            }
+            if let Some(w_win) = app2.get_webview_window(LABEL) {
+                if let Ok(h) = w_win.hwnd() {
+                    crate::sys::force_redraw(h.0 as isize);
+                }
+            }
+        }
+    });
+}
+
+/// 拖动面板（常驻/展开态）：对齐吸附（与时钟/系统监控共用 snap.rs）。
+/// 隐藏态滑出时只允许左右挪，纵向始终钉在屏幕顶部。
+#[tauri::command]
+pub fn memo_drag_move(app: AppHandle, x: f64, y: f64) {
+    let Some(win) = app.get_webview_window(LABEL) else { return };
+    let store = load_store(&app);
+    let (wa_x, wa_y, wa_w, _wa_h, scale) = work_area(&app);
+    if store.panel.mode == "hidden" {
+        let w = store.panel.w.clamp(TAB_MIN_W, wa_w);
+        let nx = x.clamp(wa_x, (wa_x + wa_w - w).max(wa_x));
+        let _ = win.set_position(tauri::PhysicalPosition::new(
+            (nx * scale).round() as i32,
+            (wa_y * scale).round() as i32,
+        ));
+        return;
+    }
+    let Ok(sz) = win.outer_size() else { return };
+    let (w, h) = (sz.width as f64 / scale, sz.height as f64 / scale);
+    crate::snap::move_snapped(&app, LABEL, x, y, w, h);
+}
+
+/// 拖动结束：位置与尺寸落盘
+#[tauri::command]
+pub fn memo_drag_end(app: AppHandle) {
+    let Some(win) = app.get_webview_window(LABEL) else { return };
+    let (wa_x, wa_y, wa_w, _, scale) = work_area(&app);
+    let (Ok(p), Ok(sz)) = (win.outer_position(), win.outer_size()) else { return };
+    let mut store = load_store(&app);
+    if store.panel.mode == "hidden" {
+        // 收起态只记横向位置，纵向归顶部横条管
+        let w = store.panel.w.clamp(TAB_MIN_W, wa_w);
+        store.panel.x = (p.x as f64 / scale).clamp(wa_x, (wa_x + wa_w - w).max(wa_x));
+        store.panel.y = wa_y;
+        if let Err(e) = save_store(&app, &store) {
+            eprintln!("[memo] drag end save failed: {e}");
+        }
+        return;
+    }
+    store.panel.x = p.x as f64 / scale;
+    store.panel.y = p.y as f64 / scale;
+    store.panel.w = sz.width as f64 / scale;
+    store.panel.h = sz.height as f64 / scale;
+    if let Err(e) = save_store(&app, &store) {
+        eprintln!("[memo] drag end save failed: {e}");
+    }
+}
+
+/// 拖动收起态横条：只沿屏幕顶部左右移动（运行时，不落盘）
+#[tauri::command]
+pub fn memo_set_edge_x(app: AppHandle, x: f64) {
+    let Some(win) = app.get_webview_window(LABEL) else { return };
+    let store = load_store(&app);
+    let (wa_x, wa_y, wa_w, _, scale) = work_area(&app);
+    let w = store.panel.w.clamp(TAB_MIN_W, wa_w);
+    let x2 = x.clamp(wa_x, (wa_x + wa_w - w).max(wa_x));
+    let _ = win.set_position(tauri::PhysicalPosition::new(
+        (x2 * scale).round() as i32,
+        (wa_y * scale).round() as i32,
+    ));
+}
+
+/// 横条拖动结束：x 落盘 + 补一次重绘（连续 set_position 后可能留残缺帧）
+#[tauri::command]
+pub fn memo_commit_edge_x(app: AppHandle) {
+    let Some(win) = app.get_webview_window(LABEL) else { return };
+    let (wa_x, wa_y, wa_w, _, scale) = work_area(&app);
+    let Ok(p) = win.outer_position() else { return };
+    let mut store = load_store(&app);
+    let w = store.panel.w.clamp(TAB_MIN_W, wa_w);
+    store.panel.x = (p.x as f64 / scale).clamp(wa_x, (wa_x + wa_w - w).max(wa_x));
+    store.panel.y = wa_y;
+    if let Err(e) = save_store(&app, &store) {
+        eprintln!("[memo] commit edge x failed: {e}");
+    }
+    if let Ok(h) = win.hwnd() {
+        crate::sys::force_redraw(h.0 as isize);
+    }
+}
+
+/// 无边框窗口边缘缩放：前端热区 pointerdown 触发，进入系统原生缩放循环。
+/// dir = "e"（右缘）| "s"（底缘）| "se"（右下角）。
+#[tauri::command]
+pub fn memo_begin_resize(app: AppHandle, dir: String) {
+    if let Some(win) = app.get_webview_window(LABEL) {
+        if let Ok(h) = win.hwnd() {
+            sys::begin_window_resize(h.0 as isize, &dir);
+        }
+    }
+}
+
+/// 暂停自动展开/收回判定（凸起拖动、刚展开的冷静期、编辑中）
+#[tauri::command]
+pub fn memo_watch_pause(ms: u64) {
+    pause(ms);
+}
+
+#[tauri::command]
+pub fn load_memo_settings(app: AppHandle) -> MemoSettings {
+    load_settings(&app)
+}
+
+#[tauri::command]
+pub fn save_memo_settings(app: AppHandle, settings: MemoSettings) {
+    if let Err(e) = save_settings(&app, &settings) {
+        eprintln!("[memo] save settings failed: {e}");
+        return;
+    }
+    let _ = app.emit_to(LABEL, "memo-settings", &settings);
+}
