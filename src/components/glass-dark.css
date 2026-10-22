@@ -1,0 +1,122 @@
+/* 桌面挂件「玻璃家族」主题令牌（dock / launcher / sysmon / memo 共用）
+ *
+ * 玻璃拟态 + 亮/暗双主题。默认（无 data-theme）= 暗色（黑色主题）；
+ * `:root[data-theme="light"]` 覆盖为亮色玻璃。
+ *
+ * 每个挂件是独立窗口（独立 html 页面），令牌挂在 :root 上互不干扰；
+ * 组件里只引用变量，别写死颜色 —— 换肤/切主题只改 data-theme 一个属性即可。
+ *
+ * 强调色：暖金（暗色 #e8b56d / 亮色用更深的 #b7791f 保证白底对比度 ≥ 4.5:1）。
+ */
+:root {
+  /* ── 玻璃面（rgb 供 rgba(var(--dlg-glass-rgb), α) 组合）── */
+  --dlg-glass-rgb: 10, 10, 12;
+  --dlg-surface: rgba(10, 10, 12, 0.58);
+  --dlg-surface-strong: rgba(10, 10, 12, 0.85);
+  --dlg-surface-solid: rgba(14, 14, 18, 0.94);
+  /* 弹出菜单底板：近不透明（透明窗口上 .94 会让底下的磁贴透出来糊字） */
+  --dlg-menu-bg: rgba(20, 20, 25, 0.985);
+  --dlg-border: rgba(255, 255, 255, 0.1);
+  --dlg-border-strong: rgba(255, 255, 255, 0.18);
+  --dlg-hi: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --dlg-hi-2: inset 0 -1px 0 rgba(255, 255, 255, 0.03);
+
+  /* ── 文字三级 ── */
+  --dlg-fg: rgba(255, 255, 255, 0.92);
+  --dlg-fg-2: rgba(255, 255, 255, 0.6);
+  --dlg-fg-3: rgba(255, 255, 255, 0.38);
+
+  /* ── 强调色（暖金）── */
+  --dlg-accent: #e8b56d;
+  --dlg-accent-strong: #f0c181;
+  --dlg-accent-dim: rgba(232, 181, 109, 0.66);
+  --dlg-accent-soft: rgba(232, 181, 109, 0.15);
+  --dlg-accent-line: rgba(232, 181, 109, 0.55);
+  --dlg-on-accent: #1a1306;
+
+  /* ── 危险 / 负载语义色 ── */
+  --dlg-danger: #f87171;
+  --dlg-danger-soft: rgba(248, 113, 113, 0.16);
+  --dlg-ok: #4ade80;
+  --dlg-mid: #fbbf24;
+  --dlg-high: #f87171;
+
+  /* ── 行 / 输入区 / 轨道 ── */
+  --dlg-row: rgba(255, 255, 255, 0.06);
+  --dlg-row-hover: rgba(255, 255, 255, 0.1);
+  --dlg-field: rgba(255, 255, 255, 0.08);
+  --dlg-track: rgba(255, 255, 255, 0.1);
+  --dlg-inset-ring: rgba(255, 255, 255, 0.06);
+  --dlg-remove-bg: rgba(0, 0, 0, 0.6);
+
+  /* ── 玻璃反光 / 描边（LiquidGlass.lg-dark 用）── */
+  --dlg-glass-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(255, 255, 255, 0) 46%
+  );
+  --dlg-glass-edge: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.2) 0%,
+    rgba(255, 255, 255, 0.05) 45%,
+    rgba(255, 255, 255, 0.14) 100%
+  );
+
+  /* ── 形状与投影 ── */
+  --dlg-radius: 16px;
+  --dlg-blur: 24px;
+  --dlg-shadow: 0 2px 10px rgba(0, 0, 0, 0.4), 0 8px 22px rgba(0, 0, 0, 0.48);
+  --dlg-shadow-short: 0 1px 3px rgba(0, 0, 0, 0.45), 0 3px 8px rgba(0, 0, 0, 0.5);
+}
+
+/* ───────────────── 亮色主题 ───────────────── */
+:root[data-theme='light'] {
+  --dlg-glass-rgb: 252, 252, 254;
+  --dlg-surface: rgba(255, 255, 255, 0.62);
+  --dlg-surface-strong: rgba(255, 255, 255, 0.86);
+  --dlg-surface-solid: rgba(250, 250, 253, 0.95);
+  --dlg-menu-bg: rgba(252, 252, 255, 0.985);
+  --dlg-border: rgba(20, 20, 30, 0.1);
+  --dlg-border-strong: rgba(20, 20, 30, 0.18);
+  --dlg-hi: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --dlg-hi-2: inset 0 -1px 0 rgba(20, 20, 30, 0.05);
+
+  --dlg-fg: rgba(20, 20, 26, 0.92);
+  --dlg-fg-2: rgba(20, 20, 26, 0.6);
+  --dlg-fg-3: rgba(20, 20, 26, 0.4);
+
+  --dlg-accent: #b7791f;
+  --dlg-accent-strong: #96650f;
+  --dlg-accent-dim: rgba(183, 121, 31, 0.75);
+  --dlg-accent-soft: rgba(183, 121, 31, 0.12);
+  --dlg-accent-line: rgba(183, 121, 31, 0.5);
+  --dlg-on-accent: #ffffff;
+
+  --dlg-danger: #d92d20;
+  --dlg-danger-soft: rgba(217, 45, 32, 0.1);
+  --dlg-ok: #16a34a;
+  --dlg-mid: #d97706;
+  --dlg-high: #dc2626;
+
+  --dlg-row: rgba(20, 20, 30, 0.05);
+  --dlg-row-hover: rgba(20, 20, 30, 0.08);
+  --dlg-field: rgba(255, 255, 255, 0.7);
+  --dlg-track: rgba(20, 20, 30, 0.1);
+  --dlg-inset-ring: rgba(20, 20, 30, 0.07);
+  --dlg-remove-bg: rgba(20, 20, 26, 0.7);
+
+  --dlg-glass-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.75) 0%,
+    rgba(255, 255, 255, 0) 50%
+  );
+  --dlg-glass-edge: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.95) 0%,
+    rgba(120, 120, 140, 0.12) 45%,
+    rgba(255, 255, 255, 0.75) 100%
+  );
+
+  --dlg-shadow: 0 2px 10px rgba(30, 40, 70, 0.1), 0 8px 22px rgba(30, 40, 70, 0.14);
+  --dlg-shadow-short: 0 1px 3px rgba(30, 40, 70, 0.1), 0 3px 8px rgba(30, 40, 70, 0.12);
+}

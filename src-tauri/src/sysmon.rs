@@ -48,6 +48,23 @@ pub struct SysMonSettings {
     /// "pinned" = 常驻桌面；"hidden" = 收起到屏幕顶部之外（鼠标碰顶部滑出）
     #[serde(default = "default_mode")]
     pub mode: String,
+    /// 卡片宽（逻辑 px，**不含**投影留白）。用户可以拖边缘改，编辑器不写它。
+    #[serde(default = "default_w")]
+    pub w: f64,
+    /// 卡片高
+    #[serde(default = "default_h")]
+    pub h: f64,
+    /// 用户手动拖过尺寸（true 之后前端不再按内容自动适配，完全听用户的）
+    #[serde(default)]
+    pub custom: bool,
+}
+
+fn default_w() -> f64 {
+    260.0
+}
+
+fn default_h() -> f64 {
+    140.0
 }
 
 fn default_mode() -> String {
@@ -64,6 +81,9 @@ impl Default for SysMonSettings {
             enabled: false,
             x: -1.0,
             y: -1.0,
+            w: default_w(),
+            h: default_h(),
+            custom: false,
             size: 15.0,
             show_cpu: true,
             show_mem: true,
@@ -438,7 +458,8 @@ fn spawn_sampler(app: AppHandle) {
         let snap = sample_once();
         *LAST.lock().unwrap() = Some(snap.clone());
         use tauri::Emitter;
-        let _ = app.emit_to("sysmon", "sysmon", &snap);
+        // 全局广播：系统监控窗口与「监控格子」都要收到同一份采样
+        let _ = app.emit("sysmon", &snap);
         std::thread::sleep(std::time::Duration::from_millis(1000));
     });
 }
@@ -492,9 +513,19 @@ fn edge_flags() -> (bool, bool) {
     (e.hidden, e.expanded)
 }
 
-/// 收起态的 y：整窗挪到工作区上沿之上，底边正好压在工作区顶边（一点不露）
-fn hidden_y(wa_y: f64, h: f64) -> f64 {
-    wa_y - h
+/// 窗口四周给投影留的透明留白（CSS px）。窗口边界外的像素会被系统裁掉，
+/// 卡片外投影必须有地方落：窗口 = 卡片 + 四周 PAD。改这里要同步
+/// `src/sysmon/sysmon.css` 的 `--sysmon-gutter`。
+pub const PAD: f64 = 12.0;
+
+/// 卡片矩形 → 窗口矩形
+fn win_rect(x: f64, y: f64, w: f64, h: f64) -> (f64, f64, f64, f64) {
+    (x - PAD, y - PAD, w + PAD * 2.0, h + PAD * 2.0)
+}
+
+/// 收起态的 y（**窗口**坐标）：整窗挪到工作区上沿之上，卡片一点不露
+fn hidden_y(wa_y: f64, win_h: f64) -> f64 {
+    wa_y - win_h
 }
 
 /// 滑入 / 滑出：只动 y（尺寸不变），easeOutCubic 18 步。
@@ -514,10 +545,10 @@ fn edge_slide(app: &AppHandle, expand: bool) {
             // 不能滑回原来的常驻位置：那会让窗口停在屏幕中间，而光标还在最顶上，
             // 悬停线程立刻判成「指针离开」→ 收回 → 又判成「撞到顶部」→ 再滑出，
             // 于是出现「弹出来又消失」的无限循环。
-            wa_y
+            wa_y - PAD
         } else {
-            // 常驻：回到记下来的位置
-            s.y.clamp(wa_y, (wa_y + wa_h - fh).max(wa_y))
+            // 常驻：回到记下来的位置（s.y 是卡片坐标）
+            (s.y - PAD).clamp(wa_y - PAD, (wa_y + wa_h - fh).max(wa_y) - PAD)
         }
     } else {
         hidden_y(wa_y, fh)
@@ -564,10 +595,11 @@ fn spawn_watch(app: AppHandle) {
         }
         let (Ok(p), Ok(sz)) = (win.outer_position(), win.outer_size()) else { continue };
         let scale = win.scale_factor().unwrap_or(1.0);
-        let x0 = p.x as f64;
-        let y0 = p.y as f64;
-        let x1 = x0 + sz.width as f64;
-        let y1 = y0 + sz.height as f64;
+        let g = PAD * scale;
+        let x0 = p.x as f64 + g;
+        let y0 = p.y as f64 + g;
+        let x1 = p.x as f64 + sz.width as f64 - g;
+        let y1 = p.y as f64 + sz.height as f64 - g;
         let (cx, cy) = crate::sys::cursor_pos();
         let (cx, cy) = (cx as f64, cy as f64);
 
@@ -601,25 +633,28 @@ pub fn spawn(app: &AppHandle, s: &SysMonSettings) -> Result<(), String> {
         return Ok(());
     }
     let (wa_x, wa_y, _wa_w, _wa_h) = work_area(app);
-    let (x, y) = if s.mode == "hidden" {
-        // 收起态：直接建在工作区上方之外（高度先按默认估，前端报真实尺寸后会重贴底边）
-        (if s.x >= 0.0 { s.x } else { wa_x + 40.0 }, hidden_y(wa_y, DEFAULT_H))
+    let (cx, cy) = if s.mode == "hidden" {
+        // 收起态：卡片贴在工作区上方之外（高度先按默认估，前端报真实尺寸后会重贴底边）
+        (if s.x >= 0.0 { s.x } else { wa_x + 40.0 }, hidden_y(wa_y, DEFAULT_H + PAD * 2.0) + PAD)
     } else if s.x >= 0.0 && s.y >= 0.0 {
         (s.x, s.y)
     } else {
         (wa_x + 40.0, wa_y + 60.0)
     };
+    let cw = if s.w > 100.0 { s.w } else { default_w() };
+    let ch = if s.h > 80.0 { s.h } else { default_h() };
+    let (x, y, w0, h0) = win_rect(cx, cy, cw, ch);
     WebviewWindowBuilder::new(app, "sysmon", WebviewUrl::App("sysmon.html".into()))
         .title("系统监控")
         .decorations(false)
         .transparent(true)
         .shadow(false)
         .skip_taskbar(true)
-        .resizable(false)
+        .resizable(true)
         // 桌面层：与 Dock / 时钟一致，会被普通窗口盖住
         .always_on_bottom(true)
         .focused(false)
-        .inner_size(260.0, 140.0)
+        .inner_size(w0, h0)
         .position(x, y)
         .build()
         .map_err(|e| e.to_string())?;
@@ -675,7 +710,12 @@ pub fn load_sysmon_settings(app: AppHandle) -> SysMonSettings {
 pub fn save_sysmon_settings(app: AppHandle, mut settings: SysMonSettings) {
     // mode 只有 sysmon_set_mode 能改：设置页里的 mon.mode 可能是打开页面时的旧值，
     // 用户拖个字号就把它写回去会把「收起」状态冲掉
-    settings.mode = load(&app).mode;
+    let prev = load(&app);
+    settings.mode = prev.mode;
+    // 尺寸由窗口自己管（设置页没有这两项，别用默认值把头两次拖出来的尺寸冲掉）
+    settings.w = prev.w;
+    settings.h = prev.h;
+    settings.custom = prev.custom;
     if let Err(e) = save(&app, &settings) {
         eprintln!("[sysmon] save settings failed: {e}");
         return;
@@ -717,14 +757,15 @@ pub fn set_sysmon_enabled(app: AppHandle, enabled: bool) {
                     .outer_size()
                     .map(|z| z.height as f64 / scale)
                     .unwrap_or(DEFAULT_H);
-                let x = if s2.x >= 0.0 { s2.x } else { wa_x + 40.0 };
-                let y = if s2.mode == "hidden" {
-                    hidden_y(wa_y, h)
+                let cx = if s2.x >= 0.0 { s2.x } else { wa_x + 40.0 };
+                let cy = if s2.mode == "hidden" {
+                    hidden_y(wa_y, h) + PAD
                 } else if s2.y >= 0.0 {
                     s2.y
                 } else {
                     wa_y + 60.0
                 };
+                let (x, y) = (cx - PAD, cy - PAD);
                 let _ = w.set_position(tauri::PhysicalPosition::new(
                     (x * scale).round() as i32,
                     (y * scale).round() as i32,
@@ -745,21 +786,68 @@ pub fn set_sysmon_enabled(app: AppHandle, enabled: bool) {
 
 #[tauri::command]
 pub fn sysmon_resize(app: AppHandle, w: f64, h: f64) {
-    let (w, h) = (w.clamp(120.0, 800.0), h.clamp(60.0, 600.0));
+    // 前端报的是**卡片**尺寸（量的 .mon）。
+    // 这里只做「内容放不下就长大」，绝不因为内容变小而缩窗口 ——
+    // 否则用户手动拖过的宽度/高度会被下一次测量立刻改回去（而且窗口一旦被缩，
+    // 「窗口 = 卡片 + 留白」是恒等式，就再也长不回来了）。
+    let (need_w, need_h) = (w.clamp(120.0, 800.0), h.clamp(60.0, 900.0));
     let Some(win) = app.get_webview_window("sysmon") else { return };
-    let _ = win.set_size(tauri::LogicalSize::new(w, h));
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let Ok(sz) = win.outer_size() else { return };
+    let cur_w = sz.width as f64 / scale - PAD * 2.0;
+    let cur_h = sz.height as f64 / scale - PAD * 2.0;
+    let nw = cur_w.max(need_w);
+    let nh = cur_h.max(need_h);
+    if (nw - cur_w).abs() < 0.5 && (nh - cur_h).abs() < 0.5 {
+        return; // 装得下，不动
+    }
+    let (ww, wh) = (nw + PAD * 2.0, nh + PAD * 2.0);
+    let _ = win.set_size(tauri::LogicalSize::new(ww, wh));
+
+    let mut s = load(&app);
+    s.w = nw;
+    s.h = nh;
+    if let Err(e) = save(&app, &s) {
+        eprintln!("[sysmon] save size failed: {e}");
+    }
+
     // 收起态（窗口整个在工作区上方之外）时，高度一变底边就不再贴着工作区上沿，
     // 会从屏幕上沿露出几个像素 —— 这里重新贴一次底边。
     let (hidden, expanded) = edge_flags();
     if hidden && !expanded {
-        let scale = win.scale_factor().unwrap_or(1.0);
         let (_, wa_y, _, _) = work_area(&app);
         if let Ok(p) = win.outer_position() {
             let _ = win.set_position(tauri::PhysicalPosition::new(
                 p.x,
-                (hidden_y(wa_y, h) * scale).round() as i32,
+                (hidden_y(wa_y, wh) * scale).round() as i32,
             ));
         }
+    }
+}
+
+/// 拖动边缘 / 右下角：交给系统原生缩放循环（拖动期间窗口自己跟手）
+#[tauri::command]
+pub fn sysmon_begin_resize(app: AppHandle, dir: String) {
+    if let Some(win) = app.get_webview_window("sysmon") {
+        if let Ok(h) = win.hwnd() {
+            crate::sys::begin_window_resize(h.0 as isize, &dir);
+        }
+    }
+}
+
+/// 手动缩放结束：把窗口尺寸（减掉投影留白）落盘
+#[tauri::command]
+pub fn sysmon_save_size(app: AppHandle) {
+    let Some(win) = app.get_webview_window("sysmon") else { return };
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let Ok(sz) = win.outer_size() else { return };
+    let mut s = load(&app);
+    s.w = (sz.width as f64 / scale - PAD * 2.0).max(120.0);
+    s.h = (sz.height as f64 / scale - PAD * 2.0).max(60.0);
+    // 手动拖过尺寸 → 以后不再按内容自动撑大（否则用户永远缩不到比内容小）
+    s.custom = true;
+    if let Err(e) = save(&app, &s) {
+        eprintln!("[sysmon] save size failed: {e}");
     }
 }
 
@@ -786,8 +874,8 @@ pub fn sysmon_set_mode(app: AppHandle, mode: String) {
     if !was_hidden || was_expanded {
         let scale = win.scale_factor().unwrap_or(1.0);
         if let Ok(p) = win.outer_position() {
-            s.x = p.x as f64 / scale;
-            s.y = p.y as f64 / scale;
+            s.x = p.x as f64 / scale + PAD;
+            s.y = p.y as f64 / scale + PAD;
         }
     }
     if let Err(e) = save(&app, &s) {
@@ -813,7 +901,7 @@ pub fn sysmon_drag_move(app: AppHandle, x: f64, y: f64) {
     let (hidden, expanded) = edge_flags();
     if hidden && expanded {
         let (_, wa_y, _, _) = work_area(&app);
-        crate::snap::move_snapped(&app, "sysmon", x, wa_y, w, h);
+        crate::snap::move_snapped(&app, "sysmon", x, wa_y - PAD, w, h);
         return;
     }
     crate::snap::move_snapped(&app, "sysmon", x, y, w, h);
@@ -829,18 +917,18 @@ pub fn sysmon_save_pos(app: AppHandle, x: f64, y: f64) {
     let mut s = load(&app);
     if hidden {
         // 收起态只记住横向位置（收到屏幕顶部哪一段），纵向恒贴顶
-        s.x = x;
+        s.x = x + PAD;
         if let Some(win) = app.get_webview_window("sysmon") {
             let scale = win.scale_factor().unwrap_or(1.0);
             let (_, wa_y, _, _) = work_area(&app);
             let _ = win.set_position(tauri::PhysicalPosition::new(
                 (x * scale).round() as i32,
-                (wa_y * scale).round() as i32,
+                ((wa_y - PAD) * scale).round() as i32,
             ));
         }
     } else {
-        s.x = x;
-        s.y = y;
+        s.x = x + PAD;
+        s.y = y + PAD;
     }
     if let Err(e) = save(&app, &s) {
         eprintln!("[sysmon] save pos failed: {e}");

@@ -20,6 +20,8 @@ interface SysMonSettings {
   showGpu: boolean
   /** 'pinned' 常驻桌面 / 'hidden' 收起到屏幕顶部之外 */
   mode?: string
+  /** 用户手动拖过尺寸：true 时不再按内容自动适配 */
+  custom?: boolean
 }
 
 interface Snapshot {
@@ -49,6 +51,7 @@ const snap = ref<Snapshot | null>(null)
 
 let moveTimer: number | undefined
 let unlistenMove: (() => void) | undefined
+let unlistenResize: (() => void) | undefined
 let unlistenData: (() => void) | undefined
 let unlistenSettings: (() => void) | undefined
 let unlistenMode: (() => void) | undefined
@@ -76,15 +79,22 @@ function level(v: number): 'ok' | 'mid' | 'high' {
   return 'ok'
 }
 
-/* ---- 尺寸跟随内容 ---- */
+/* ---- 尺寸跟随内容（**只在内容变化时**上报，绝不在窗口缩放时上报） ----
+ *
+ * 之前挂了 ResizeObserver：用户自己拖窄 → 观察器回调 → 上报「内容需要的大小」→
+ * Rust 按「只涨不缩」又把它撑回去，表现就是「拉宽再拉窄会弹回去」。
+ * 现在只报 `scrollWidth/scrollHeight`（内容真正需要的尺寸），且只在
+ * 设置变更（字号 / 显示项）时调用一次，用户手动缩放不会被覆盖。
+ */
 const cardRef = ref<HTMLElement>()
-let ro: ResizeObserver | undefined
 
 function reportSize() {
   const el = cardRef.value
   if (!el) return
-  const r = el.getBoundingClientRect()
-  void invoke('sysmon_resize', { w: Math.ceil(r.width), h: Math.ceil(r.height) })
+  void invoke('sysmon_resize', {
+    w: Math.ceil(el.scrollWidth),
+    h: Math.ceil(el.scrollHeight),
+  })
 }
 
 function nextTickSize() {
@@ -158,6 +168,21 @@ async function toggleMode() {
   }
 }
 
+/* ---- 手动缩放（右缘 / 底缘 / 右下角）：系统原生缩放循环，结束落盘 ---- */
+let sizeTimer: number | undefined
+
+function startResize(dir: 'e' | 's' | 'se') {
+  void invoke('sysmon_begin_resize', { dir })
+}
+
+function onWinResized() {
+  window.clearTimeout(sizeTimer)
+  sizeTimer = window.setTimeout(() => void invoke('sysmon_save_size'), 240)
+}
+
+/* 用户手动拖过尺寸后，不再按内容自动适配（否则永远缩不到比内容小） */
+const autoFit = ref(true)
+
 function applySettings(s: SysMonSettings) {
   if (typeof s.mode === 'string') hidden.value = s.mode === 'hidden'
   if (typeof s.size === 'number') size.value = Math.min(40, Math.max(10, s.size))
@@ -166,7 +191,8 @@ function applySettings(s: SysMonSettings) {
   showDisk.value = s.showDisk !== false
   showNet.value = s.showNet !== false
   showGpu.value = s.showGpu !== false
-  nextTickSize()
+  autoFit.value = !s.custom
+  if (autoFit.value) nextTickSize()
 }
 
 onMounted(async () => {
@@ -194,22 +220,21 @@ onMounted(async () => {
     if (typeof e.payload === 'string') hidden.value = e.payload === 'hidden'
   })
   unlistenMove = await win.listen('tauri://move', onMoved)
+  unlistenResize = await win.listen('tauri://resize', onWinResized)
+  // 首帧：只有从没手动拖过尺寸时才按内容适配一次
   requestAnimationFrame(() => {
-    reportSize()
-    if (cardRef.value) {
-      ro = new ResizeObserver(reportSize)
-      ro.observe(cardRef.value)
-    }
+    if (autoFit.value) reportSize()
   })
 })
 
 onBeforeUnmount(() => {
   window.clearTimeout(moveTimer)
+  window.clearTimeout(sizeTimer)
+  unlistenResize?.()
   unlistenMove?.()
   unlistenData?.()
   unlistenSettings?.()
   unlistenMode?.()
-  ro?.disconnect()
 })
 </script>
 
@@ -223,6 +248,11 @@ onBeforeUnmount(() => {
     @pointerup="onCardUp"
     @pointercancel="onCardUp"
   >
+    <!-- 边缘缩放热区（无边框窗口靠它进入系统原生缩放） -->
+    <div class="mon-grip g-e" @pointerdown.stop.prevent="startResize('e')" />
+    <div class="mon-grip g-s" @pointerdown.stop.prevent="startResize('s')" />
+    <div class="mon-grip g-se" title="拖动缩放" @pointerdown.stop.prevent="startResize('se')" />
+
     <div class="mon-head">
       <span class="dot"></span>
       <span>系统监控</span>

@@ -8,14 +8,39 @@ use tauri_plugin_dialog::DialogExt;
  */
 
 /// 允许进备份的配置文件白名单（同时充当导入时的防路径逃逸名单）
-const BACKUP_FILE_NAMES: [&str; 6] = [
+const BACKUP_FILE_NAMES: [&str; 8] = [
     "dock.config.json",
     "launcher.config.json",
     "memos.json",
     "memo.settings.json",
     "clock.json",
     "sysmon.json",
+    "cells.json",
+    "app.settings.json",
 ];
+
+/* ---------------- 全局主题（亮色 / 暗色） ---------------- */
+
+#[tauri::command]
+pub fn load_app_settings(app: AppHandle) -> crate::config::AppSettings {
+    crate::config::load_app_settings(&app)
+}
+
+/// 设置全局主题（`"dark"` | `"light"`）：落盘 + 广播 `theme-changed`，所有窗口即时换肤。
+/// 广播用 `app.emit`（全局），每个窗口自己监听后切 `data-theme`。
+#[tauri::command]
+pub fn set_theme(app: AppHandle, theme: String) -> Result<(), String> {
+    let mut s = crate::config::load_app_settings(&app);
+    s.theme = if theme == "light" {
+        "light".to_string()
+    } else {
+        "dark".to_string()
+    };
+    crate::config::save_app_settings(&app, &s)?;
+    crate::config::remember_theme(&s.theme);
+    let _ = app.emit("theme-changed", s.theme);
+    Ok(())
+}
 
 fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
@@ -112,8 +137,18 @@ pub fn import_configs(app: AppHandle, payload: String) -> Result<Vec<String>, St
             }
             "memos.json" => {
                 // 随记现在是单窗口多条目，导入后可直接热刷新（不用重启）
-                let _ = app.emit_to("memo-notes", "memo-notes-changed", ());
+                let _ = app.emit("memo-notes-changed", ());
                 let _ = app.emit_to("memo-notes", "memo-panel-reload", ());
+            }
+            "cells.json" => {
+                // 桌面格子：关掉旧窗口，按导入的配置重建
+                crate::cells::reload(&app);
+                let _ = app.emit("cells-changed", ());
+            }
+            "app.settings.json" => {
+                // 导入的备份里可能带主题：立即广播，所有窗口换肤
+                let theme = crate::config::load_app_settings(&app).theme;
+                let _ = app.emit("theme-changed", theme);
             }
             _ => {}
         }
@@ -522,3 +557,53 @@ pub fn probe_path(path: String) -> Result<ProbeResult, String> {
         target: path,
     })
 }
+
+
+pub struct WorkArea {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+}
+
+pub fn primary_work_area(app: &tauri::AppHandle) -> Option<WorkArea> {
+    let monitor = app.primary_monitor().ok().flatten()?;
+    let area = monitor.work_area();
+    Some(WorkArea {
+        x: area.position.x,
+        y: area.position.y,
+        width: area.size.width,
+        height: area.size.height,
+        scale: monitor.scale_factor(),
+    })
+}
+
+#[tauri::command]
+pub fn dock_resize(app: tauri::AppHandle, w: f64, h: f64) -> (f64, f64) {
+    let Some(dock) = app.get_webview_window("dock") else {
+        return (w, h);
+    };
+    let Some(area) = primary_work_area(&app) else {
+        return (w, h);
+    };
+    let scale = area.scale;
+    let (wa_x, wa_y, wa_w, wa_h) = (
+        area.x as f64,
+        area.y as f64,
+        area.width as f64,
+        area.height as f64,
+    );
+    // 全部换算成逻辑 px；两侧各留 16px 余量，高度上限取工作区的 45%
+    let max_w = (wa_w / scale - 32.0).max(200.0);
+    let max_h = (wa_h / scale * 0.45).max(120.0);
+    // 下限 800：磁贴少时 Dock 仍是原来的宽度，不会突然变窄
+    let nw = w.clamp(800.0, max_w);
+    let nh = h.clamp(80.0, max_h);
+    let _ = dock.set_size(tauri::LogicalSize::new(nw, nh));
+    let lx = wa_x / scale + (wa_w / scale - nw) / 2.0;
+    let ly = wa_y / scale + (wa_h / scale) - nh - 6.0;
+    let _ = dock.set_position(tauri::LogicalPosition::new(lx, ly));
+    (nw, nh)
+}
+

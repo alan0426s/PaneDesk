@@ -5,8 +5,65 @@ import { App } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
 import ValueSlider from '@/components/settings/ValueSlider.vue'
+import { cachedTheme, setTheme, type ThemeMode } from '@/shared/theme'
 
 const { message } = App.useApp()
+
+/* ---------------- 外观：全局主题（亮 / 暗） ----------------
+ * 单一事实来源是 Rust 的 app.settings.json；这里只负责切换。
+ * 落盘后 Rust 广播 theme-changed，本设置窗与所有桌面挂件即时换肤。 */
+const themeMode = ref<ThemeMode>(cachedTheme())
+
+async function loadTheme() {
+  try {
+    const s = await invoke<{ theme?: string }>('load_app_settings')
+    themeMode.value = s?.theme === 'light' ? 'light' : 'dark'
+  } catch (e) {
+    console.error('[settings] load theme failed', e)
+  }
+}
+
+async function onTheme(v: unknown) {
+  const t: ThemeMode = v === 'light' ? 'light' : 'dark'
+  themeMode.value = t
+  await setTheme(t)
+  message.success(t === 'dark' ? '已切换到暗色主题' : '已切换到亮色主题')
+}
+
+/* ---------------- 任务栏透明 ----------------
+ * 对 Shell_TrayWnd 注入 AccentPolicy（未文档化 API，见 src-tauri/src/taskbar.rs）。
+ * 不写注册表：Win11 忽略 TaskbarAcrylicOpacity，且注册表方案要重启 explorer，
+ * 那会重建 DefView 把所有挂件的 owner 弄丢。 */
+const taskbarOn = ref(false)
+const taskbarOpacity = ref(12)
+let tbTimer: number | undefined
+
+async function loadTaskbar() {
+  try {
+    const s = await invoke<{ transparent: boolean; opacity: number }>('taskbar_state')
+    taskbarOn.value = !!s?.transparent
+    taskbarOpacity.value = s?.opacity ?? 12
+  } catch (e) {
+    console.error('[settings] load taskbar state failed', e)
+  }
+}
+
+async function onTaskbarToggle(v: boolean) {
+  taskbarOn.value = v
+  try {
+    await invoke('set_taskbar_transparency', { enabled: v })
+    message.success(v ? '任务栏已透明' : '任务栏已恢复默认')
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
+/** 拖滑杆：本地立刻反映，停 140ms 再落盘 + 应用（和格子外观一个节奏） */
+function onTaskbarOpacity(v: number) {
+  taskbarOpacity.value = v
+  window.clearTimeout(tbTimer)
+  tbTimer = window.setTimeout(() => void invoke('set_taskbar_opacity', { opacity: v }), 140)
+}
 
 /* ---------------- 桌面时钟挂件 ----------------
  * 界面/农历算法移植自 DesktopClock（MIT）。开关走 clock.json，开即建窗、关即关窗。 */
@@ -274,7 +331,7 @@ async function onFilePick(e: Event) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadAutostart(), loadIcons(), loadClock(), loadMon()])
+  await Promise.all([loadTheme(), loadAutostart(), loadIcons(), loadClock(), loadMon(), loadTaskbar()])
   // 预填城市候选，点开下拉就能选
   searchCities('')
 })
@@ -282,13 +339,64 @@ onMounted(async () => {
 
 <template>
   <div>
+    <SettingsSection
+      title="外观"
+      desc="设置窗与桌面挂件（Dock / 桌面整理 / 系统监控 / 随记 / 时钟）共用一套主题，切换后立即生效。"
+      anchor="外观"
+    >
+      <SettingsRow
+        title="主题"
+        subtitle="暗色：近黑玻璃，适合深色壁纸；亮色：白玻璃，适合浅色壁纸。"
+      >
+        <template #lead>
+          <span class="g-lead">🎨</span>
+        </template>
+        <a-radio-group
+          :value="themeMode"
+          option-type="button"
+          button-style="solid"
+          @change="(e: any) => onTheme(e.target.value)"
+        >
+          <a-radio-button value="dark">暗色</a-radio-button>
+          <a-radio-button value="light">亮色</a-radio-button>
+        </a-radio-group>
+      </SettingsRow>
+
+      <SettingsRow
+        title="任务栏透明"
+        subtitle="让 Windows 任务栏变透明，图标直接浮在桌面上。仅支持 Windows 11。"
+      >
+        <template #lead>
+          <span class="g-lead">▤</span>
+        </template>
+        <a-switch :checked="taskbarOn" @change="(v: boolean) => onTaskbarToggle(v)" />
+      </SettingsRow>
+
+      <SettingsRow
+        v-if="taskbarOn"
+        title="任务栏不透明度"
+        :subtitle="`当前 ${Math.round(taskbarOpacity)}% —— 0% 完全透明，100% 接近系统默认`"
+      >
+        <template #lead>
+          <span class="g-lead">◐</span>
+        </template>
+        <ValueSlider
+          :value="taskbarOpacity"
+          :min="0"
+          :max="100"
+          :step="1"
+          @update:value="onTaskbarOpacity"
+        />
+      </SettingsRow>
+    </SettingsSection>
+
     <SettingsSection title="系统" desc="开机行为与桌面元素控制。">
       <SettingsRow
         title="开机自启动"
         :subtitle="
           autostart
             ? '已启用：登录 Windows 后自动运行（可在任务管理器 → 启动应用中管理）'
-            : '未启用：需要手动打开 Desk'
+            : '未启用：需要手动打开 PaneDesk'
         "
       >
         <template #lead>
@@ -457,7 +565,7 @@ onMounted(async () => {
     </SettingsSection>
 
     <SettingsSection title="关于" desc="版本与项目信息。">
-      <SettingsRow title="Desk" subtitle="Tauri 2 + Vue 3 · 桌面 Dock 与桌面整理">
+      <SettingsRow title="PaneDesk" subtitle="Tauri 2 + Vue 3 · 桌面 Dock 与桌面整理">
         <a-tag color="purple">0.1.0</a-tag>
       </SettingsRow>
     </SettingsSection>

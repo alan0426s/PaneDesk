@@ -317,31 +317,143 @@ fn desktop_icon_host() -> Result<isize, String> {
 }
 
 /// 桌面图标当前是否可见。
+// ---------------------------------------------------------------------------
+// 桌面图标显隐
+//
+// **绝对不能 ShowWindow(SHELLDLL_DefView)**：本机实测隐藏它以后整个屏幕变黑
+// —— Win11 上壁纸层和 DefView 是绑在一起的，而且我们所有挂件的 owner 就是
+// DefView（隐藏 owner 会把挂件一起藏掉）。
+//
+// 改用 Explorer 自己的「显示桌面图标」命令（WM_COMMAND 0x7402），由 shell 去
+// 切图标层的绘制，壁纸不受影响；状态从注册表 HideIcons 读（Explorer 自己写的，
+// 也是右键菜单那个开关的真实状态）。
+// 极少数环境命令没生效时，才退化到只隐藏图标列表子窗口（SysListView32）。
+// ---------------------------------------------------------------------------
+
+const WM_COMMAND: u32 = 0x0111;
+const CMD_TOGGLE_DESKTOP_ICONS: usize = 0x7402;
+const RRF_RT_REG_DWORD: u32 = 0x0010;
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegGetValueW(
+        hkey: isize,
+        subkey: *const u16,
+        value: *const u16,
+        flags: u32,
+        ty: *mut u32,
+        data: *mut c_void,
+        size: *mut u32,
+    ) -> i32;
+}
+
+/// 读 Explorer 的 HideIcons（1 = 图标已隐藏）。读不到返回 None。
+fn reg_icons_hidden() -> Option<bool> {
+    let sub = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
+    let name = wide("HideIcons");
+    let mut data: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            &mut data as *mut u32 as *mut c_void,
+            &mut size,
+        )
+    };
+    if rc == 0 {
+        Some(data != 0)
+    } else {
+        None
+    }
+}
+
+/// DefView 下的图标列表窗口（可能隔着 ShellView 一层）
+fn icon_list_window(host: isize) -> isize {
+    unsafe {
+        let cls = wide("SysListView32");
+        let direct = FindWindowExW(host, 0, cls.as_ptr(), ptr::null());
+        if direct != 0 {
+            return direct;
+        }
+        let mut child: isize = 0;
+        loop {
+            child = FindWindowExW(host, child, ptr::null(), ptr::null());
+            if child == 0 {
+                return 0;
+            }
+            let lv = FindWindowExW(child, 0, cls.as_ptr(), ptr::null());
+            if lv != 0 {
+                return lv;
+            }
+        }
+    }
+}
+
+/// 兜底修复：旧实现用 `ShowWindow(DefView, SW_HIDE)` 隐藏图标，会把整个桌面
+/// 弄黑（DefView 一藏，壁纸层和所有 owner=DefView 的挂件一起没了）。
+/// 启动时把它恢复可见 —— **显示**永远不会出问题，只修不藏。
+pub fn ensure_desktop_icon_view_visible() {
+    if let Ok(host) = desktop_icon_host() {
+        unsafe {
+            if IsWindowVisible(host) == 0 {
+                ShowWindow(host, SW_SHOW);
+            }
+        }
+    }
+}
+
 pub fn desktop_icons_visible() -> Result<bool, String> {
+    if let Some(hidden) = reg_icons_hidden() {
+        return Ok(!hidden);
+    }
     let host = desktop_icon_host()?;
-    unsafe { Ok(IsWindowVisible(host) != 0) }
+    let lv = icon_list_window(host);
+    unsafe {
+        if lv != 0 {
+            Ok(IsWindowVisible(lv) != 0)
+        } else {
+            Ok(IsWindowVisible(host) != 0)
+        }
+    }
 }
 
 /// 显隐桌面图标，返回切换后是否可见。
-///
-/// 直接对 DefView 调 ShowWindow：父是 WorkerW 或 Progman 都安全
-///（隐藏 Progman 会把整个桌面背景干掉，所以绝不能拿父窗口下手）。
 pub fn set_desktop_icons(visible: bool) -> Result<bool, String> {
     let host = desktop_icon_host()?;
-    unsafe {
-        ShowWindow(host, if visible { SW_SHOW } else { SW_HIDE });
+    let current = desktop_icons_visible()?;
+    if current == visible {
+        return Ok(visible);
     }
-    Ok(visible)
+    // 1) 首选：Explorer 自己的「显示/隐藏桌面图标」命令（不动任何窗口）
+    unsafe {
+        SendMessageW(host, WM_COMMAND, CMD_TOGGLE_DESKTOP_ICONS, 0);
+    }
+    // 命令是异步落注册表的，给 shell 一点时间再确认
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        if desktop_icons_visible().map(|v| v == visible).unwrap_or(false) {
+            return Ok(visible);
+        }
+    }
+    // 2) 兜底：只隐藏图标列表（SysListView32），不碰 DefView 本身
+    let lv = icon_list_window(host);
+    if lv != 0 {
+        unsafe {
+            ShowWindow(lv, if visible { SW_SHOW } else { SW_HIDE });
+        }
+        return Ok(visible);
+    }
+    Err("切换桌面图标失败：未找到图标列表窗口".into())
 }
 
 /// 切换桌面图标显隐，返回切换后图标是否可见。
 pub fn toggle_desktop_icons() -> Result<bool, String> {
-    let host = desktop_icon_host()?;
-    unsafe {
-        let visible = IsWindowVisible(host) != 0;
-        ShowWindow(host, if visible { SW_HIDE } else { SW_SHOW });
-        Ok(!visible)
-    }
+    let visible = desktop_icons_visible()?;
+    set_desktop_icons(!visible)
 }
 
 /// 标记为工具窗口：Windows「显示桌面」（最小化全部窗口）不会动它，也不进 Alt+Tab。

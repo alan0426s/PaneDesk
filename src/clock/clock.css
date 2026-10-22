@@ -41,10 +41,11 @@ body,
   font-size: var(--ts);
   line-height: 1;
   letter-spacing: 0.01em;
-  background: linear-gradient(180deg, #f2f2f2 0%, #fbfbfb 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  /* 实色而不用 background-clip:text 渐变文字：WebView2 上「渐变文字 + filter」
+     会把文字裁剪整个失效 —— 元素盒子被涂成一块矩形（亮色主题下是一个黑长方块，
+     2026-10-21 实测复现）。原来的渐变是 #f2f2f2→#fbfbfb，两端只差 9 级灰度，
+     实色肉眼分不出，所以直接放弃这个技巧。 */
+  color: #f2f2f2;
   filter: drop-shadow(1px 2px 1px rgba(0, 0, 0, 0.35));
 }
 .t-sec {
@@ -96,4 +97,30 @@ body,
   font-weight: 600;
   line-height: 1.3;
   white-space: nowrap;
+}
+
+/* ---- 亮色主题：深色文字 + 深金强调（白字贴浅壁纸会看不见） ---- */
+:root[data-theme='light'] .clock-card {
+  --text: #1b1b20;
+  --accent: #b7791f;
+}
+:root[data-theme='light'] .t-main {
+  color: #1b1b20;
+  filter: drop-shadow(1px 2px 1px rgba(255, 255, 255, 0.4));
+}
+:root[data-theme='light'] .t-sec {
+  color: rgba(20, 20, 26, 0.6);
+}
+:root[data-theme='light'] .clock-rule {
+  background: rgba(183, 121, 31, 0.7);
+}
+:root[data-theme='light'] .clock-date,
+:root[data-theme='light'] .clock-lunar {
+  color: rgba(20, 20, 26, 0.78);
+}
+:root[data-theme='light'] .clock-weather {
+  color: rgba(20, 20, 26, 0.64);
+}
+:root[data-theme='light'] .clock-pill {
+  background: rgba(183, 121, 31, 0.12);
 }

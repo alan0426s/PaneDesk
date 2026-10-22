@@ -1,6 +1,12 @@
 /* 随记：浅色卡片 + 列表/详情两视图 + 收起态边缘凸起 */
 
-/* 跟随窗口尺寸的基础重置：卡片 inset:0，窗口怎么缩放它就怎么变 */
+/* 与 src-tauri/src/memo.rs 的 PAD 必须一致：窗口比卡片大一圈，给外投影留地方
+   （窗口边界外的像素会被系统直接裁掉，不留这一圈阴影就会被切） */
+:root {
+  --memo-gutter: 12px;
+}
+
+/* 跟随窗口尺寸的基础重置：卡片跟着窗口缩放，但要先让出投影留白 */
 html,
 body,
 #memo-app {
@@ -14,25 +20,25 @@ body,
 
 .memo {
   position: fixed;
-  inset: 0;
+  inset: var(--memo-gutter);
   overflow: visible;
 }
 
-/* ---- 便签卡片：毛玻璃（透明度由 --memo-alpha 控制，设置页可调） ---- */
+/* ---- 便签卡片：深色玻璃（透明度由 --memo-alpha 控制，设置页可调） ---- */
 .memo-card {
   position: absolute;
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: rgba(255, 253, 244, var(--memo-alpha, 0.88));
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
-  backdrop-filter: blur(18px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.7);
+  /* 玻璃面：rgb 与 alpha 都走主题令牌，亮/暗切换由 --dlg-glass-rgb 决定；
+     不透明度仍由设置滑杆 --memo-alpha 控制。 */
+  background: rgba(var(--dlg-glass-rgb, 10, 10, 12), var(--memo-alpha, 0.88));
+  -webkit-backdrop-filter: blur(var(--dlg-blur)) saturate(140%);
+  backdrop-filter: blur(var(--dlg-blur)) saturate(140%);
+  border: 1px solid var(--dlg-border);
   border-radius: 12px;
-  box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.9),
-    0 2px 8px rgba(40, 40, 60, 0.14),
-    0 10px 26px rgba(40, 40, 60, 0.16);
+  /* short 档阴影：最大外延 3+8=11 < 12px 留白，一定不会被窗口边界切 */
+  box-shadow: var(--dlg-hi), var(--dlg-shadow-short);
   overflow: hidden;
   /* 收起/展开时随窗口尺寸一起淡入淡出，盖掉「窗口还没长宽」的那几帧 */
   transition: opacity 0.14s linear;
@@ -52,14 +58,14 @@ body,
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #f0b429;
-  box-shadow: 0 0 0 2px rgba(240, 180, 41, 0.25);
+  background: var(--dlg-accent);
+  box-shadow: 0 0 0 2px rgba(232, 181, 109, 0.25);
   flex: none;
 }
 .memo-title {
   flex: 1;
   font-size: 12px;
-  color: rgba(90, 80, 50, 0.75);
+  color: var(--dlg-fg-2);
   user-select: none;
   white-space: nowrap;
   overflow: hidden;
@@ -84,21 +90,22 @@ body,
   padding: 9px 10px;
   border: none;
   border-radius: 9px;
-  background: rgba(255, 255, 255, 0.55);
+  background: var(--dlg-row);
   font-size: 12px;
-  color: rgba(90, 80, 50, 0.7);
+  color: var(--dlg-fg-2);
   cursor: pointer;
   text-align: left;
   flex: none;
   transition: background 0.15s;
 }
 .memo-add:hover {
-  background: rgba(255, 255, 255, 0.8);
+  background: var(--dlg-row-hover);
+  color: var(--dlg-fg);
 }
 .memo-add-plus {
   font-size: 14px;
   line-height: 1;
-  color: rgba(90, 80, 50, 0.55);
+  color: var(--dlg-fg-3);
 }
 
 /* ---- 列表：卡片式条目，hover 浮出复制/固定 ---- */
@@ -122,12 +129,12 @@ body,
   padding: 8px 9px;
   margin-bottom: 5px;
   border-radius: 9px;
-  background: rgba(255, 255, 255, 0.5);
+  background: var(--dlg-row);
   cursor: pointer;
   transition: background 0.15s;
 }
 .memo-item:hover {
-  background: rgba(255, 255, 255, 0.82);
+  background: var(--dlg-row-hover);
 }
 .memo-item-main {
   flex: 1;
@@ -136,7 +143,7 @@ body,
 .memo-item-text {
   font-size: 12.5px;
   line-height: 1.5;
-  color: #3c3830;
+  color: var(--dlg-fg);
   white-space: pre-wrap;
   word-break: break-word;
   display: -webkit-box;
@@ -147,7 +154,7 @@ body,
 .memo-item-time {
   margin-top: 3px;
   font-size: 10.5px;
-  color: rgba(90, 80, 50, 0.5);
+  color: var(--dlg-fg-3);
 }
 .memo-pin-mark {
   margin-right: 4px;
@@ -155,8 +162,8 @@ body,
 }
 /* ---- 草稿卡片：「＋ 添加随记」后在列表里就地写，不切页 ---- */
 .memo-item.draft {
-  background: rgba(255, 255, 255, 0.92);
-  box-shadow: inset 0 0 0 1.5px rgba(240, 180, 41, 0.5);
+  background: var(--dlg-row-hover);
+  box-shadow: inset 0 0 0 1.5px var(--dlg-accent-line);
   cursor: text;
 }
 .memo-item.draft .memo-item-main {
@@ -192,17 +199,17 @@ body,
   overflow-y: auto;
   padding: 6px 8px;
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.62);
-  box-shadow: inset 0 0 0 1px rgba(90, 80, 50, 0.1);
+  background: var(--dlg-field);
+  box-shadow: inset 0 0 0 1px var(--dlg-inset-ring);
   font-size: 12.5px;
   line-height: 1.55;
-  color: #3c3830;
+  color: var(--dlg-fg);
   outline: none;
   word-break: break-word;
 }
 .memo-draft:empty::before {
   content: attr(data-ph);
-  color: rgba(90, 80, 50, 0.35);
+  color: var(--dlg-fg-3);
 }
 .memo-draft ul,
 .memo-draft ol {
@@ -222,8 +229,8 @@ body,
   gap: 1px;
   padding: 1px;
   border-radius: 6px;
-  background: rgba(255, 253, 244, 0.94);
-  box-shadow: 0 2px 8px rgba(40, 40, 60, 0.14);
+  background: var(--dlg-surface-solid);
+  box-shadow: var(--dlg-shadow-short);
 }
 .memo-item:hover .memo-item-ops {
   display: flex;
@@ -236,18 +243,19 @@ body,
   background: transparent;
   font-size: 11px;
   line-height: 1;
-  color: rgba(90, 80, 50, 0.7);
+  color: var(--dlg-fg-2);
   cursor: pointer;
   padding: 0;
 }
 .memo-op:hover {
-  background: rgba(90, 80, 50, 0.12);
+  background: var(--dlg-row-hover);
+  color: var(--dlg-fg);
 }
 .memo-list-empty {
   padding: 26px 10px;
   text-align: center;
   font-size: 12px;
-  color: rgba(90, 80, 50, 0.4);
+  color: var(--dlg-fg-3);
 }
 
 /* ---- 详情页 ---- */
@@ -262,7 +270,7 @@ body,
   min-width: 0;
   text-align: center;
   font-size: 10.5px;
-  color: rgba(90, 80, 50, 0.5);
+  color: var(--dlg-fg-3);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -272,12 +280,12 @@ body,
   flex: 1;
   margin: 0 10px 8px;
   padding: 9px 11px;
-  background: rgba(255, 255, 255, 0.55);
+  background: var(--dlg-field);
   border-radius: 8px;
   overflow-y: auto;
   font-size: 13px;
   line-height: 1.6;
-  color: #3c3830;
+  color: var(--dlg-fg);
   word-break: break-word;
   scrollbar-width: none;
 }
@@ -293,7 +301,7 @@ body,
   flex: none;
   padding: 0 12px 8px;
   font-size: 10.5px;
-  color: rgba(90, 80, 50, 0.42);
+  color: var(--dlg-fg-3);
   user-select: none;
 }
 
@@ -309,16 +317,17 @@ body,
   max-width: calc(100% - 24px);
   padding: 6px 10px;
   border-radius: 8px;
-  background: rgba(48, 44, 36, 0.92);
-  color: #fff;
+  background: var(--dlg-surface-solid);
+  color: var(--dlg-fg);
   font-size: 11.5px;
-  box-shadow: 0 6px 18px rgba(20, 20, 30, 0.28);
+  border: 1px solid var(--dlg-border);
+  box-shadow: var(--dlg-shadow-short);
   z-index: 20;
 }
 .memo-toast-action {
   border: none;
   background: transparent;
-  color: #ffd76a;
+  color: var(--dlg-accent);
   font-size: 11.5px;
   cursor: pointer;
   padding: 0;
@@ -337,7 +346,7 @@ body,
 }
 .memo-count {
   font-size: 11px;
-  color: rgba(90, 80, 50, 0.55);
+  color: var(--dlg-fg-3);
   margin-right: auto;
   user-select: none;
 }
@@ -347,15 +356,16 @@ body,
   padding: 0 7px;
   border: none;
   border-radius: 5px;
-  background: rgba(90, 80, 50, 0.08);
+  background: var(--dlg-row);
   font-size: 10.5px;
   line-height: 20px;
-  color: rgba(90, 80, 50, 0.7);
+  color: var(--dlg-fg-2);
   cursor: pointer;
   flex: none;
 }
 .memo-panel-toggle:hover {
-  background: rgba(90, 80, 50, 0.16);
+  background: var(--dlg-row-hover);
+  color: var(--dlg-fg);
 }
 /* 头部图标按钮：28×28，对应 DeskBox 详情页那条 QuickCaptureSharedDetailIconButtonStyle */
 .memo-iconbtn {
@@ -367,19 +377,22 @@ body,
   background: transparent;
   font-size: 13px;
   line-height: 1;
-  color: rgba(90, 80, 50, 0.7);
+  color: var(--dlg-fg-2);
   cursor: pointer;
   padding: 0;
   flex: none;
 }
 .memo-iconbtn:hover {
-  background: rgba(90, 80, 50, 0.1);
+  background: var(--dlg-row-hover);
+  color: var(--dlg-fg);
 }
 .memo-iconbtn.on {
-  background: rgba(240, 180, 41, 0.16);
+  background: var(--dlg-accent-soft);
+  color: var(--dlg-accent);
 }
 .memo-iconbtn.danger:hover {
-  background: rgba(214, 69, 69, 0.14);
+  background: var(--dlg-danger-soft);
+  color: var(--dlg-danger);
 }
 
 /* ---- 工具栏 ---- */
@@ -397,26 +410,27 @@ body,
   border-radius: 5px;
   background: transparent;
   font-size: 12px;
-  color: rgba(90, 80, 50, 0.8);
+  color: var(--dlg-fg-2);
   cursor: pointer;
   padding: 0 4px;
   line-height: 1;
 }
 .memo-tools button:hover {
-  background: rgba(90, 80, 50, 0.1);
+  background: var(--dlg-row-hover);
+  color: var(--dlg-fg);
 }
 .memo-tools .c {
   width: 14px;
   height: 14px;
   border-radius: 4px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
+  border: 1px solid var(--dlg-border-strong);
   font-size: 9px;
-  color: #5a5032;
+  color: var(--dlg-fg);
 }
 .memo-tools .sep {
   width: 1px;
   height: 14px;
-  background: rgba(90, 80, 50, 0.2);
+  background: var(--dlg-border);
   margin: 0 3px;
 }
 
@@ -425,18 +439,18 @@ body,
   flex: 1;
   margin: 0 10px 10px;
   padding: 8px 10px;
-  background: rgba(255, 255, 255, 0.55);
+  background: var(--dlg-field);
   border-radius: 8px;
   overflow-y: auto;
   font-size: 13px;
   line-height: 1.6;
-  color: #3c3830;
+  color: var(--dlg-fg);
   outline: none;
   word-break: break-word;
 }
 .memo-editor:empty::before {
   content: '记点什么…';
-  color: rgba(90, 80, 50, 0.35);
+  color: var(--dlg-fg-3);
 }
 .memo-editor ul,
 .memo-editor ol {

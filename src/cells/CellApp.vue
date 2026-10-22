@@ -1,0 +1,648 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { winListen } from '@/shared/events'
+import { lunarText } from '@/clock/lunar'
+import { useFileIcons } from '@/shared/file-icon'
+import type { Tile } from '@/shared/dock-config'
+
+/**
+ * 桌面格子：一个窗口 = 一个格子，kind 决定内容。
+ * 配置（位置/尺寸/类型）由 Rust 的 cells.rs 管，本组件只负责画 + 拖动 + 缩放。
+ */
+
+// 非 Tauri 环境（浏览器预览 / 无头截图）拿不到窗口句柄：降级成 null，只影响拖动/落盘
+const win = (() => {
+  try {
+    return getCurrentWindow()
+  } catch {
+    return null
+  }
+})()
+const params = new URLSearchParams(location.search)
+const cellId = params.get('id') ?? ''
+const kind = params.get('kind') ?? 'clock'
+
+const KIND_LABEL: Record<string, string> = {
+  clock: '时钟',
+  sysmon: '系统监控',
+  notes: '随记',
+  launcher: '整理',
+}
+const kindLabel = computed(() => KIND_LABEL[kind] ?? '格子')
+
+/* ---------------- 标题 / 展开 / 菜单 ---------------- */
+const cellName = ref('')
+const expanded = ref(false)
+const menuOpen = ref(false)
+const renaming = ref(false)
+const nameDraft = ref('')
+const nameInput = ref<HTMLInputElement | null>(null)
+
+const displayName = computed(() => cellName.value || kindLabel.value)
+
+/** 头部右侧的小字：整理格子只显示条目数（0 条时干脆不显示） */
+const hintText = computed(() => {
+  if (kind === 'launcher') return items.value.length ? `${items.value.length} 项` : ''
+  if (kind === 'notes') return ''
+  return '拖动 · 缩放'
+})
+
+/* 外观：**全局**（所有整理格子共用一套，存在 app.settings.json 的 cellLook 里） */
+const look = ref({ radius: 16, alpha: 85, blur: 24 })
+const styleVars = computed(() =>
+  // 只有整理格子吃这套外观，老的时钟/监控/随记格子保持默认
+  kind === 'launcher'
+    ? {
+        '--cell-radius': `${look.value.radius}px`,
+        '--cell-alpha': String(look.value.alpha / 100),
+        '--cell-blur': `${look.value.blur}px`,
+      }
+    : {},
+)
+
+async function loadLook() {
+  try {
+    const s = await invoke<{ cellLook?: { radius: number; alpha: number; blur: number } }>(
+      'load_app_settings',
+    )
+    if (s?.cellLook) look.value = { ...s.cellLook }
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+
+async function startRename() {
+  menuOpen.value = false
+  // 预填当前标题（自定义名为空时用默认类型名），这样不用从空白开始打
+  nameDraft.value = displayName.value
+  renaming.value = true
+  await nextTick()
+  nameInput.value?.focus()
+  nameInput.value?.select()
+}
+
+async function commitRename() {
+  if (!renaming.value) return
+  renaming.value = false
+  try {
+    cellName.value = await invoke<string>('cell_rename', { id: cellId, name: nameDraft.value.trim() })
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+
+function cancelRename() {
+  renaming.value = false
+}
+
+async function toggleLayout() {
+  menuOpen.value = false
+  const next = layout.value === 'list' ? 'grid' : 'list'
+  try {
+    layout.value = (await invoke<string>('cell_set_layout', { id: cellId, layout: next })) as
+      | 'grid'
+      | 'list'
+  } catch {
+    /* ignore */
+  }
+}
+
+async function toggleExpand() {
+  menuOpen.value = false
+  try {
+    expanded.value = await invoke<boolean>('cell_set_expanded', {
+      id: cellId,
+      expanded: !expanded.value,
+    })
+  } catch {
+    /* ignore */
+  }
+}
+
+async function addAnother() {
+  menuOpen.value = false
+  try {
+    await invoke('add_cell', { kind: 'launcher' })
+  } catch (e) {
+    console.error('[cell] add failed', e)
+  }
+}
+
+async function closeCell() {
+  menuOpen.value = false
+  try {
+    await invoke('cell_set_visible', { id: cellId, visible: false })
+  } catch (e) {
+    console.error('[cell] close failed', e)
+  }
+}
+
+/* ---------------- 时钟 ---------------- */
+const now = ref(new Date())
+let tick: number | undefined
+
+const hhmm = computed(() => {
+  const h = String(now.value.getHours()).padStart(2, '0')
+  const m = String(now.value.getMinutes()).padStart(2, '0')
+  return `${h}:${m}`
+})
+const ss = computed(() => String(now.value.getSeconds()).padStart(2, '0'))
+const dateLine = computed(() => {
+  const d = now.value
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 星期${'日一二三四五六'[d.getDay()]}`
+})
+const lunar = computed(() => lunarText(now.value))
+
+/* ---------------- 系统监控 ---------------- */
+interface Snapshot {
+  cpu: number
+  memPercent: number
+  memUsed: number
+  memTotal: number
+  diskPercent: number
+  diskUsed: number
+  diskTotal: number
+  netIn: number
+  netOut: number
+  gpu: number
+  vramUsed: number
+}
+const snap = ref<Snapshot | null>(null)
+
+function pct(v: number): string {
+  return `${Math.round(v)}%`
+}
+function gb(v: number): string {
+  return v >= 10 ? v.toFixed(1) : v.toFixed(2)
+}
+function speed(bps: number): string {
+  if (bps >= 1048576) return `${(bps / 1048576).toFixed(2)} MB/s`
+  if (bps >= 1024) return `${(bps / 1024).toFixed(0)} KB/s`
+  return `${Math.round(bps)} B/s`
+}
+function level(v: number): 'ok' | 'mid' | 'high' {
+  if (v >= 85) return 'high'
+  if (v >= 60) return 'mid'
+  return 'ok'
+}
+
+/* ---------------- 随记 ---------------- */
+interface MemoNote {
+  id: string
+  content: string
+  pinned: boolean
+  createdAt: number
+  updatedAt: number
+}
+const notes = ref<MemoNote[]>([])
+
+function plain(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, ' ')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+function preview(n: MemoNote): string {
+  const t = plain(n.content)
+  return t ? (t.length > 60 ? `${t.slice(0, 60)}…` : t) : '（空随记）'
+}
+function fmtTime(ts: number): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+async function loadNotes() {
+  try {
+    notes.value = await invoke<MemoNote[]>('list_notes')
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+async function openMemo() {
+  try {
+    await invoke('show_memo_panel')
+  } catch {
+    /* ignore */
+  }
+}
+
+/* ---------------- 整理格子（这个格子自己的内容，与桌面整理面板无关） ---------------- */
+const items = ref<Tile[]>([])
+const icons = useFileIcons(items)
+/** 磁贴排列：grid = 一块一块 / list = 成列 */
+const layout = ref<'grid' | 'list'>('grid')
+const dropOn = ref(false)
+const dropMsg = ref('')
+let dropMsgTimer: number | undefined
+
+/** 格子内的小提示（拖放结果 / 失败原因），2.4s 自动消失 */
+function flash(t: string) {
+  dropMsg.value = t
+  window.clearTimeout(dropMsgTimer)
+  dropMsgTimer = window.setTimeout(() => (dropMsg.value = ''), 2400)
+}
+
+const EXT_COLORS: Record<string, string> = {
+  exe: '#1677ff',
+  lnk: '#1677ff',
+  url: '#1677ff',
+  docx: '#2b579a',
+  xlsx: '#217346',
+  pptx: '#d4380d',
+  pdf: '#d4380d',
+  zip: '#fa8c16',
+  rar: '#fa8c16',
+  '7z': '#fa8c16',
+  png: '#722ed1',
+  jpg: '#722ed1',
+  jpeg: '#722ed1',
+  gif: '#722ed1',
+  webp: '#722ed1',
+  mp4: '#eb2f96',
+  txt: '#8c8c8c',
+  md: '#8c8c8c',
+}
+
+function extOf(target: string | undefined): string {
+  if (!target) return 'file'
+  const base = target.split(/[\\/]/).pop() ?? target
+  const idx = base.lastIndexOf('.')
+  if (idx <= 0 || idx === base.length - 1) return 'file'
+  const ext = base.slice(idx + 1).toLowerCase()
+  return ext.length <= 4 ? ext : 'file'
+}
+
+function colorOf(t: Tile): string {
+  if (t.kind === 'folder') return '#fa8c16'
+  if (t.kind === 'app') return '#1677ff'
+  if (t.kind === 'web') return '#722ed1'
+  return EXT_COLORS[extOf('target' in t ? t.target : '')] ?? '#5f5e5a'
+}
+
+function targetOf(t: Tile): string {
+  return 'target' in t ? t.target : ''
+}
+
+async function loadCell() {
+  try {
+    const all = await invoke<
+      Array<{
+        id: string
+        items?: Tile[]
+        name?: string
+        expanded?: boolean
+        layout?: string
+      }>
+    >('load_cells')
+    const me = all.find((c) => c.id === cellId)
+    items.value = me?.items ?? []
+    cellName.value = me?.name ?? ''
+    expanded.value = !!me?.expanded
+    layout.value = me?.layout === 'list' ? 'list' : 'grid'
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+
+async function addPaths(paths: string[]) {
+  if (kind !== 'launcher') return
+  if (!paths.length) {
+    // 拖的是虚拟项目（开始菜单项、网络位置等）时 CF_HDROP 里可能没有路径
+    flash('没拿到文件路径，试试从资源管理器拖')
+    return
+  }
+  try {
+    const before = items.value.length
+    const next = await invoke<Tile[]>('cell_add_items', { id: cellId, paths })
+    items.value = next
+    const added = next.length - before
+    flash(added > 0 ? `已加入 ${added} 项` : '这些已经在格子里了')
+  } catch (e) {
+    console.error('[cell] add items failed', e)
+    flash(`加入失败：${e}`)
+  }
+}
+
+async function removeItem(i: number) {
+  try {
+    items.value = await invoke<Tile[]>('cell_remove_item', { id: cellId, index: i })
+  } catch (e) {
+    console.error('[cell] remove item failed', e)
+  }
+}
+
+async function openItem(t: Tile) {
+  if (t.kind !== 'app' && t.kind !== 'file' && t.kind !== 'folder' && t.kind !== 'web') return
+  try {
+    if (t.kind === 'web') {
+      await invoke('open_url', { url: t.target, browser: t.browser ?? null })
+    } else {
+      await invoke('open_target', { target: t.target })
+    }
+  } catch (e) {
+    console.error('[cell] open failed', e)
+  }
+}
+
+/* ---------------- 拖动（与时钟/监控/随记同款指针实现 + Rust 吸附） ---------------- */
+let dragging = false
+let grabDX = 0
+let grabDY = 0
+let lastSend = 0
+// 手动双击识别：pointerdown 里 preventDefault 会吞掉原生 dblclick
+let lastTapAt = 0
+let lastTapEl: HTMLElement | null = null
+
+function onDown(e: PointerEvent) {
+  const t = e.target as HTMLElement
+  if (menuOpen.value) menuOpen.value = false
+  if (t.closest('button, input, a, select, .grip, .cell-menu')) return
+  if (t.closest('.name')) {
+    const at = performance.now()
+    if (lastTapEl === t && at - lastTapAt < 340) {
+      lastTapAt = 0
+      lastTapEl = null
+      e.preventDefault()
+      void startRename()
+      return
+    }
+    lastTapAt = at
+    lastTapEl = t
+  }
+  dragging = true
+  grabDX = e.screenX - window.screenX
+  grabDY = e.screenY - window.screenY
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  e.preventDefault()
+}
+
+function onMove(e: PointerEvent) {
+  if (!dragging) return
+  const t = performance.now()
+  if (t - lastSend < 14) return
+  lastSend = t
+  void invoke('cell_drag_move', {
+    id: cellId,
+    x: e.screenX - grabDX,
+    y: e.screenY - grabDY,
+  })
+}
+
+/** 读窗口最终位置/尺寸落盘（拖动与缩放结束共用） */
+async function saveBounds() {
+  if (!win) return
+  try {
+    const s = await win.scaleFactor()
+    const p = (await win.outerPosition()).toLogical(s)
+    const z = (await win.outerSize()).toLogical(s)
+    await invoke('cell_save_bounds', { id: cellId, x: p.x, y: p.y, w: z.width, h: z.height })
+  } catch {
+    /* ignore */
+  }
+}
+
+function onUp(e: PointerEvent) {
+  if (!dragging) return
+  dragging = false
+  try {
+    ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
+  } catch {
+    /* 已释放 */
+  }
+  void saveBounds()
+}
+
+/* ---------------- 缩放（系统原生 se 缩放，结束落盘） ---------------- */
+function startResize() {
+  void invoke('cell_begin_resize', { id: cellId })
+}
+
+let resizeTimer: number | undefined
+function onResized() {
+  window.clearTimeout(resizeTimer)
+  resizeTimer = window.setTimeout(saveBounds, 240)
+}
+
+/* ---------------- 装载 ---------------- */
+const unlisteners: Array<() => void> = []
+
+/** 注册单个监听：失败只记日志（比如窗口没被 capability 授权时会拒），别把后续全带崩 */
+async function tryWinListen<T>(ev: string, fn: (e: { payload: T }) => void) {
+  try {
+    unlisteners.push(await winListen<T>(ev, fn as never))
+  } catch (e) {
+    console.error(`[cell] listen ${ev} failed`, e)
+  }
+}
+
+onMounted(async () => {
+  if (kind === 'clock') {
+    tick = window.setInterval(() => {
+      now.value = new Date()
+    }, 250)
+  }
+  if (kind === 'sysmon') {
+    try {
+      const s = await invoke<Snapshot | null>('sysmon_snapshot')
+      if (s) snap.value = s
+    } catch {
+      /* 暂无采样 */
+    }
+    unlisteners.push(
+      await tryWinListen<Snapshot>('sysmon', (e) => {
+        if (e.payload) snap.value = e.payload
+      }),
+    )
+  }
+  if (kind === 'notes') {
+    await loadNotes()
+    await tryWinListen('memo-notes-changed', () => void loadNotes())
+  }
+  // 标题 / 展开 / 外观对所有类型都生效（老的非整理格子也能改名、调外观）
+  await loadCell()
+  await loadLook()
+  await tryWinListen<string>('cell-renamed', (e) => {
+    cellName.value = e.payload ?? ''
+  })
+  await tryWinListen<string>('cell-layout-changed', (e) => {
+    layout.value = e.payload === 'list' ? 'list' : 'grid'
+  })
+  // 全局外观广播（设置页拖动滑杆时所有整理格子一起变）
+  await tryWinListen<{ radius: number; alpha: number; blur: number }>('cell-look-changed', (e) => {
+    if (e.payload) look.value = { ...e.payload }
+  })
+
+  if (kind === 'launcher') {
+    // demo：脱离 Tauri 也能看布局（无头截图用）
+    if (params.has('demo') && !items.value.length) {
+      items.value = [
+        { kind: 'folder', name: '项目', target: 'C:\\demo\\项目' },
+        { kind: 'app', name: 'VS Code', target: 'C:\\demo\\Code.exe' },
+        { kind: 'folder', name: '截图', target: 'C:\\demo\\截图' },
+        { kind: 'app', name: 'Chrome', target: 'C:\\demo\\chrome.exe' },
+        { kind: 'file', name: '报价单', target: 'C:\\demo\\报价单.xlsx' },
+        { kind: 'web', name: 'GitHub', target: 'https://github.com' },
+      ]
+    }
+    await tryWinListen<Tile[]>('cell-items-changed', (e) => {
+      items.value = e.payload ?? []
+    })
+    // 拖文件进来加条目（Windows 上 HTML5 拖放被 Tauri 接管，只能听这些事件）
+    await tryWinListen<{ paths?: string[] }>('tauri://drag-drop', (e) => {
+      dropOn.value = false
+      void addPaths(e.payload?.paths ?? [])
+    })
+    await tryWinListen('tauri://drag-enter', () => (dropOn.value = true))
+    await tryWinListen('tauri://drag-leave', () => (dropOn.value = false))
+  }
+  if (win) unlisteners.push(await win.listen('tauri://resize', onResized))
+})
+
+onBeforeUnmount(() => {
+  window.clearInterval(tick)
+  window.clearTimeout(resizeTimer)
+  window.clearTimeout(dropMsgTimer)
+  unlisteners.forEach((off) => off())
+})
+</script>
+
+<template>
+  <div
+    class="cell"
+    :class="[`k-${kind}`, { expanded }]"
+    :style="styleVars"
+    @pointerdown="onDown"
+    @pointermove="onMove"
+    @pointerup="onUp"
+    @pointercancel="onUp"
+  >
+    <div class="cell-head">
+      <span class="dot" />
+      <input
+        v-if="renaming"
+        ref="nameInput"
+        v-model="nameDraft"
+        class="name-input"
+        spellcheck="false"
+        maxlength="24"
+        @click.stop
+        @keydown.enter="commitRename"
+        @keydown.esc="cancelRename"
+        @blur="commitRename"
+      />
+      <span v-else class="name" title="双击重命名">{{ displayName }}</span>
+      <button v-if="kind === 'notes'" class="head-btn" @click.stop="openMemo">打开</button>
+      <span v-if="hintText" class="hint">{{ hintText }}</span>
+      <button
+        class="head-menu"
+        :class="{ on: menuOpen }"
+        title="格子设置"
+        @pointerdown.stop
+        @click.stop="menuOpen = !menuOpen"
+      >
+        ⋯
+      </button>
+
+      <div v-if="menuOpen" class="cell-menu" @pointerdown.stop>
+        <button class="m-item" @click="toggleLayout">
+          {{ layout === 'list' ? '网格排列' : '列表排列' }}
+        </button>
+        <button class="m-item" @click="toggleExpand">{{ expanded ? '收起' : '展开' }}</button>
+        <button class="m-item" @click="startRename">重命名</button>
+        <button class="m-item" @click="addAnother">新增格子</button>
+        <button class="m-item danger" @click="closeCell">关闭格子</button>
+      </div>
+    </div>
+
+    <!-- 时钟 -->
+    <div v-if="kind === 'clock'" class="c-clock">
+      <div class="t">
+        {{ hhmm }}<span class="sec">{{ ss }}</span>
+      </div>
+      <div class="d">{{ dateLine }}</div>
+      <div class="l">
+        {{ lunar.text }}<span v-if="lunar.accent" class="pill">{{ lunar.accent }}</span>
+      </div>
+    </div>
+
+    <!-- 系统监控 -->
+    <div v-else-if="kind === 'sysmon'" class="c-mon">
+      <template v-if="snap">
+        <div class="mrow" :class="`lv-${level(snap.cpu)}`">
+          <div class="mline"><span>CPU</span><b>{{ pct(snap.cpu) }}</b></div>
+          <div class="bar"><i :style="{ width: `${Math.min(100, snap.cpu)}%` }" /></div>
+        </div>
+        <div class="mrow" :class="`lv-${level(snap.memPercent)}`">
+          <div class="mline"><span>内存</span><b>{{ pct(snap.memPercent) }}</b></div>
+          <div class="bar"><i :style="{ width: `${Math.min(100, snap.memPercent)}%` }" /></div>
+          <div class="mfoot">{{ gb(snap.memUsed) }} / {{ gb(snap.memTotal) }} GB</div>
+        </div>
+        <div class="mrow" :class="`lv-${level(snap.diskPercent)}`">
+          <div class="mline"><span>磁盘</span><b>{{ pct(snap.diskPercent) }}</b></div>
+          <div class="bar"><i :style="{ width: `${Math.min(100, snap.diskPercent)}%` }" /></div>
+        </div>
+        <div class="net">
+          <span>↑ {{ speed(snap.netOut) }}</span>
+          <span>↓ {{ speed(snap.netIn) }}</span>
+        </div>
+      </template>
+      <div v-else class="empty">采样中…</div>
+    </div>
+
+    <!-- 随记速览 -->
+    <div v-else-if="kind === 'notes'" class="c-notes">
+      <div v-if="!notes.length" class="empty">还没有随记</div>
+      <ul v-else>
+        <li v-for="n in notes.slice(0, 6)" :key="n.id">
+          <span class="nt">{{ preview(n) }}</span>
+          <span class="ntime">{{ fmtTime(n.updatedAt) }}</span>
+        </li>
+      </ul>
+    </div>
+
+    <!-- 整理格子：这个格子自己的内容（拖文件/文件夹进来，右键移除） -->
+    <div
+      v-else-if="kind === 'launcher'"
+      class="c-grid"
+      :class="{ 'drop-on': dropOn, list: layout === 'list' }"
+    >
+      <button
+        v-for="(t, i) in items"
+        :key="targetOf(t) || `${t.kind}-${i}`"
+        class="tile"
+        :title="`${'name' in t ? t.name : ''}\n右键移除`"
+        @click.stop="openItem(t)"
+        @contextmenu.prevent.stop="removeItem(i)"
+      >
+        <img
+          v-if="targetOf(t) && icons[targetOf(t)]"
+          class="tile-img"
+          :src="icons[targetOf(t)]"
+          alt=""
+          draggable="false"
+        />
+        <span v-else class="tile-ico" :style="{ background: colorOf(t) }">
+          <template v-if="t.kind === 'web'">🌐</template>
+          <template v-else>{{ t.kind === 'folder' ? 'DIR' : extOf(targetOf(t)) }}</template>
+        </span>
+        <span class="tile-name">{{ 'name' in t ? t.name : '' }}</span>
+      </button>
+
+      <div v-if="!items.length" class="empty grid-empty">
+        把文件 / 文件夹拖进来
+        <span>拖入即添加，右键图标移除</span>
+      </div>
+      <div v-else-if="dropOn" class="drop-tip">松手加入</div>
+      <div v-if="dropMsg" class="drop-msg">{{ dropMsg }}</div>
+    </div>
+
+    <div class="grip" title="拖动缩放" @pointerdown.stop.prevent="startResize" />
+  </div>
+</template>

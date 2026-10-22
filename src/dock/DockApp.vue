@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import LiquidGlass from '@/components/LiquidGlass.vue'
@@ -23,6 +23,23 @@ const stripRef = ref<HTMLElement>()
 
 const tiles = computed(() => config.value.tiles)
 const s = computed(() => config.value.settings)
+
+/** 可用内容宽度（CSS px）= Dock 窗口宽 − 面板左右 padding(10×2)。
+ *  由 Rust 的 dock_resize 回传的真实窗口宽度推导，被 clamp 时会自动变小。 */
+const avail = ref(760)
+
+/** 面板左右 padding + 底部 margin（与 dock.css 的 .dock-panel 保持一致） */
+const PAD_X = 20
+const PAD_Y = 22
+
+/** 内容是否超出了窗口宽度（true = 需要横向滚动） */
+const overflowing = computed(() => stripLength.value + PAD_X > avail.value)
+
+/** strip 的**可见**宽度：内容放得下就用内容宽，放不下就收到可用宽（多出来的可滚动）。
+ *  不能给 strip 固定 stripLength —— 那样它永远不会溢出自身，overflow-x 形同虚设。 */
+const stripVisibleWidth = computed(() =>
+  Math.min(stripLength.value, Math.max(60, avail.value - PAD_X)),
+)
 
 const stripLength = computed(() =>
   requiredLength(tiles.value.length, s.value.iconSize, s.value.spacing, s.value.peak),
@@ -68,6 +85,20 @@ function tileStyle(i: number) {
     zIndex: zOrder.value[i] ?? 0,
   }
 }
+
+/** 内容超出窗口时，滚轮 / 触摸板横向滚动 Dock */
+function onWheel(e: WheelEvent) {
+  const el = stripRef.value
+  if (!el || !overflowing.value) return
+  // 纵向滚动手势也转成横向滚动（触控板双指上下滑很自然）
+  const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
+  if (delta === 0) return
+  e.preventDefault()
+  el.scrollLeft += delta
+}
+
+// Vue 的 @wheel 默认 passive: true，preventDefault 会失效 → 手动绑
+let wheelBound = false
 
 function onPointerMove(e: PointerEvent) {
   if (dragIndex.value >= 0) return
@@ -360,8 +391,33 @@ async function commitRename() {
 
 let unlisten: (() => void) | undefined
 let unlistenBlur: (() => void) | undefined
+/** 把内容尺寸报给 Rust：窗口跟着变宽（下限 800、上限 = 工作区 − 32），并保持贴底居中。
+ *  Rust 回传**实际**应用的窗口宽度，前端据此知道内容是否溢出（`overflowing`）。 */
+async function reportSize() {
+  try {
+    const [w] = await invoke<[number, number]>('dock_resize', {
+      w: stripLength.value + PAD_X,
+      h: stripThickness.value + PAD_Y,
+    })
+    // 与当前 avail 差 <1px 就不更新：避免「缩小→上报→再缩小」的抖动
+    const next = Math.max(120, w - PAD_X)
+    if (Math.abs(next - avail.value) >= 1) avail.value = next
+  } catch {
+    /* 非 Tauri 环境（浏览器预览）：保持默认 760 */
+  }
+}
+
+// 磁贴数量 / 图标大小 / 间距 / 放大系数变了， Dock 尺寸就要跟着变
+watch([stripLength, stripThickness], () => void reportSize())
+
 onMounted(async () => {
+  if (stripRef.value && !wheelBound) {
+    stripRef.value.addEventListener('wheel', onWheel, { passive: false })
+    wheelBound = true
+  }
   await load()
+  // 配置读完再报一次：load() 是异步的，首帧时 tiles 还是空的
+  await reportSize()
   window.addEventListener('pointerdown', onWindowPointerDown)
   try {
     unlisten = await listen('dock-config-changed', () => {
@@ -406,12 +462,21 @@ onUnmounted(() => {
         <button class="dock-menu-item danger" @click="menuRemove">移除</button>
       </div>
     </div>
-    <!-- 经典玻璃（tooljson 生成器「经典样式」配方）；圆角固定 16 = 生成器默认 -->
-    <LiquidGlass class="dock-panel" :radius="16" :tint="glassTint" variant="classic" data-tauri-drag-region>
+    <!-- 深色玻璃（黑色主题 / 玻璃拟态）；圆角固定 16。
+         shadow="short"：Dock 窗口下方仅留 12px，深色长投影会被窗口边界裁出硬边 -->
+    <LiquidGlass
+      class="dock-panel"
+      :radius="16"
+      :tint="glassTint"
+      variant="dark"
+      shadow="short"
+      data-tauri-drag-region
+    >
       <div
         ref="stripRef"
         class="strip"
-        :style="{ width: stripLength + 'px', height: stripThickness + 'px' }"
+        :class="{ overflowing }"
+        :style="{ width: stripVisibleWidth + 'px', height: stripThickness + 'px' }"
         @pointermove="onPointerMove"
         @pointerleave="onPointerLeave"
       >

@@ -280,3 +280,125 @@ pub fn save_launcher(app: &tauri::AppHandle, cfg: &LauncherConfig) -> Result<(),
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// 应用级设置（全局主题：亮色 / 暗色）
+// ---------------------------------------------------------------------------
+
+fn default_theme() -> String {
+    "dark".to_string()
+}
+
+/// 整理格子的外观（**全局**：所有整理格子共用一套）
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CellLook {
+    /// 圆角（CSS px）
+    pub radius: f64,
+    /// 玻璃不透明度 0–100（越大越不透）
+    pub alpha: f64,
+    /// 背景模糊（CSS px）
+    pub blur: f64,
+}
+
+impl Default for CellLook {
+    fn default() -> Self {
+        Self {
+            radius: 16.0,
+            alpha: 85.0,
+            blur: 24.0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    /// `"dark"` | `"light"`
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// 整理格子外观（全局设置，格子窗口启动时读它）
+    #[serde(default)]
+    pub cell_look: CellLook,
+    /// Windows 任务栏透明（对 Shell_TrayWnd 注入 AccentPolicy，见 taskbar.rs）
+    #[serde(default)]
+    pub taskbar_transparent: bool,
+    /// 任务栏不透明度 0–100（越大越不透；0 = 完全透明）
+    #[serde(default = "default_taskbar_opacity")]
+    pub taskbar_opacity: f64,
+}
+
+fn default_taskbar_opacity() -> f64 {
+    12.0
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: default_theme(),
+            cell_look: CellLook::default(),
+            taskbar_transparent: false,
+            taskbar_opacity: default_taskbar_opacity(),
+        }
+    }
+}
+
+fn normalize_theme(v: &str) -> String {
+    if v == "light" {
+        "light".to_string()
+    } else {
+        "dark".to_string()
+    }
+}
+
+/// 主题的内存缓存。`load_app_settings` / `set_theme` 会刷新它，
+/// 只给不需要 AppHandle 的地方读（比如 taskbar 的保活线程）。
+static THEME_CACHE: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+pub fn theme_cache() -> String {
+    THEME_CACHE
+        .read()
+        .map(|t| t.clone())
+        .unwrap_or_else(|_| "dark".to_string())
+}
+
+pub fn remember_theme(theme: &str) {
+    if let Ok(mut t) = THEME_CACHE.write() {
+        *t = theme.to_string();
+    }
+}
+
+pub fn app_settings_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    use tauri::Manager;
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("app.settings.json"))
+}
+
+pub fn load_app_settings(app: &tauri::AppHandle) -> AppSettings {
+    let Ok(p) = app_settings_path(app) else {
+        return AppSettings::default();
+    };
+    std::fs::read_to_string(&p)
+        .ok()
+        .and_then(|t| serde_json::from_str::<AppSettings>(&t).ok())
+        .map(|mut s| {
+            s.theme = normalize_theme(&s.theme);
+            remember_theme(&s.theme);
+            s
+        })
+        .unwrap_or_else(|| {
+            let d = AppSettings::default();
+            remember_theme(&d.theme);
+            d
+        })
+}
+
+pub fn save_app_settings(app: &tauri::AppHandle, s: &AppSettings) -> Result<(), String> {
+    let path = app_settings_path(app)?;
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(())
+}

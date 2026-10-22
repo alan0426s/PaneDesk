@@ -28,15 +28,25 @@ const onInput = (e: Event) => emit('update:query', (e.target as HTMLInputElement
        INPUT / BUTTON 由 Tauri 自动排除，搜索框与窗口按钮不会被拖走 -->
   <header class="tb" data-tauri-drag-region="deep">
     <div class="tb-brand">
-      <span class="tb-logo">D</span>
-      <span class="tb-name">Desk</span>
+      <!-- 品牌标：D = 窗口，内部香槟金胶囊 = Dock（与 logo/ 下矢量源文件同一几何） -->
+      <span class="tb-logo" aria-hidden="true">
+        <svg viewBox="0 0 1024 1024">
+          <path
+            fill-rule="evenodd"
+            fill="currentColor"
+            d="M 344 176 H 400 A 336 336 0 0 1 400 848 H 344 A 56 56 0 0 1 288 792 V 232 A 56 56 0 0 1 344 176 Z M 400 288 A 224 224 0 0 1 400 736 Z"
+          />
+          <rect x="428" y="400" width="56" height="224" rx="28" fill="#E3B879" />
+        </svg>
+      </span>
+      <span class="tb-name">PaneDesk</span>
     </div>
 
     <div class="tb-search">
       <input
         class="tb-input"
         :value="query"
-        placeholder="搜索设置"
+        placeholder="搜索设置项（透明度 / 天气 / 快捷键…）"
         spellcheck="false"
         @input="onInput"
       />
@@ -101,15 +111,19 @@ const onInput = (e: Event) => emit('update:query', (e.target as HTMLInputElement
 }
 
 .tb-logo {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
+  width: 24px;
+  height: 24px;
+  flex: none;
   display: grid;
   place-items: center;
-  font-size: 12px;
-  font-weight: 700;
-  color: #fff;
-  background: linear-gradient(135deg, var(--accent), #6366f1);
+  /* 字母随主题走（暗底浅字 / 亮底深字），胶囊固定品牌金 */
+  color: var(--fg);
+}
+
+.tb-logo svg {
+  width: 21px;
+  height: 21px;
+  display: block;
 }
 
 .tb-name {
@@ -167,7 +181,7 @@ const onInput = (e: Event) => emit('update:query', (e.target as HTMLInputElement
   border: 0;
   padding: 0;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--line-strong);
   color: var(--fg);
   font-size: 12px;
   line-height: 1;
@@ -205,7 +219,7 @@ const onInput = (e: Event) => emit('update:query', (e.target as HTMLInputElement
 }
 
 .tb-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--bg-row);
   color: var(--fg);
 }
 

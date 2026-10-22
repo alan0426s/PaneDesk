@@ -32,8 +32,11 @@ defineProps<{
   min-height: 56px;
   padding: 10px 16px;
   border-radius: var(--r-row);
+  /* 行卡片贴在已模糊的面板之上，自身不再叠 backdrop-filter ——
+     设置页动辄几十行，每行一层实时模糊会让滚动/切页明显掉帧。 */
   background: var(--bg-row);
-  border: 1px solid transparent;
+  border: 1px solid var(--line);
+  box-shadow: var(--glass-hi);
   transition:
     background 0.14s,
     border-color 0.14s;
@@ -41,7 +44,7 @@ defineProps<{
 
 .srow:hover {
   background: var(--bg-row-hover);
-  border-color: var(--line);
+  border-color: var(--line-strong);
 }
 
 .srow-lead {

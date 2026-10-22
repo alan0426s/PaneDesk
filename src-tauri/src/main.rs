@@ -3,9 +3,11 @@
 mod commands;
 mod config;
 mod clock;
+mod cells;
 mod memo;
 mod sys;
 mod sysmon;
+mod taskbar;
 mod snap;
 // 玻璃一律走前端 CSS 毛玻璃（backdrop-filter）。
 // 截屏/折射相关源文件（wgc.rs、glass_layer.rs、glass_optics.rs）保留在磁盘上但不参与编译。
@@ -17,13 +19,6 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 
-struct WorkArea {
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-    scale: f64,
-}
 
 /// 录制快捷键期间临时停用已注册的全局快捷键 ——
 /// 否则录制时按到旧键会把面板弹出来抢焦点，录制直接断掉。
@@ -65,10 +60,17 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&quit])?;
 
-            let icon = app.default_window_icon().unwrap().clone();
+            // 托盘用独立图标：默认窗口图标是「浅底 app 图标」，压深色任务栏会看不见。
+            // tray-32.rgba 是 primary 变体（暖白 D + 金胶囊）裁到标体的裸 RGBA，
+            // 由 logo/build-icons.py 生成；用 Image::new 避免开 tauri 的 image-png feature。
+            let tray_icon = tauri::image::Image::new(
+                include_bytes!("../icons/tray-32.rgba"),
+                32,
+                32,
+            );
             TrayIconBuilder::new()
-                .icon(icon)
-                .tooltip("Desk · 双击打开设置 · 右键退出")
+                .icon(tray_icon)
+                .tooltip("PaneDesk · 双击打开设置 · 右键退出")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| {
@@ -103,11 +105,17 @@ fn main() {
             app.manage(HotkeySuspended(AtomicBool::new(false)));
             setup_launcher(app.handle());
             hide_main_instead_of_close(app.handle());
+            // 旧版「隐藏桌面图标」会把 SHELLDLL_DefView 藏起来导致整屏变黑，
+            // 启动时先无条件把它恢复可见（显示是安全操作），再建各个挂件窗口
+            sys::ensure_desktop_icon_view_visible();
+            taskbar::init(app.handle());
             spawn_dock_keeper(app.handle());
                         // 随记：按 memos.json 恢复单窗口面板（常驻/隐藏两种状态）
             memo::init(app.handle());
             // 桌面时钟挂件：按 clock.json 决定是否创建
             clock::init(app.handle());
+            // 桌面格子：按 cells.json 恢复所有可见格子（每格一个窗口）
+            cells::init(app.handle());
             // 系统监控挂件（CPU/内存/磁盘/网速）：按 sysmon.json 决定是否创建
             sysmon::init(app.handle());
 
@@ -138,6 +146,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::load_dock_config,
             commands::save_dock_config,
+            commands::dock_resize,
             commands::open_target,
             commands::open_url,
             commands::list_browsers,
@@ -153,6 +162,11 @@ fn main() {
             commands::export_configs,
             commands::export_configs_dialog,
             commands::import_configs,
+            commands::load_app_settings,
+            commands::set_theme,
+            taskbar::set_taskbar_transparency,
+            taskbar::set_taskbar_opacity,
+            taskbar::taskbar_state,
             commands::load_launcher_config,
             commands::save_launcher_config,
             commands::toggle_launcher,
@@ -187,10 +201,26 @@ fn main() {
             clock::clock_weather,
             clock::weather_search,
             clock::set_clock_city,
+            cells::load_cells,
+            cells::add_cell,
+            cells::remove_cell,
+            cells::cell_save_bounds,
+            cells::cell_drag_move,
+            cells::cell_begin_resize,
+            cells::cell_add_items,
+            cells::cell_remove_item,
+            cells::cell_clear_items,
+            cells::cell_set_layout,
+            cells::set_cell_look,
+            cells::cell_rename,
+            cells::cell_set_visible,
+            cells::cell_set_expanded,
             sysmon::load_sysmon_settings,
             sysmon::save_sysmon_settings,
             sysmon::set_sysmon_enabled,
             sysmon::sysmon_resize,
+            sysmon::sysmon_begin_resize,
+            sysmon::sysmon_save_size,
             sysmon::sysmon_save_pos,
             sysmon::sysmon_drag_move,
             sysmon::sysmon_set_mode,
@@ -200,10 +230,6 @@ fn main() {
         .expect("error while running tauri application");
 }
 
-/// 打开设置：把主窗口叫回来并让前端切到设置页。
-///
-/// 主窗口的关闭是「隐藏」而非销毁（见 `hide_main_instead_of_close`），所以这里
-/// 直接 show 即可；若它正处在最小化态则先无激活恢复。
 fn open_settings(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         if let Ok(hwnd) = w.hwnd() {
@@ -217,18 +243,6 @@ fn open_settings(app: &tauri::AppHandle) {
     }
 }
 
-fn primary_work_area(app: &tauri::AppHandle) -> Option<WorkArea> {
-    let monitor = app.primary_monitor().ok().flatten()?;
-    let area = monitor.work_area();
-    Some(WorkArea {
-        x: area.position.x,
-        y: area.position.y,
-        width: area.size.width,
-        height: area.size.height,
-        scale: monitor.scale_factor(),
-    })
-}
-
 fn position_dock(app: &tauri::AppHandle) {
     let Some(dock) = app.get_webview_window("dock") else {
         return;
@@ -239,7 +253,7 @@ fn position_dock(app: &tauri::AppHandle) {
     }
     // 常驻模式：确保窗口可交互（不穿透）
     let _ = dock.set_ignore_cursor_events(false);
-    let Some(area) = primary_work_area(app) else {
+    let Some(area) = commands::primary_work_area(app) else {
         return;
     };
     let w = 800.0 * area.scale;
@@ -265,7 +279,7 @@ pub fn place_launcher_window(
     let Some(launcher) = app.get_webview_window("launcher") else {
         return;
     };
-    let Some(area) = primary_work_area(app) else {
+    let Some(area) = commands::primary_work_area(app) else {
         return;
     };
     if !force {

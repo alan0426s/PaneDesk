@@ -224,3 +224,45 @@
 .liquid-glass.lg-classic::after {
   content: none;
 }
+
+/* ================================================================
+ * 深色玻璃变体（lg-dark）—— 玻璃拟态 / 黑色主题
+ *
+ * 桌面挂件的统一家族：近黑玻璃面 + 冷白细描边（::after 1px 渐变）+ 顶部微高光。
+ * 与基类（白色毛玻璃）的差异：面是近黑而非白、反光收敛（黑面上白色大反光会发灰）、
+ * 外投影换成纯黑深投影。
+ *
+ * alpha 映射：`var(--lg-tint) * 0.7 + 0.28` —— 让「玻璃透明度」滑杆在深色下仍有意义，
+ * 同时保证最透也不至于完全透明（否则黑面看不出玻璃质感）：tint .02→.29 / .16→.39 /
+ * .55→.665 / 1→.98。
+ *
+ * 投影外延受窗口留白约束（窗口边界外像素会被裁成硬边）：
+ *   - 默认（桌面整理面板，窗口 PADDING 36，入场下移 4）→ 8+22=30 ≤ 32 ✓
+ *   - .shadow-short（Dock 面板，窗口下方留白 12）→ 3+8=11 ≤ 12 ✓
+ * ================================================================ */
+/* 颜色全部走 glass-dark.css 的 --dlg-* 令牌：暗色近黑玻璃 / 亮色白玻璃，
+ * 切 data-theme 即换，无需改这里。alpha 映射让「玻璃透明度」滑杆在两种主题下都有效。 */
+.liquid-glass.lg-dark {
+  background: rgba(var(--dlg-glass-rgb, 10, 10, 12), calc(var(--lg-tint, 0.5) * 0.7 + 0.28));
+  -webkit-backdrop-filter: blur(var(--dlg-blur, 24px)) saturate(140%);
+  backdrop-filter: blur(var(--dlg-blur, 24px)) saturate(140%);
+  box-shadow: var(--dlg-hi), var(--dlg-hi-2), var(--dlg-shadow);
+}
+
+.liquid-glass.lg-dark.shadow-short {
+  box-shadow: var(--dlg-hi), var(--dlg-hi-2), var(--dlg-shadow-short);
+}
+
+.liquid-glass.lg-dark.no-shadow {
+  box-shadow: var(--dlg-hi), var(--dlg-hi-2);
+}
+
+/* 顶部一层微高光（暗色收着 / 亮色偏白，见令牌） */
+.liquid-glass.lg-dark::before {
+  background: var(--dlg-glass-sheen);
+}
+
+/* 1px 渐变描边（继承基类的 mask 挖空写法，只换渐变） */
+.liquid-glass.lg-dark::after {
+  background: var(--dlg-glass-edge);
+}

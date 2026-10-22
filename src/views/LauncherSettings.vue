@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
+import { winListen } from '@/shared/events'
 import { App as AntApp } from 'ant-design-vue'
 import type {
   BrowserInfo,
@@ -193,6 +193,9 @@ interface ProbeResult {
   target: string
 }
 
+/** 只在这一页可见时吃拖放（设置页被 KeepAlive 缓存，隐藏页的监听不能继续生效） */
+const pageActive = ref(true)
+
 let unlistenEnter: (() => void) | undefined
 let unlistenLeave: (() => void) | undefined
 let unlistenDropped: (() => void) | undefined
@@ -205,16 +208,26 @@ onMounted(async () => {
   } catch (e) {
     console.error('[launcher] list_browsers failed', e)
   }
-  unlistenEnter = await listen('tauri://drag-enter', () => {
+  unlistenEnter = await winListen('tauri://drag-enter', () => {
+    if (!pageActive.value) return
     dragActive.value = true
   })
-  unlistenLeave = await listen('tauri://drag-leave', () => {
+  unlistenLeave = await winListen('tauri://drag-leave', () => {
     dragActive.value = false
   })
-  unlistenDropped = await listen<{ paths?: string[] }>('tauri://drag-drop', async (e) => {
+  unlistenDropped = await winListen<{ paths?: string[] }>('tauri://drag-drop', async (e) => {
+    if (!pageActive.value) return
     dragActive.value = false
     await addPaths(e.payload?.paths ?? [])
   })
+})
+
+onActivated(() => {
+  pageActive.value = true
+})
+onDeactivated(() => {
+  pageActive.value = false
+  dragActive.value = false
 })
 
 onUnmounted(() => {

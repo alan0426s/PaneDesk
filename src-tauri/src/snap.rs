@@ -18,7 +18,24 @@ const TAB_W: f64 = 14.0;
 
 /// 可参与对齐的挂件窗口 label
 fn alignable(label: &str) -> bool {
-    label.starts_with("memo-") || label == "clock" || label == "sysmon"
+    label.starts_with("memo-")
+        || label.starts_with("cell-")
+        || label == "clock"
+        || label == "sysmon"
+}
+
+/// 窗口比可见卡片大的一圈留白（投影空间）。桌面格子的窗口含 `cells::GUTTER`，
+/// 吸附必须按「可见卡片」算，否则两个格子对齐后会多出 2×GUTTER 的视觉空隙。
+fn gutter_of(label: &str) -> f64 {
+    if label.starts_with("cell-") {
+        crate::cells::GUTTER
+    } else if label.starts_with("memo-") {
+        crate::memo::PAD
+    } else if label == "sysmon" {
+        crate::sysmon::PAD
+    } else {
+        0.0
+    }
 }
 
 fn primary_scale(app: &tauri::AppHandle) -> f64 {
@@ -48,32 +65,43 @@ pub fn snapped_position(
     let (wa_x, wa_y) = (area.position.x as f64 / scale, area.position.y as f64 / scale);
     let (wa_w, wa_h) = (area.size.width as f64 / scale, area.size.height as f64 / scale);
 
-    // 其他挂件矩形（逻辑 px）；收起态 memo（细条）跳过
+    // 自身也按可见卡片算
+    let sp = gutter_of(exclude);
+    let (sx, sy) = (x + sp, y + sp);
+    let (sw, sh) = ((w - sp * 2.0).max(1.0), (h - sp * 2.0).max(1.0));
+
+    // 其他挂件矩形（逻辑 px，已去掉各自留白）；收起态 memo（细条）跳过
     let mut others: Vec<(f64, f64, f64, f64)> = Vec::new();
     for (label, wnd) in app.webview_windows() {
         if label == exclude || !alignable(&label) {
             continue;
         }
         if let (Ok(p), Ok(s)) = (wnd.outer_position(), wnd.outer_size()) {
-            let ow = s.width as f64 / scale;
+            let op = gutter_of(&label);
+            let ow = s.width as f64 / scale - op * 2.0;
             if label.starts_with("memo-") && ow < TAB_W * 2.0 {
                 continue;
             }
-            others.push((p.x as f64 / scale, p.y as f64 / scale, ow, s.height as f64 / scale));
+            others.push((
+                p.x as f64 / scale + op,
+                p.y as f64 / scale + op,
+                ow,
+                s.height as f64 / scale - op * 2.0,
+            ));
         }
     }
 
-    let mut cx: Vec<f64> = vec![wa_x, wa_x + wa_w - w];
-    let mut cy: Vec<f64> = vec![wa_y, wa_y + wa_h - h];
+    let mut cx: Vec<f64> = vec![wa_x, wa_x + wa_w - sw];
+    let mut cy: Vec<f64> = vec![wa_y, wa_y + wa_h - sh];
     for (ox, oy, ow, oh) in &others {
         cx.push(*ox); // 左缘对齐
         cx.push(ox + ow + SPACING); // 贴目标右侧 + 间距
-        cx.push(ox - w - SPACING); // 贴目标左侧 - 间距
-        cx.push(ox + ow - w); // 右缘对齐
+        cx.push(ox - sw - SPACING); // 贴目标左侧 - 间距
+        cx.push(ox + ow - sw); // 右缘对齐
         cy.push(*oy);
         cy.push(oy + oh + SPACING);
-        cy.push(oy - h - SPACING);
-        cy.push(oy + oh - h);
+        cy.push(oy - sh - SPACING);
+        cy.push(oy + oh - sh);
     }
     let snap = |v: f64, cands: &[f64]| -> f64 {
         let mut best: Option<f64> = None;
@@ -88,7 +116,8 @@ pub fn snapped_position(
         }
         best.unwrap_or(v)
     };
-    (snap(x, &cx), snap(y, &cy))
+    // 候选是按卡片算的，返回前换算回窗口坐标
+    (snap(sx, &cx) - sp, snap(sy, &cy) - sp)
 }
 
 /// 把窗口移到吸附后的位置（物理 px 换算在这里做）

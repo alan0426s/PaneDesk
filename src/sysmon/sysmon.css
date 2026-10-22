@@ -7,9 +7,16 @@
  * --fs 为基准字号（设置可调），其余尺寸全部由它推导，改一处整体缩放。
  */
 
+/* 与 src-tauri/src/sysmon.rs 的 PAD 必须一致：窗口比卡片大一圈，给外投影留地方。
+   用 padding 而不是给 .mon 加 inset —— .mon 是内容驱动尺寸的，
+   前端靠它的 getBoundingClientRect 上报 sysmon_resize，absolute 会把它变成
+   窗口驱动，改字号就再也撑不开窗口了。 */
+:root {
+  --sysmon-gutter: 12px;
+}
+
 html,
-body,
-#sysmon-app {
+body {
   margin: 0;
   padding: 0;
   width: 100%;
@@ -19,29 +26,92 @@ body,
   user-select: none;
 }
 
-.mon {
-  --accent: #e8b56d;
-  --ok: #4ade80;
-  --mid: #fbbf24;
-  --high: #f87171;
+/* ⚠️ 留白只能加在**这一层**。html/body/#sysmon-app 三层都加会叠成 36px，
+   而 .mon 的宽度是「窗口 − 留白」，前端又拿它的 rect 去 sysmon_resize(卡片 + 24)
+   —— 多一层就是负反馈：每轮少 48px，最终缩到最小宽度（看起来"变得很窄"）。 */
+#sysmon-app {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: var(--sysmon-gutter);
+}
 
+.mon {
+  /* 语义色全部来自 glass-dark.css 的主题令牌，亮/暗主题自动切换 */
+  --accent: var(--dlg-accent);
+  --ok: var(--dlg-ok);
+  --mid: var(--dlg-mid);
+  --high: var(--dlg-high);
+
+  position: relative;
+  /* 填满窗口（窗口 = 卡片 + 留白）：尺寸完全由窗口决定，
+     内容装不下就在卡片内部滚动，而不是反过来把窗口撑大。 */
+  width: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
   gap: calc(var(--fs) * 0.34);
+  overflow-y: auto;
+  scrollbar-width: none;
   box-sizing: border-box;
   padding: calc(var(--fs) * 0.52) calc(var(--fs) * 0.54) calc(var(--fs) * 0.56);
   border-radius: calc(var(--fs) * 0.82);
-  background: rgba(19, 19, 23, 0.86);
-  border: 1px solid rgba(255, 255, 255, 0.085);
-  box-shadow:
-    0 10px 26px rgba(0, 0, 0, 0.36),
-    inset 0 1px 0 rgba(255, 255, 255, 0.07);
-  -webkit-backdrop-filter: blur(10px) saturate(120%);
-  backdrop-filter: blur(10px) saturate(120%);
+  /* 玻璃家族：玻璃面 + 细描边 + 顶部微高光（令牌见 glass-dark.css，亮/暗自动切换） */
+  background: var(--dlg-surface-strong);
+  border: 1px solid var(--dlg-border);
+  /* short 档阴影：外延 3+8=11 < 12px 留白，不会被窗口边界切 */
+  box-shadow: var(--dlg-hi), var(--dlg-shadow-short);
+  -webkit-backdrop-filter: blur(var(--dlg-blur)) saturate(140%);
+  backdrop-filter: blur(var(--dlg-blur)) saturate(140%);
   font-family: 'Microsoft YaHei UI Light', 'Microsoft YaHei Light', 'Microsoft YaHei UI',
     'Microsoft YaHei', 'Segoe UI', sans-serif;
-  color: rgba(245, 245, 248, 0.94);
+  color: var(--dlg-fg);
   cursor: default;
+}
+
+.mon::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---- 边缘缩放热区（无边框窗口靠它进入系统原生缩放循环） ---- */
+.mon-grip {
+  position: absolute;
+  z-index: 6;
+}
+
+.mon-grip.g-e {
+  top: 12px;
+  right: 0;
+  bottom: 14px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.mon-grip.g-s {
+  left: 12px;
+  right: 14px;
+  bottom: 0;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.mon-grip.g-se {
+  right: 0;
+  bottom: 0;
+  width: 15px;
+  height: 15px;
+  cursor: nwse-resize;
+  opacity: 0.28;
+  border-bottom-right-radius: calc(var(--fs) * 0.82);
+  background: repeating-linear-gradient(
+    135deg,
+    var(--dlg-fg-3) 0 1.2px,
+    transparent 1.2px 4px
+  );
+}
+
+.mon-grip.g-se:hover {
+  opacity: 0.6;
 }
 
 /* ---- 顶部标题 ---- */
@@ -59,7 +129,7 @@ body,
   height: calc(var(--fs) * 0.36);
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 9px rgba(232, 181, 109, 0.7);
+  box-shadow: 0 0 9px var(--dlg-accent-dim);
 }
 
 /* 收起 / 固定：鼠标移到卡片上才显现（常驻显示会抢注意力，也把标题条挤窄）。
@@ -75,7 +145,7 @@ body,
   font-size: calc(var(--fs) * 0.66);
   letter-spacing: 0.04em;
   line-height: 1.2;
-  color: rgba(245, 245, 248, 0.45);
+  color: var(--dlg-fg-3);
   cursor: pointer;
   opacity: 0;
   transition:
@@ -87,8 +157,8 @@ body,
   opacity: 1;
 }
 .mon-head .t:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: rgba(245, 245, 248, 0.92);
+  background: var(--dlg-row-hover);
+  color: var(--dlg-fg);
 }
 
 /* ---- 分组面板 ---- */
@@ -98,8 +168,8 @@ body,
   gap: calc(var(--fs) * 0.2);
   padding: calc(var(--fs) * 0.38) calc(var(--fs) * 0.46) calc(var(--fs) * 0.44);
   border-radius: calc(var(--fs) * 0.44);
-  background: rgba(255, 255, 255, 0.052);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+  background: var(--dlg-row);
+  box-shadow: inset 0 0 0 1px var(--dlg-inset-ring);
 }
 
 .grp-h {
@@ -133,7 +203,7 @@ body,
   white-space: nowrap;
 }
 .k {
-  color: rgba(245, 245, 248, 0.62);
+  color: var(--dlg-fg-2);
 }
 .val {
   font-variant-numeric: tabular-nums;
@@ -162,7 +232,7 @@ body,
   height: calc(var(--fs) * 0.3);
   min-height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--dlg-track);
   overflow: hidden;
 }
 .bar i {
@@ -176,7 +246,7 @@ body,
 /* 次要说明（如 10.2 / 31.9 GB） */
 .foot {
   font-size: calc(var(--fs) * 0.7);
-  color: rgba(245, 245, 248, 0.4);
+  color: var(--dlg-fg-3);
   text-align: right;
   font-variant-numeric: tabular-nums;
   line-height: 1.1;
@@ -196,7 +266,7 @@ body,
 }
 .col .ck {
   font-size: calc(var(--fs) * 0.72);
-  color: rgba(245, 245, 248, 0.46);
+  color: var(--dlg-fg-2);
 }
 .col .cv {
   font-size: calc(var(--fs) * 0.94);
@@ -208,5 +278,5 @@ body,
   text-overflow: ellipsis;
 }
 .col.up .cv {
-  color: rgba(232, 181, 109, 0.66);
+  color: var(--dlg-accent-dim);
 }

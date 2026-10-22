@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
+import { winListen } from '@/shared/events'
 import { App as AntApp } from 'ant-design-vue'
 import type { BrowserInfo, DockConfig, DockSettings, Tile } from '@/shared/dock-config'
 import { DEFAULT_DOCK_CONFIG, TILE_KINDS, normalizeUrl } from '@/shared/dock-config'
@@ -20,6 +20,12 @@ const styleDraft = ref<DockSettings>({ ...DEFAULT_DOCK_CONFIG.settings })
 const loading = ref(true)
 const adding = ref(false)
 const dragActive = ref(false)
+/**
+ * 只有「当前正在看这一页」才吃拖放。
+ * 设置页用 KeepAlive 缓存：切到别的分类后组件不会销毁，`tauri://drag-drop`
+ * 的全局监听还挂着，用户往设置窗上拖文件会被这个隐藏的页面偷偷加成 dock 磁贴。
+ */
+const pageActive = ref(true)
 const form = ref<{
   kind: 'app' | 'file' | 'folder' | 'web'
   name: string
@@ -94,16 +100,26 @@ let unlistenDropped: (() => void) | undefined
 
 onMounted(async () => {
   await load()
-  unlistenEnter = await listen('tauri://drag-enter', () => {
+  unlistenEnter = await winListen('tauri://drag-enter', () => {
+    if (!pageActive.value) return
     dragActive.value = true
   })
-  unlistenLeave = await listen('tauri://drag-leave', () => {
+  unlistenLeave = await winListen('tauri://drag-leave', () => {
     dragActive.value = false
   })
-  unlistenDropped = await listen<{ paths?: string[] }>('tauri://drag-drop', async (e) => {
+  unlistenDropped = await winListen<{ paths?: string[] }>('tauri://drag-drop', async (e) => {
+    if (!pageActive.value) return
     dragActive.value = false
     await addPaths(e.payload?.paths ?? [])
   })
+})
+
+onActivated(() => {
+  pageActive.value = true
+})
+onDeactivated(() => {
+  pageActive.value = false
+  dragActive.value = false
 })
 
 onUnmounted(() => {

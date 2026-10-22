@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import { theme, App as AntApp } from 'ant-design-vue'
+import { applyTheme, cachedTheme, resolveTheme, type ThemeMode } from '@/shared/theme'
+import { SETTINGS_INDEX, type SettingEntry } from '@/shared/settings-index'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import AppTitleBar from './components/settings/AppTitleBar.vue'
 import DockSettings from './views/DockSettings.vue'
+import CellSettings from './views/CellSettings.vue'
 import LauncherSettings from './views/LauncherSettings.vue'
 import GeneralSettings from './views/GeneralSettings.vue'
 import MemoSettings from './views/MemoSettings.vue'
@@ -19,21 +22,73 @@ const query = ref('')
 const navItems = [
   { key: 'dock', label: 'Dock 设置', icon: '🧩' },
   { key: 'launcher', label: '桌面整理', icon: '🗂️' },
+  { key: 'cells', label: '桌面格子', icon: '🧱' },
   { key: 'memo', label: '随记', icon: '📝' },
   { key: 'todo', label: '待办', icon: '✅' },
   { key: 'capture', label: '快速捕获', icon: '⚡' },
   { key: 'settings', label: '设置', icon: '⚙️' },
 ]
 
-const visibleItems = computed(() => {
+/* ---------------- 设置搜索 ----------------
+ * 之前的实现只是过滤左侧 6 个分类名，搜「透明度 / 天气 / 快捷键」这类具体设置项
+ * 什么也搜不到，看起来就像「搜索坏了」。现在改成跨页全文索引：
+ * 命中后右侧列出结果，点一条（或回车）直接跳到对应页面并滚到分区。
+ */
+interface SearchHit extends SettingEntry {
+  score: number
+  /** SettingsSection 的 id 规则：sec-${anchor ?? title} */
+  secId: string
+}
+
+const searching = computed(() => query.value.trim().length > 0)
+
+const results = computed<SearchHit[]>(() => {
   const q = query.value.trim().toLowerCase()
-  if (!q) return navItems
-  return navItems.filter((i) => i.label.toLowerCase().includes(q))
+  if (!q) return []
+  const hits: SearchHit[] = []
+  for (const e of SETTINGS_INDEX) {
+    const title = e.title.toLowerCase()
+    const sub = (e.subtitle ?? '').toLowerCase()
+    const kw = (e.keywords ?? []).join(' ').toLowerCase()
+    const where = `${e.pageLabel} ${e.section}`.toLowerCase()
+    let score = 0
+    if (title.includes(q)) score += 100
+    if (sub.includes(q)) score += 40
+    if (kw.includes(q)) score += 30
+    if (where.includes(q)) score += 15
+    if (score) hits.push({ ...e, secId: `sec-${e.section}`, score })
+  }
+  return hits.sort((a, b) => b.score - a.score).slice(0, 50)
 })
+
+/** 点结果 / 回车：切页 → 清空搜索 → 滚到分区 */
+function openResult(r: SearchHit) {
+  selected.value = [r.page]
+  expanded.value = r.page
+  query.value = ''
+  nextTick(() => {
+    // 页面可能是新挂载（KeepAlive 未缓存），等一帧再滚
+    window.setTimeout(() => scrollToAnchor(r.secId), 80)
+  })
+}
 
 const currentLabel = computed(
   () => navItems.find((i) => i.key === selected.value[0])?.label ?? '设置',
 )
+
+/**
+ * 当前页组件。用 <component :is> + <KeepAlive> 而不是 v-if/v-else-if 链：
+ * Dock / 桌面整理 两页要挂几十个 SettingsRow + SortableTiles + 系统图标，
+ * 每次切页都重新挂载会明显卡一下；KeepAlive 缓存后再次切回是瞬时的。
+ */
+const pageMap: Record<string, Component> = {
+  dock: DockSettings,
+  launcher: LauncherSettings,
+  cells: CellSettings,
+  memo: MemoSettings,
+  settings: GeneralSettings,
+}
+const pageComp = computed(() => pageMap[selected.value[0]] ?? null)
 
 /* ---------------- 右侧锚点小菜单 ----------------
  * 左侧分类钉死不滚；右侧内容面板滚动。内容里的多个分区（SettingsSection）
@@ -123,6 +178,8 @@ const expanded = ref<string | null>('dock')
 
 /** 点左侧菜单：切页 + 展开该项的小菜单；再点一次同一项则收起 */
 function onNavClick(it: { key: string }) {
+  // 点左侧导航 = 主动离开搜索态
+  query.value = ''
   if (selected.value[0] === it.key) {
     expanded.value = expanded.value === it.key ? null : it.key
     return
@@ -136,6 +193,42 @@ function onNavClick(it: { key: string }) {
   })
 }
 
+/**
+ * 搜索态：把面板滚回顶部（否则结果可能落在当前滚动位置之外，看起来像没反应），
+ * 同时收起左侧子菜单（那些分区锚点与搜索结果无关，展开着会干扰阅读）。
+ */
+watch(query, (q) => {
+  if (q.trim()) {
+    expanded.value = null
+    if (panelRef.value) panelRef.value.scrollTop = 0
+  } else {
+    expanded.value = selected.value[0]
+  }
+})
+
+/** 结果副标题：page 与 section 同名时不重复显示（如「随记 · 随记」） */
+function resultMeta(r: SearchHit): string {
+  const parts: string[] = []
+  if (r.section && r.section !== r.pageLabel) parts.push(r.section)
+  if (r.subtitle) parts.push(r.subtitle)
+  return parts.join(' · ')
+}
+
+/** 搜索态快捷键：Enter 打开第一条，Esc 退出搜索结果 */
+function onSearchKey(e: KeyboardEvent) {
+  if (!searching.value) return
+  if (e.key === 'Escape') {
+    query.value = ''
+    e.preventDefault()
+  } else if (e.key === 'Enter') {
+    const first = results.value[0]
+    if (first) {
+      openResult(first)
+      e.preventDefault()
+    }
+  }
+}
+
 watch(selected, (v) => {
   // 切页后保持展开跟随当前页（托盘/快捷键直接切页时也对）
   expanded.value = v[0]
@@ -147,25 +240,57 @@ watch(selected, (v) => {
   collectAnchors()
 })
 
-/** antdv 深色算法 + 紫色强调色，让内置控件与自绘部分同调 */
-const antdTheme = {
-  algorithm: theme.darkAlgorithm,
-  token: {
-    colorPrimary: '#a855f7',
-    colorInfo: '#a855f7',
-    colorBgContainer: '#24242a',
-    colorBgElevated: '#2c2c33',
-    colorBorder: 'rgba(255,255,255,.13)',
-    colorBorderSecondary: 'rgba(255,255,255,.07)',
-    colorText: '#f3f3f5',
-    colorTextSecondary: '#9d9da8',
-    borderRadius: 8,
-    fontSize: 13,
-    controlHeight: 30,
-  },
+/* ---------------- 全局主题（亮 / 暗） ----------------
+ * 单一事实来源是 Rust 的 app.settings.json；本窗口只负责把 data-theme 贴到
+ * <html> 上并同步 antdv 算法（内置控件的深/浅色）。切换入口在「设置 → 外观」。
+ */
+const themeMode = ref<ThemeMode>(cachedTheme())
+applyTheme(themeMode.value)
+
+const antdTheme = computed(() =>
+  themeMode.value === 'dark'
+    ? {
+        algorithm: theme.darkAlgorithm,
+        token: {
+          colorPrimary: '#a855f7',
+          colorInfo: '#a855f7',
+          colorBgContainer: '#22222a',
+          colorBgElevated: '#2c2c33',
+          colorBorder: 'rgba(255,255,255,.13)',
+          colorBorderSecondary: 'rgba(255,255,255,.07)',
+          colorText: '#f3f3f5',
+          colorTextSecondary: 'rgba(243,243,245,.62)',
+          borderRadius: 8,
+          fontSize: 13,
+          controlHeight: 30,
+        },
+      }
+    : {
+        algorithm: theme.defaultAlgorithm,
+        token: {
+          colorPrimary: '#7c3aed',
+          colorInfo: '#7c3aed',
+          colorBgContainer: '#ffffff',
+          colorBgElevated: '#ffffff',
+          colorBorder: 'rgba(20,20,30,.14)',
+          colorBorderSecondary: 'rgba(20,20,30,.08)',
+          colorText: '#17171d',
+          colorTextSecondary: 'rgba(23,23,29,.62)',
+          borderRadius: 8,
+          fontSize: 13,
+          controlHeight: 30,
+        },
+      },
+)
+
+function onThemeChanged(raw: string) {
+  const t: ThemeMode = raw === 'light' ? 'light' : 'dark'
+  themeMode.value = t
+  applyTheme(t)
 }
 
 let unlisten: (() => void) | undefined
+let unlistenTheme: (() => void) | undefined
 
 /** 禁用 WebView2 默认右键菜单（设置窗口是自绘 UI，不需要系统的那一套） */
 function onContextMenu(e: MouseEvent) {
@@ -174,6 +299,20 @@ function onContextMenu(e: MouseEvent) {
 
 onMounted(async () => {
   document.addEventListener('contextmenu', onContextMenu)
+  // 深链：?page=settings 落到某分类；?q=透明度 直接进搜索（托盘/验收用）
+  try {
+    const qs = new URLSearchParams(location.search)
+    const p = qs.get('page')
+    if (p && navItems.some((i) => i.key === p)) {
+      selected.value = [p]
+      expanded.value = p
+    }
+    const q = qs.get('q')
+    if (q) query.value = q
+  } catch {
+    /* location 不可用 */
+  }
+  window.addEventListener('keydown', onSearchKey)
   try {
     unlisten = await listen('app-open-settings', (e) => {
       console.log('[app] open-settings event:', e.payload)
@@ -183,6 +322,13 @@ onMounted(async () => {
   } catch (err) {
     console.error('[app] listen failed', err)
   }
+  // 主题：与 Rust 对齐 + 监听其它入口（或备份导入）触发的切换
+  onThemeChanged(await resolveTheme())
+  try {
+    unlistenTheme = await listen<string>('theme-changed', (e) => onThemeChanged(e.payload))
+  } catch {
+    /* 非 Tauri 环境 */
+  }
   collectAnchors()
   // 设置页的数据是异步 invoke 来的，分区可能在 collectAnchors 之后才渲染出来，
   // 补一次延迟收集（内容高度变化也要重算当前高亮）
@@ -190,7 +336,9 @@ onMounted(async () => {
 })
 onUnmounted(() => {
   document.removeEventListener('contextmenu', onContextMenu)
+  window.removeEventListener('keydown', onSearchKey)
   unlisten?.()
+  unlistenTheme?.()
   if (scrollRaf) cancelAnimationFrame(scrollRaf)
 })
 </script>
@@ -202,12 +350,15 @@ onUnmounted(() => {
         <AppTitleBar v-model:query="query" />
 
         <div class="win-body">
+          <!-- nav 是几何固定的玻璃层；滚动/展开动画都发生在内层 .nav-inner，
+               避免动画期间反复重算 backdrop-filter（这正是展开子菜单卡的主因） -->
           <nav class="nav">
+            <div class="nav-inner">
             <div class="nav-hint">设置分类</div>
-            <template v-for="it in visibleItems" :key="it.key">
+            <template v-for="it in navItems" :key="it.key">
               <a
                 class="nav-item"
-                :class="{ on: selected[0] === it.key }"
+                :class="{ on: !searching && selected[0] === it.key }"
                 :data-key="it.key"
                 @click="onNavClick(it)"
               >
@@ -233,34 +384,63 @@ onUnmounted(() => {
                 </div>
               </transition>
             </template>
-            <div v-if="!visibleItems.length" class="nav-empty">没有匹配的设置项</div>
-            <div class="nav-foot">Desk 0.1.0</div>
+            <div class="nav-foot">PaneDesk 0.1.0</div>
+            </div>
           </nav>
 
-          <main ref="panelRef" class="panel" @scroll.passive="onPanelScroll">
-            <h1 class="page-title">{{ currentLabel }}</h1>
-
-            <!-- 分区锚点小菜单：>=2 个分区才显示，点一下平滑滚到对应分区 -->
-            <div v-if="anchors.length >= 2" class="sec-bar">
-              <button
-                v-for="a in anchors"
-                :key="a.id"
-                class="sec-pill"
-                :class="{ on: activeAnchor === a.id }"
-                @click="scrollToAnchor(a.id)"
-              >
-                {{ a.title }}
-              </button>
+          <!-- .panel-glass 承载磨砂（几何固定）；.panel 只负责滚动，滚动不再逐帧重算模糊 -->
+          <main class="panel-glass">
+          <div ref="panelRef" class="panel" @scroll.passive="onPanelScroll">
+            <!-- 搜索态：结果列表。用 v-show 保留下面的页面（KeepAlive 缓存不会被销毁） -->
+            <div v-if="searching" class="search-view">
+              <h1 class="page-title">搜索「{{ query.trim() }}」</h1>
+              <p class="search-meta">
+                {{ results.length ? `${results.length} 条结果 · 回车打开第一条 · Esc 退出搜索` : '没有匹配的设置项，换个说法试试' }}
+              </p>
+              <div v-if="results.length" class="results">
+                <button
+                  v-for="r in results"
+                  :key="`${r.page}|${r.section}|${r.title}`"
+                  class="result"
+                  @click="openResult(r)"
+                >
+                  <span class="r-page">{{ r.pageLabel }}</span>
+                  <span class="r-main">
+                    <span class="r-title">{{ r.title }}</span>
+                    <span class="r-sub">{{ resultMeta(r) }}</span>
+                  </span>
+                  <span class="r-go">↵</span>
+                </button>
+              </div>
             </div>
 
-            <DockSettings v-if="selected[0] === 'dock'" />
-            <LauncherSettings v-else-if="selected[0] === 'launcher'" />
-            <MemoSettings v-else-if="selected[0] === 'memo'" />
-            <GeneralSettings v-else-if="selected[0] === 'settings'" />
-            <div v-else class="placeholder">
-              <div class="ph-title">{{ currentLabel }}</div>
-              <div class="ph-sub">这个分类还没做，先把 Dock 与桌面整理接上了。</div>
+            <div v-show="!searching">
+              <h1 class="page-title">{{ currentLabel }}</h1>
+
+              <!-- 分区锚点小菜单：>=2 个分区才显示，点一下平滑滚到对应分区 -->
+              <div v-if="anchors.length >= 2" class="sec-bar">
+                <button
+                  v-for="a in anchors"
+                  :key="a.id"
+                  class="sec-pill"
+                  :class="{ on: activeAnchor === a.id }"
+                  @click="scrollToAnchor(a.id)"
+                >
+                  {{ a.title }}
+                </button>
+              </div>
+
+              <!-- KeepAlive：Dock / 桌面整理两页挂载重（几十行 + 拖拽列表 + 系统图标），
+                   缓存后再次切页是瞬时的，不会每次重新构建整棵组件树 -->
+              <KeepAlive v-if="pageComp">
+                <component :is="pageComp" />
+              </KeepAlive>
+              <div v-if="!pageComp" class="placeholder">
+                <div class="ph-title">{{ currentLabel }}</div>
+                <div class="ph-sub">这个分类还没做，先把 Dock 与桌面整理接上了。</div>
+              </div>
             </div>
+          </div>
           </main>
         </div>
       </div>
@@ -277,27 +457,45 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--bg-window);
+  /* 极光墙：所有磨砂玻璃面板都叠在它之上，backdrop-filter 才有东西可糊 */
+  background: var(--wall);
+  background-attachment: fixed;
+  color: var(--fg);
 }
 
 .win-body {
   flex: 1;
   min-height: 0;
   display: flex;
-  padding: 0 14px 14px 0;
+  gap: 12px;
+  padding: 0 14px 14px 14px;
 }
 
 /* ---- 左侧分类（钉死：不随右侧内容滚动） ---- */
 
+/* 玻璃层：几何固定（尺寸不受内容影响），模糊结果可被浏览器缓存。
+ * 内容在 .nav-inner 里滚动/展开，不再牵动这一层的 backdrop-filter。 */
 .nav {
   width: var(--nav-w);
   flex: none;
-  padding: 4px 12px 0 14px;
-  display: flex;
-  flex-direction: column;
-  /* 高度拉满 + 自身内容溢出才滚：右侧怎么滚都不影响它 */
   align-self: stretch;
   height: 100%;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-nav);
+  -webkit-backdrop-filter: blur(var(--blur));
+  backdrop-filter: blur(var(--blur));
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  box-shadow: var(--glass-hi), var(--glass-shadow-sm);
+  contain: layout paint;
+}
+
+.nav-inner {
+  height: 100%;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -326,14 +524,15 @@ onUnmounted(() => {
 }
 
 .nav-item:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--bg-row);
   color: var(--fg);
 }
 
 /* 选中：左侧强调色竖条 + 浅色底（DeskBox 的选中样式） */
 .nav-item.on {
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--bg-row-hover);
   color: var(--fg);
+  box-shadow: var(--glass-hi);
 }
 
 .nav-item.on::before {
@@ -416,14 +615,14 @@ onUnmounted(() => {
 }
 
 .sub-item:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--bg-row);
   color: var(--fg);
 }
 
 /* 当前所在分区：与左侧选中项同调的强调色 */
 .sub-item.on {
-  color: #d8b4fe;
-  background: rgba(168, 85, 247, 0.14);
+  color: var(--accent-2);
+  background: var(--accent-soft);
 }
 
 .nav-icon {
@@ -448,13 +647,25 @@ onUnmounted(() => {
 
 /* ---- 右侧内容面板（可滑动；position:relative 让分区 offsetTop 相对它算） ---- */
 
-.panel {
+/* 主磨砂玻璃：几何固定层。滚动交给里面的 .panel，
+ * 这样滚动一行不会让整块面板逐帧重算 backdrop-filter。 */
+.panel-glass {
   position: relative;
   flex: 1;
   min-width: 0;
+  overflow: hidden;
   background: var(--bg-panel);
+  -webkit-backdrop-filter: blur(var(--blur));
+  backdrop-filter: blur(var(--blur));
   border: 1px solid var(--line);
   border-radius: var(--r-panel);
+  box-shadow: var(--glass-hi), var(--glass-shadow);
+  contain: layout paint;
+}
+
+.panel {
+  position: relative;
+  height: 100%;
   padding: 26px 30px 30px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -468,6 +679,86 @@ onUnmounted(() => {
   color: var(--fg);
 }
 
+/* ---- 搜索结果 ---- */
+.search-meta {
+  margin: -14px 0 18px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.result {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  text-align: left;
+  padding: 12px 16px;
+  border-radius: var(--r-row);
+  background: var(--bg-row);
+  border: 1px solid var(--line);
+  box-shadow: var(--glass-hi);
+  color: var(--fg);
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background 0.14s,
+    border-color 0.14s,
+    transform 0.12s;
+}
+
+.result:hover {
+  background: var(--bg-row-hover);
+  border-color: var(--line-strong);
+}
+
+.result:active {
+  transform: scale(0.995);
+}
+
+.r-page {
+  flex: none;
+  font-size: 11px;
+  line-height: 1;
+  padding: 5px 9px;
+  border-radius: 999px;
+  color: var(--accent-2);
+  background: var(--accent-soft);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.r-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.r-title {
+  font-size: 13.5px;
+}
+
+.r-sub {
+  font-size: 12px;
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.r-go {
+  flex: none;
+  font-size: 13px;
+  color: var(--fg-3);
+}
+
 /* ---- 分区锚点小菜单：贴在面板顶部，滚动时也在 ---- */
 .sec-bar {
   position: sticky;
@@ -477,8 +768,11 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 6px;
   margin: -6px 0 18px;
-  padding: 8px 0;
-  background: var(--bg-panel);
+  padding: 8px 6px;
+  border-radius: 10px;
+  /* sticky + backdrop-filter 会在滚动时逐帧重算模糊（很卡），这里用不透明底代替 */
+  background: var(--bg-panel-strong);
+  border: 1px solid var(--line);
 }
 
 .sec-pill {
@@ -486,7 +780,7 @@ onUnmounted(() => {
   padding: 0 11px;
   border: 0;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--bg-row);
   color: var(--fg-2);
   font-size: 12px;
   font-family: inherit;
@@ -499,13 +793,13 @@ onUnmounted(() => {
 }
 
 .sec-pill:hover {
-  background: rgba(255, 255, 255, 0.11);
+  background: var(--bg-row-hover);
   color: var(--fg);
 }
 
 .sec-pill.on {
-  background: rgba(168, 85, 247, 0.22);
-  color: #d8b4fe;
+  background: var(--accent-soft);
+  color: var(--accent-2);
 }
 
 .placeholder {

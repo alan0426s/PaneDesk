@@ -28,6 +28,23 @@ const LABEL: &str = "memo-notes";
 const TAB_H: f64 = 14.0;
 /// 横条最小宽度，同时也是窗口 min_inner_size 的宽（否则系统不让缩这么窄）
 const TAB_MIN_W: f64 = 160.0;
+
+/// 窗口四周给投影留的透明留白（CSS px）。
+///
+/// **窗口边界外的像素会被系统直接裁掉**，卡片外投影必须有地方落：窗口 = 卡片 + 四周 PAD。
+/// 取 12 是因为卡片改用 `--dlg-shadow-short`（最大外延 = offsetY 3 + blurY 8 = 11）。
+/// 改这里必须同步 `src/memo/memo.css` 的 `--memo-gutter`，否则卡片会偏。
+pub const PAD: f64 = 12.0;
+
+/// 卡片矩形 → 窗口矩形
+fn win_rect(x: f64, y: f64, w: f64, h: f64) -> (f64, f64, f64, f64) {
+    (x - PAD, y - PAD, w + PAD * 2.0, h + PAD * 2.0)
+}
+
+/// 窗口矩形 → 卡片矩形
+fn card_rect(x: f64, y: f64, w: f64, h: f64) -> (f64, f64, f64, f64) {
+    (x + PAD, y + PAD, (w - PAD * 2.0).max(1.0), (h - PAD * 2.0).max(1.0))
+}
 /// 面板默认尺寸
 const DEFAULT_W: f64 = 320.0;
 const DEFAULT_H: f64 = 460.0;
@@ -259,7 +276,8 @@ fn save_store(app: &AppHandle, s: &MemoStore) -> Result<(), String> {
 }
 
 fn notify(app: &AppHandle, event: &str) {
-    let _ = app.emit_to(LABEL, event, ());
+    // 用全局广播：面板和「随记速览」格子都要收（emit_to 只到 memo-notes 一个窗口）
+    let _ = app.emit(event, ());
 }
 
 /// 写剪贴板（CF_UNICODETEXT）。系统没装 tauri-plugin-clipboard，这里手写，
@@ -393,11 +411,12 @@ fn spawn_window(app: &AppHandle, panel: &MemoPanel) -> Result<(), String> {
         return Ok(());
     }
     let (wa_x, wa_y, wa_w, wa_h, _s) = work_area(app);
-    let (x, y, w, h) = if panel.mode == "hidden" {
+    let (cx, cy, cw, ch) = if panel.mode == "hidden" {
         tab_rect(panel, wa_x, wa_y, wa_w, wa_h)
     } else {
         docked_rect(panel, wa_x, wa_y, wa_w, wa_h)
     };
+    let (x, y, w, h) = win_rect(cx, cy, cw, ch);
     WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("memo.html".into()))
         .title("随记")
         .decorations(false)
@@ -407,7 +426,7 @@ fn spawn_window(app: &AppHandle, panel: &MemoPanel) -> Result<(), String> {
         .resizable(true)
         .focused(false)
         // 最小尺寸放到横条大小，否则收起时系统不让窗口缩这么矮
-        .min_inner_size(TAB_MIN_W, TAB_H)
+        .min_inner_size(TAB_MIN_W + PAD * 2.0, TAB_H + PAD * 2.0)
         .inner_size(w, h)
         .position(x, y)
         .build()
@@ -495,10 +514,12 @@ fn watch_loop(app: AppHandle) {
         let Some(win) = app.get_webview_window(LABEL) else { continue };
         let (Ok(p), Ok(sz)) = (win.outer_position(), win.outer_size()) else { continue };
         let scale = win.scale_factor().unwrap_or(1.0);
-        let x0 = p.x as f64;
-        let y0 = p.y as f64;
-        let x1 = x0 + sz.width as f64;
-        let y1 = y0 + sz.height as f64;
+        // 命中判定按**可见卡片**算（窗口含四周 PAD 的投影留白）
+        let pad = PAD * scale;
+        let x0 = p.x as f64 + pad;
+        let y0 = p.y as f64 + pad;
+        let x1 = p.x as f64 + sz.width as f64 - pad;
+        let y1 = p.y as f64 + sz.height as f64 - pad;
 
         if !expanded {
             // 收起态：窗口整个在屏幕上方之外（y0 ≈ −14, y1 ≈ 工作区上沿），
@@ -665,10 +686,12 @@ fn slide_impl(app: AppHandle, action: String) {
     let mut store = load_store(&app);
     let (wa_x, wa_y, wa_w, wa_h, scale) = work_area(&app);
     let (Ok(p), Ok(s)) = (win.outer_position(), win.outer_size()) else { return };
-    let fx = p.x as f64 / scale;
-    let fy = p.y as f64 / scale;
-    let fw = s.width as f64 / scale;
-    let fh = s.height as f64 / scale;
+    let (fx, fy, fw, fh) = card_rect(
+        p.x as f64 / scale,
+        p.y as f64 / scale,
+        s.width as f64 / scale,
+        s.height as f64 / scale,
+    );
 
     let (tx, ty, tw, th) = match action.as_str() {
         "expand" => {
@@ -695,6 +718,10 @@ fn slide_impl(app: AppHandle, action: String) {
         }
         _ => return,
     };
+
+    // 缓动在**窗口**坐标里做（卡片矩形加上留白）
+    let (fx, fy, fw, fh) = win_rect(fx, fy, fw, fh);
+    let (tx, ty, tw, th) = win_rect(tx, ty, tw, th);
 
     let steps = 16u32;
     let app2 = app.clone();
@@ -742,10 +769,11 @@ pub fn memo_drag_move(app: AppHandle, x: f64, y: f64) {
     let (wa_x, wa_y, wa_w, _wa_h, scale) = work_area(&app);
     if store.panel.mode == "hidden" {
         let w = store.panel.w.clamp(TAB_MIN_W, wa_w);
-        let nx = x.clamp(wa_x, (wa_x + wa_w - w).max(wa_x));
+        // x 是窗口坐标；让「可见卡片」留在工作区内，两侧各让出 PAD
+        let nx = x.clamp(wa_x - PAD, (wa_x + wa_w - w).max(wa_x) - PAD);
         let _ = win.set_position(tauri::PhysicalPosition::new(
             (nx * scale).round() as i32,
-            (wa_y * scale).round() as i32,
+            ((wa_y - PAD) * scale).round() as i32,
         ));
         return;
     }
@@ -761,20 +789,26 @@ pub fn memo_drag_end(app: AppHandle) {
     let (wa_x, wa_y, wa_w, _, scale) = work_area(&app);
     let (Ok(p), Ok(sz)) = (win.outer_position(), win.outer_size()) else { return };
     let mut store = load_store(&app);
+    let (cx, cy, cw, ch) = card_rect(
+        p.x as f64 / scale,
+        p.y as f64 / scale,
+        sz.width as f64 / scale,
+        sz.height as f64 / scale,
+    );
     if store.panel.mode == "hidden" {
         // 收起态只记横向位置，纵向归顶部横条管
         let w = store.panel.w.clamp(TAB_MIN_W, wa_w);
-        store.panel.x = (p.x as f64 / scale).clamp(wa_x, (wa_x + wa_w - w).max(wa_x));
+        store.panel.x = cx.clamp(wa_x, (wa_x + wa_w - w).max(wa_x));
         store.panel.y = wa_y;
         if let Err(e) = save_store(&app, &store) {
             eprintln!("[memo] drag end save failed: {e}");
         }
         return;
     }
-    store.panel.x = p.x as f64 / scale;
-    store.panel.y = p.y as f64 / scale;
-    store.panel.w = sz.width as f64 / scale;
-    store.panel.h = sz.height as f64 / scale;
+    store.panel.x = cx;
+    store.panel.y = cy;
+    store.panel.w = cw;
+    store.panel.h = ch;
     if let Err(e) = save_store(&app, &store) {
         eprintln!("[memo] drag end save failed: {e}");
     }
@@ -787,10 +821,10 @@ pub fn memo_set_edge_x(app: AppHandle, x: f64) {
     let store = load_store(&app);
     let (wa_x, wa_y, wa_w, _, scale) = work_area(&app);
     let w = store.panel.w.clamp(TAB_MIN_W, wa_w);
-    let x2 = x.clamp(wa_x, (wa_x + wa_w - w).max(wa_x));
+    let x2 = x.clamp(wa_x - PAD, (wa_x + wa_w - w).max(wa_x) - PAD);
     let _ = win.set_position(tauri::PhysicalPosition::new(
         (x2 * scale).round() as i32,
-        (wa_y * scale).round() as i32,
+        ((wa_y - PAD) * scale).round() as i32,
     ));
 }
 
@@ -802,7 +836,8 @@ pub fn memo_commit_edge_x(app: AppHandle) {
     let Ok(p) = win.outer_position() else { return };
     let mut store = load_store(&app);
     let w = store.panel.w.clamp(TAB_MIN_W, wa_w);
-    store.panel.x = (p.x as f64 / scale).clamp(wa_x, (wa_x + wa_w - w).max(wa_x));
+    let cx = p.x as f64 / scale + PAD;
+    store.panel.x = cx.clamp(wa_x, (wa_x + wa_w - w).max(wa_x));
     store.panel.y = wa_y;
     if let Err(e) = save_store(&app, &store) {
         eprintln!("[memo] commit edge x failed: {e}");

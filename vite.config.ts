@@ -18,6 +18,7 @@ export default defineConfig({
         memo: 'memo.html',
         clock: 'clock.html',
         sysmon: 'sysmon.html',
+        cells: 'cells.html',
       },
     },
   },

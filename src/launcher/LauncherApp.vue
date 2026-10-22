@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
+import { winListen } from '@/shared/events'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import LiquidGlass from '@/components/LiquidGlass.vue'
 import type { LauncherConfig, LauncherGroup, Tile } from '@/shared/dock-config'
@@ -16,6 +16,8 @@ import { useFileIcons } from '@/shared/file-icon'
 const opened = ref(false)
 const config = ref<LauncherConfig>(structuredClone(DEFAULT_LAUNCHER_CONFIG))
 const dragActive = ref(false)
+/** 外部拖文件时，悬停着的分类胶囊 id（高亮 + 松手归属那个分类） */
+const dropOnTab = ref('')
 const bodyRef = ref<HTMLElement>()
 const tabsRef = ref<HTMLElement>()
 
@@ -106,7 +108,14 @@ function colorOf(t: Tile): string {
 
 async function load() {
   try {
-    config.value = await invoke<LauncherConfig>('load_launcher_config')
+    const loaded = await invoke<LauncherConfig>('load_launcher_config')
+    // 与默认值**合并**而不是整体替换：备份/旧配置可能缺 panel 等字段，
+    // 缺了会让 `config.panel.width` 直接抛错、整个面板白屏
+    config.value = {
+      ...structuredClone(DEFAULT_LAUNCHER_CONFIG),
+      ...loaded,
+      panel: { ...DEFAULT_LAUNCHER_CONFIG.panel, ...(loaded?.panel ?? {}) },
+    }
   } catch (e) {
     console.error('[launcher] load failed', e)
   }
@@ -165,10 +174,17 @@ interface ProbeResult {
   target: string
 }
 
-/** 拖进来的文件一律进「未分类」（用户再自己拖到分类里） */
-async function addPaths(paths: string[]) {
+/** 拖进来的文件进**目标分类**，优先级：
+ *  1. 悬停的那个分类胶囊（dropOnTab，用户明确指着它）
+ *  2. 当前选中的分类（activeTab）
+ *  3. 未分类 —— 「全部」视图横跨所有分类，没有单一归属，只能回退到这里 */
+async function addPaths(paths: string[], preferGroup = '') {
   if (!paths.length) return
-  const target = groupById(LAUNCHER_DEFAULT_GROUP) ?? groups.value[0]
+  const target =
+    groupById(preferGroup) ??
+    (activeTab.value === 'all' ? undefined : groupById(activeTab.value)) ??
+    groupById(LAUNCHER_DEFAULT_GROUP) ??
+    groups.value[0]
   if (!target) return
   const added: Tile[] = []
   for (const p of paths) {
@@ -182,6 +198,7 @@ async function addPaths(paths: string[]) {
   if (added.length) {
     target.items.push(...added)
     await persist(`added ${added.length}`)
+    flash(`已加入「${target.name}」${added.length} 项`)
   }
 }
 
@@ -713,10 +730,12 @@ let unlistenCfg: (() => void) | undefined
 let unlistenEnter: (() => void) | undefined
 let unlistenLeave: (() => void) | undefined
 let unlistenDrop: (() => void) | undefined
+let unlistenOver: (() => void) | undefined
 /** 逐个监听：某个挂掉只记日志，绝不影响后面的绑定，更不影响面板能不能打开 */
 async function tryListen(ev: string, fn: (e: never) => void) {
   try {
-    return await listen(ev, fn as never)
+    // 必须绑本窗口：`listen()` 默认 target=Any，会把别的窗口（格子）的拖放也收进来
+    return await winListen(ev, fn as never)
   } catch (e) {
     console.error(`[launcher] listen ${ev} failed`, e)
     return undefined
@@ -737,10 +756,22 @@ onMounted(async () => {
   })
   unlistenLeave = await tryListen('tauri://drag-leave', () => {
     dragActive.value = false
+    dropOnTab.value = ''
+  })
+  // 悬停在某个分类胶囊上 = 想加进那个分类（高亮 + 松手归属）
+  unlistenOver = await tryListen('tauri://drag-over', (e: { payload?: { position?: { x: number; y: number } } }) => {
+    const pos = e.payload?.position
+    if (!pos) return
+    // position 是**物理**像素，elementFromPoint 要 CSS 像素
+    const sf = window.devicePixelRatio || 1
+    const el = document.elementFromPoint(pos.x / sf, pos.y / sf)
+    const tab = el?.closest('.l-tab[data-group]')
+    dropOnTab.value = tab?.getAttribute('data-group') ?? ''
   })
   unlistenDrop = await tryListen('tauri://drag-drop', (e: { payload?: { paths?: string[] } }) => {
     dragActive.value = false
-    void addPaths(e.payload?.paths ?? [])
+    void addPaths(e.payload?.paths ?? [], dropOnTab.value)
+    dropOnTab.value = ''
   })
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('pointerdown', onWindowPointerDown)
@@ -762,6 +793,8 @@ onUnmounted(() => {
   unlistenEnter?.()
   unlistenLeave?.()
   unlistenDrop?.()
+  unlistenOver?.()
+  window.clearTimeout(noticeTimer)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pointerdown', onWindowPointerDown)
 })
@@ -814,7 +847,7 @@ onUnmounted(() => {
         :style="panelStyle"
         :radius="16"
         :tint="glassTint"
-        variant="classic"
+        variant="dark"
       >
         <!-- deep：子树内任意位置（含文字）都能拖动；BUTTON/INPUT 等可点元素自动不触发 -->
         <div class="launcher-head" data-tauri-drag-region="deep">
@@ -845,7 +878,7 @@ onUnmounted(() => {
                 active: activeTab === id,
                 // 只要光标压在胶囊上就高亮；磁贴被移入后 dragGroupId 会变成目标分类，
                 // 所以不能带 dragGroupId !== id 条件（那样一移进去高亮就没了）
-                'drop-on': dragging && overPillId === id,
+                'drop-on': (dragging && overPillId === id) || (dragActive && dropOnTab === id),
               }"
               :data-group="id"
               @click="activeTab = id"
