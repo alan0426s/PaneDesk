@@ -1,0 +1,58 @@
+html,
+body,
+#menu-app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* 菜单条贴窗口底边（窗口底边再由 Rust 放在 Dock 上方 20px） */
+.menu-wrap {
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 2px;
+}
+
+.menu-bar {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--dlg-surface-solid);
+  border: 1px solid var(--dlg-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+.menu-item {
+  border: 0;
+  background: transparent;
+  padding: 4px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--dlg-fg);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+.menu-item:hover {
+  background: var(--dlg-accent-soft);
+  color: var(--dlg-accent);
+}
+
+.menu-item.danger:hover {
+  background: var(--dlg-danger-soft);
+  color: var(--dlg-danger);
+}

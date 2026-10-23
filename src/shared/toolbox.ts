@@ -9,6 +9,18 @@
  *
  * 新增工具：在这里加一条，然后在 `settings-index.ts` 补搜索索引即可，后端无需改动。
  */
+import actusLogo from '@/assets/toolbox/actus.png'
+import bandizipLogo from '@/assets/toolbox/bandizip.svg'
+import chromeLogo from '@/assets/toolbox/chrome.svg'
+import edgeLogo from '@/assets/toolbox/edge.svg'
+import fileeLogo from '@/assets/toolbox/filee.svg'
+import geekLogo from '@/assets/toolbox/geek.png'
+import honeyviewLogo from '@/assets/toolbox/honeyview.png'
+import localsendLogo from '@/assets/toolbox/localsend.png'
+import mocreakLogo from '@/assets/toolbox/mocreak.png'
+import steamLogo from '@/assets/toolbox/steam.png'
+import wegameLogo from '@/assets/toolbox/wegame.svg'
+
 export interface ToolResolvePage {
   kind: 'page'
   /** 官方下载页（不是首页） */
@@ -34,7 +46,8 @@ export interface ToolResolveGithub {
 export interface Tool {
   id: string
   name: string
-  icon: string
+  /** 官网 logo，打包进应用（不依赖联网 / 第三方图床） */
+  logo: string
   /** 副标题：平台 + 体积 */
   meta: string
   desc: string
@@ -50,9 +63,26 @@ export interface Tool {
 
 export const TOOLS: Tool[] = [
   {
+    id: 'filee',
+    name: 'Filee',
+    logo: fileeLogo,
+    meta: 'Windows · 约 128 MB · 开源免费',
+    desc: '开源离线文件转换器：把文件拖到光标处的格式圆环上，就能转成 PDF、图片、文档等 255 种格式；全程在本机完成，不上传服务器，Windows / macOS / Linux 通用。',
+    homepage: 'https://filee.sh/zh-cn/',
+    url: 'https://github.com/KnifeLemon/Filee/releases/download/v2.0.0/Filee-2.0.0-win-Setup.exe',
+    file: 'Filee-Setup.exe',
+    resolve: {
+      kind: 'github',
+      repo: 'KnifeLemon/Filee',
+      contains: ['win-Setup.exe'],
+      excludes: ['Portable'],
+    },
+    note: 'GitHub 直连失败时会自动走加速镜像',
+  },
+  {
     id: 'localsend',
     name: 'LocalSend',
-    icon: '📡',
+    logo: localsendLogo,
     meta: 'Windows · 约 60 MB · 开源免费',
     desc: '局域网跨设备传文件：手机、平板、电脑连同一个 Wi-Fi 就能互传，不经过服务器、不限速、不用注册账号，Windows / macOS / Linux / Android / iOS 全平台互通。',
     homepage: 'https://localsend.org/zh-CN',
@@ -69,7 +99,7 @@ export const TOOLS: Tool[] = [
   {
     id: 'honeyview',
     name: 'Honeyview',
-    icon: '🖼️',
+    logo: honeyviewLogo,
     meta: 'Windows · 约 8 MB · 免费',
     desc: '轻量看图工具，启动快、占用小。不用解压就能在压缩包里翻图，支持 RAW、PSD、HDR，漫画模式可以一次连读多张。',
     homepage: 'https://www.bandisoft.com/honeyview/',
@@ -80,7 +110,7 @@ export const TOOLS: Tool[] = [
   {
     id: 'mocreak',
     name: 'Mocreak',
-    icon: '📄',
+    logo: mocreakLogo,
     meta: 'Windows · 约 28 MB · 开源',
     desc: '开源的 Microsoft Office 部署工具：图形界面勾选 Word / Excel / PowerPoint 等组件，一键安装、卸载、修复，不用再背 ODT 命令行。',
     homepage: 'https://www.mocreak.com/',
@@ -95,7 +125,7 @@ export const TOOLS: Tool[] = [
   {
     id: 'actus',
     name: 'Actus Clicker',
-    icon: '🖱️',
+    logo: actusLogo,
     meta: 'Windows · 约 34 MB · 免费',
     desc: '鼠标连点器：屏幕取点、设定间隔与次数，支持宏与全局热键，挂机、批量确认这类重复点击可以交给它。',
     homepage: 'https://actusclicker.com/zh',
@@ -112,7 +142,7 @@ export const TOOLS: Tool[] = [
   {
     id: 'steam',
     name: 'Steam',
-    icon: '🎮',
+    logo: steamLogo,
     meta: 'Windows · 约 2 MB · 在线安装',
     desc: '全球最大的 PC 游戏平台：买游戏、云存档、创意工坊、好友联机一站式，还有大量免费游戏与试玩版。',
     homepage: 'https://store.steampowered.com/about/',
@@ -123,7 +153,7 @@ export const TOOLS: Tool[] = [
   {
     id: 'wegame',
     name: 'WeGame',
-    icon: '🕹️',
+    logo: wegameLogo,
     meta: 'Windows · 约 7 MB · 在线安装',
     desc: '腾讯的游戏平台，《英雄联盟》《无畏契约》等国服游戏从这里启动，附带网络加速、截图录制和游戏社区。',
     homepage: 'https://www.wegame.com.cn/',
@@ -134,7 +164,7 @@ export const TOOLS: Tool[] = [
   {
     id: 'edge',
     name: 'Microsoft Edge',
-    icon: '🌊',
+    logo: edgeLogo,
     meta: 'Windows · 约 2 MB · 在线安装',
     desc: '微软的 Chromium 内核浏览器：垂直标签页、睡眠标签页省内存，内置翻译与 PDF 阅读，和 Windows、Office 账号打通。',
     homepage: 'https://explore.microsoft.com/zh-cn/edge/download?form=MA13FJ',
@@ -145,12 +175,34 @@ export const TOOLS: Tool[] = [
   {
     id: 'chrome',
     name: 'Google Chrome',
-    icon: '🌐',
+    logo: chromeLogo,
     meta: 'Windows · 约 13 MB · 在线安装',
     desc: 'Google 的浏览器，扩展生态最全，书签 / 密码 / 历史跨设备同步，开发者工具一直是同类里最好用的那一档。',
     homepage: 'https://support.google.cn/chrome/answer/95346?hl=zh-Hans',
     url: 'https://dl.google.com/chrome/install/latest/chrome_installer.exe',
     file: 'ChromeSetup.exe',
     note: '官方在线安装器；国内访问 Google 更新服务可能较慢',
+  },
+  {
+    id: 'geek',
+    name: 'Geek Uninstaller',
+    logo: geekLogo,
+    meta: 'Windows · 约 5 MB · 免费',
+    desc: '轻量卸载工具：列表里选一个程序就能卸载，完事后扫描注册表和安装目录残留；遇到卸载报错、装了一半的软件还能强制移除，免安装、单文件运行。',
+    homepage: 'https://geekuninstaller.com/download',
+    url: 'https://geekuninstaller.com/geek.zip',
+    file: 'geek.zip',
+    note: '官方免安装压缩包，解压后直接运行 geek.exe',
+  },
+  {
+    id: 'bandizip',
+    name: 'Bandizip',
+    logo: bandizipLogo,
+    meta: 'Windows · 约 7 MB · 免费',
+    desc: '轻量压缩 / 解压工具：支持 ZIP、7Z、RAR、ALZ、EGG 等常见格式，右键菜单集成，不展开就能预览和编辑压缩包里的文件，日常使用免费版就够。',
+    homepage: 'https://www.bandisoft.com/bandizip/',
+    url: 'https://www.bandisoft.com/bandizip/dl.php?web',
+    file: 'Bandizip-Setup.exe',
+    note: '官方在线安装器，会自动跳转到当前最新的 x64 版本',
   },
 ]

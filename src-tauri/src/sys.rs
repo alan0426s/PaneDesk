@@ -515,6 +515,24 @@ pub fn hide_window(hwnd: isize) {
     }
 }
 
+/// 一次性设置窗口的屏幕物理矩形（位置 + 尺寸同一帧生效）。
+///
+/// 分开调 set_size / set_position 会先按旧左上角把窗口变高、再整体上移，
+/// 中间那一帧 Dock 面板会往下跳一下 —— 右键菜单临时扩窗时表现为「闪一下」。
+pub fn set_window_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            0,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 /// 仅在缺少 WS_EX_TOOLWINDOW 时补上（幂等，可高频调用），返回是否发生了补写。
 pub fn ensure_tool_window(hwnd: isize) -> bool {
     unsafe {

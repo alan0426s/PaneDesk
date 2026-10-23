@@ -25,6 +25,16 @@ body,
   padding: 20px 22px 16px;
 }
 
+/* LiquidGlass 把 slot 包在 .lg-content 里（自身只是 block），flex 列布局必须
+   下传这一层：否则 .launcher-body 的 flex:1 / min-height:0 失效，高度跟着磁贴
+   内容长，overflow-y:auto 永远不触发 —— 表现为面板撑满后无法向下滚动。 */
+.launcher-panel > .lg-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .launcher-head {
   display: flex;
   align-items: baseline;

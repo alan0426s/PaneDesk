@@ -5,6 +5,7 @@ mod config;
 mod clock;
 mod cells;
 mod docktip;
+mod dockmenu;
 mod memo;
 mod sys;
 mod sysmon;
@@ -113,6 +114,8 @@ fn main() {
             taskbar::init(app.handle());
             // Dock 名称提示窗：启动即建好（隐藏），悬停时只做移动+show
             docktip::init(app.handle());
+            // Dock 右键菜单窗：同上，浮在 Dock 上方
+            dockmenu::init(app.handle());
             spawn_dock_keeper(app.handle());
                         // 随记：按 memos.json 恢复单窗口面板（常驻/隐藏两种状态）
             memo::init(app.handle());
@@ -159,6 +162,10 @@ fn main() {
             docktip::dock_tip_show,
             docktip::dock_tip_hide,
             docktip::dock_tip_text,
+            dockmenu::dock_menu_show,
+            dockmenu::dock_menu_hide,
+            dockmenu::dock_menu_data,
+            dockmenu::dock_menu_action,
             commands::open_url,
             commands::list_browsers,
             commands::toggle_desktop_icons,

@@ -10,7 +10,8 @@
     "clock",
     "sysmon",
     "cell-*",
-    "dock-tip"
+    "dock-tip",
+    "dock-menu"
   ],
   "permissions": [
     "core:default",

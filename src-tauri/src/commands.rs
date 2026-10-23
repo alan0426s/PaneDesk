@@ -1,3 +1,5 @@
+use std::sync::{LazyLock, Mutex};
+
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
@@ -579,32 +581,53 @@ pub fn primary_work_area(app: &tauri::AppHandle) -> Option<WorkArea> {
     })
 }
 
+/// 最近一次由前端上报的 Dock 内容尺寸（逻辑 px），尺寸变化时据此重排
+static DOCK_BASE_SIZE: LazyLock<Mutex<(f64, f64)>> = LazyLock::new(|| Mutex::new((0.0, 0.0)));
+
+/// 按「底边固定」重新摆放 Dock。
+///
+/// 右键菜单画在面板内部，不再需要窗口顶部菜单带：窗口高度始终 = 内容高度，
+/// 开关菜单不改变窗口尺寸 / 区域 —— 透明 WebView 一旦重绘区域就会闪出系统标题栏。
+fn apply_dock_window(app: &tauri::AppHandle) -> Option<(f64, f64)> {
+    let dock = app.get_webview_window("dock")?;
+    let area = primary_work_area(app)?;
+    let (w, base_h) = *DOCK_BASE_SIZE.lock().ok()?;
+    if w <= 0.0 || base_h <= 0.0 {
+        return None;
+    }
+    let scale = area.scale;
+    let wpx = (w * scale).round() as i32;
+    let hpx = (base_h * scale).round() as i32;
+    let xpx = area.x + ((area.width as f64 - w * scale) / 2.0).round() as i32;
+    let ypx = area.y + (area.height as f64 - base_h * scale - 6.0 * scale).round() as i32;
+    if let Ok(h) = dock.hwnd() {
+        crate::sys::set_window_rect(h.0 as isize, xpx, ypx, wpx, hpx);
+    } else {
+        // 拿不到 HWND 时退回 Tauri 的两步设置（极少发生）
+        let lx = area.x as f64 / scale + (area.width as f64 / scale - w) / 2.0;
+        let ly = area.y as f64 / scale + (area.height as f64 / scale) - base_h - 6.0;
+        let _ = dock.set_size(tauri::LogicalSize::new(w, base_h));
+        let _ = dock.set_position(tauri::LogicalPosition::new(lx, ly));
+    }
+    Some((w, base_h))
+}
+
 #[tauri::command]
 pub fn dock_resize(app: tauri::AppHandle, w: f64, h: f64) -> (f64, f64) {
-    let Some(dock) = app.get_webview_window("dock") else {
-        return (w, h);
-    };
     let Some(area) = primary_work_area(&app) else {
         return (w, h);
     };
     let scale = area.scale;
-    let (wa_x, wa_y, wa_w, wa_h) = (
-        area.x as f64,
-        area.y as f64,
-        area.width as f64,
-        area.height as f64,
-    );
     // 全部换算成逻辑 px；两侧各留 16px 余量，高度上限取工作区的 45%
-    let max_w = (wa_w / scale - 32.0).max(200.0);
-    let max_h = (wa_h / scale * 0.45).max(120.0);
+    let max_w = (area.width as f64 / scale - 32.0).max(200.0);
+    let max_h = (area.height as f64 / scale * 0.45).max(120.0);
     // 下限 800：磁贴少时 Dock 仍是原来的宽度，不会突然变窄
     let nw = w.clamp(800.0, max_w);
-    let nh = h.clamp(80.0, max_h);
-    let _ = dock.set_size(tauri::LogicalSize::new(nw, nh));
-    let lx = wa_x / scale + (wa_w / scale - nw) / 2.0;
-    let ly = wa_y / scale + (wa_h / scale) - nh - 6.0;
-    let _ = dock.set_position(tauri::LogicalPosition::new(lx, ly));
-    (nw, nh)
+    let base_h = h.clamp(80.0, max_h);
+    if let Ok(mut b) = DOCK_BASE_SIZE.lock() {
+        *b = (nw, base_h);
+    }
+    apply_dock_window(&app).unwrap_or((nw, base_h))
 }
 
 /* ---------------- 定位 / 文件夹 ---------------- */

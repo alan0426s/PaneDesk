@@ -13,7 +13,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -29,9 +29,6 @@ const TIP_PAD_BOTTOM: f64 = 2.0;
 /// 不用磁贴自己的 rect：Dock 面板顶边之上没有任何空间，磁贴放大后 rect 也跟着变，
 /// 按它定位会让胶囊正好压在玻璃面板边缘上（看着「贴着」）。固定相对面板定位最稳。
 const TIP_GAP: f64 = 8.0;
-
-/// 光标一直不动时自动收起：宁可少显示，也不能永久挂在桌面上挡窗口
-const AUTO_HIDE: Duration = Duration::from_secs(5);
 
 /// 最近一次显示的文字：页面可能在第一次悬停时还没挂好监听，用它补一次
 static LAST: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
@@ -98,10 +95,10 @@ fn hide_now(app: &AppHandle) {
 
 /// 显示提示。
 ///
-/// `cx` / `top` 是磁贴在 **Dock 窗口内**的 CSS px 坐标（水平中心 / 上边），
-/// 前端直接给 `getBoundingClientRect()` 的值；换算成屏幕坐标由这里做。
+/// `cx` 是磁贴中心的横坐标，`top` 是**面板上沿**在 Dock 窗口内的 CSS px。
+/// 用面板上沿而不是窗口上沿，窗口尺寸变化时提示位置也不会跑偏。
 #[tauri::command]
-pub fn dock_tip_show(app: AppHandle, text: String, cx: f64) {
+pub fn dock_tip_show(app: AppHandle, text: String, cx: f64, top: f64) {
     let Some(tip) = app.get_webview_window(LABEL) else {
         // 兜底：启动时那次建窗失败过（例如 WebView2 还没就绪）就再试一次。
         // 建窗必须离开主线程，否则会死锁。
@@ -124,7 +121,7 @@ pub fn dock_tip_show(app: AppHandle, text: String, cx: f64) {
     let x = dx + cx * scale - (TIP_W * scale) / 2.0;
     // 纵向固定：胶囊底边 = Dock 面板上沿 - TIP_GAP
     // 窗口底边 = 面板上沿 - TIP_GAP + PAD_BOTTOM，再往上让出窗口高度
-    let y = dy - (TIP_GAP - TIP_PAD_BOTTOM + TIP_H) * scale;
+    let y = dy + top * scale - (TIP_GAP - TIP_PAD_BOTTOM + TIP_H) * scale;
     let _ = tip.set_size(tauri::LogicalSize::new(TIP_W, TIP_H));
     let _ = tip.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
 
@@ -164,12 +161,11 @@ pub fn dock_tip_text() -> String {
 
 /// 光标看守：提示窗是「不抢焦点 + 鼠标穿透」的独立窗口，
 /// WebView 的 `pointerleave` 在快速划出时偶尔会漏，所以显示期间起一个 120ms 的
-/// 轮询线程：光标离开 Dock 矩形就收起；光标 5 秒不动也收（兜底，绝不允许长期压着窗口）。
+/// 轮询线程：光标离开 Dock 矩形就收起。
+/// 不做「停留 N 秒自动收」—— 光标还在 Dock 上时提示应该一直可见，
+/// 提示窗本身鼠标穿透，不会挡住任何操作。
 fn watch_cursor(app: AppHandle, gen: u64) {
     std::thread::spawn(move || {
-        let started = Instant::now();
-        let mut last_pos = crate::sys::cursor_pos();
-        let mut still_since = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(120));
             if GEN.load(Ordering::Relaxed) != gen || !SHOWN.load(Ordering::Relaxed) {
@@ -185,18 +181,13 @@ fn watch_cursor(app: AppHandle, gen: u64) {
                 return;
             };
             let cur = crate::sys::cursor_pos();
-            if cur != last_pos {
-                last_pos = cur;
-                still_since = Instant::now();
-            }
             // 留 6px 容差：贴着 Dock 边缘挪动时不至于闪
             let pad = 6;
             let inside = cur.0 >= pos.x - pad
                 && cur.0 <= pos.x + size.width as i32 + pad
                 && cur.1 >= pos.y - pad
                 && cur.1 <= pos.y + size.height as i32 + pad;
-            let too_long = still_since.elapsed() > AUTO_HIDE || started.elapsed() > AUTO_HIDE * 4;
-            if !inside || too_long {
+            if !inside {
                 hide_now(&app);
                 return;
             }

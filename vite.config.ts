@@ -20,6 +20,7 @@ export default defineConfig({
         sysmon: 'sysmon.html',
         cells: 'cells.html',
         tip: 'tip.html',
+        menu: 'menu.html',
       },
     },
   },

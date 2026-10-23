@@ -55,52 +55,6 @@ body,
   z-index: 30;
 }
 
-/* 右键菜单：横条贴在 Dock 面板上沿之上 */
-.dock-menu {
-  position: absolute;
-  left: 0;
-  right: 0;
-  display: flex;
-  justify-content: center;
-  z-index: 25;
-}
-
-.dock-menu-bar {
-  display: flex;
-  gap: 2px;
-  padding: 4px;
-  border-radius: 10px;
-  background: var(--dlg-surface-solid);
-  -webkit-backdrop-filter: blur(var(--dlg-blur));
-  backdrop-filter: blur(var(--dlg-blur));
-  border: 1px solid var(--dlg-border);
-  box-shadow: var(--dlg-shadow-short);
-}
-
-.dock-menu-item {
-  border: 0;
-  background: transparent;
-  padding: 4px 12px;
-  border-radius: 7px;
-  font-size: 12px;
-  color: var(--dlg-fg);
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background 0.15s,
-    color 0.15s;
-}
-
-.dock-menu-item:hover {
-  background: var(--dlg-accent-soft);
-  color: var(--dlg-accent);
-}
-
-.dock-menu-item.danger:hover {
-  background: var(--dlg-danger-soft);
-  color: var(--dlg-danger);
-}
-
 .dock-panel {
   padding: 6px 10px 4px;
   transition: outline-color 0.15s ease;

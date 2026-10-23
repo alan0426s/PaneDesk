@@ -171,7 +171,7 @@ onUnmounted(() => unlisten?.())
     <div class="tools">
       <article v-for="t in TOOLS" :key="t.id" class="tool">
         <header class="tool-head">
-          <div class="tool-icon">{{ t.icon }}</div>
+          <div class="tool-icon"><img class="tool-logo" :src="t.logo" :alt="t.name" /></div>
           <div class="tool-title">
             <div class="tool-name">{{ t.name }}</div>
             <div class="tool-meta">{{ t.meta }}</div>
@@ -278,17 +278,25 @@ onUnmounted(() => unlisten?.())
   gap: 10px;
 }
 
+/* 品牌 logo 统一放白色圆角底：深色主题下透明底 logo（Steam / 微信绿等）
+   容易糊进卡片，白底能保证所有图标对比度一致，也像系统应用图标。 */
 .tool-icon {
   flex: none;
   width: 34px;
   height: 34px;
   display: grid;
   place-items: center;
-  font-size: 18px;
-  line-height: 1;
   border-radius: 9px;
-  background: var(--bg-inset);
+  background: #fff;
   border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.tool-logo {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  display: block;
 }
 
 .tool-title {

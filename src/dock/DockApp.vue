@@ -136,7 +136,6 @@ let suppressClick = false
 function onTilePointerDown(i: number, e: PointerEvent) {
   if (e.button !== 0) return
   hideTip()
-  closeMenu()
   press.value = { index: i, x: e.clientX, y: e.clientY }
   dragging.value = false
   window.addEventListener('pointermove', onDragMove)
@@ -350,9 +349,14 @@ let tipSeq = 0
 
 function paintTip(i: number, r: DOMRect) {
   const seq = ++tipSeq
+  // 用面板上沿而不是窗口上沿：右键菜单展开时窗口顶边会临时上抬，面板本身不动
+  const panelTop =
+    (stripRef.value?.closest('.dock-panel') as HTMLElement | null)?.getBoundingClientRect().top ??
+    r.top
   void invoke('dock_tip_show', {
     text: tileLabel(tiles.value[i]),
     cx: r.left + r.width / 2,
+    top: panelTop,
   })
     .then(() => {
       if (seq !== tipSeq) {
@@ -366,7 +370,7 @@ function paintTip(i: number, r: DOMRect) {
 }
 
 function onTileEnter(i: number, e: PointerEvent) {
-  if (dragging.value || dragIndex.value >= 0 || renaming.value >= 0 || menu.value) return
+  if (dragging.value || dragIndex.value >= 0 || renaming.value >= 0 || menuOpen.value) return
   const el = e.currentTarget as HTMLElement | null
   if (!el) return
   // 矩形要当场取：事件回调返回后 currentTarget 会变成 null
@@ -386,36 +390,34 @@ function onRootLeave() {
   if (dragIndex.value < 0) recompute(null)
 }
 
-/* ---------------- 右键菜单（重命名 / 移除 / 定位） ---------------- */
+/* ---------------- 右键菜单（独立弹窗，浮在 Dock 上方） ---------------- */
 
-const menu = ref<{ index: number } | null>(null)
+/** 菜单开着时屏蔽名称提示（否则提示条会从菜单后面冒出来） */
+const menuOpen = ref(false)
 
 function onTileContext(e: MouseEvent, i: number) {
   e.preventDefault()
   hideTip()
-  menu.value = menu.value?.index === i ? null : { index: i }
+  menuOpen.value = true
+  const t = tiles.value[i]
+  const items = [{ action: 'open', label: '打开' }]
+  if (t?.target && t.kind !== 'web') items.push({ action: 'reveal', label: '所在位置' })
+  if (t?.target) items.push({ action: 'rename', label: '重命名' })
+  items.push({ action: 'remove', label: '移除' })
+  // 菜单窗交给 Rust 定位；这里只给磁贴中心
+  const r = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect()
+  void invoke('dock_menu_show', {
+    index: i,
+    cx: r ? r.left + r.width / 2 : e.clientX,
+    items,
+  }).catch(() => {
+    menuOpen.value = false
+  })
 }
 
-function closeMenu() {
-  menu.value = null
-}
 
-function onWindowPointerDown(e: PointerEvent) {
-  const el = e.target as HTMLElement | null
-  if (!el?.closest('.dock-menu')) closeMenu()
-}
-
-async function menuOpen() {
-  const i = menu.value?.index ?? -1
-  closeMenu()
-  if (i >= 0) await onTileClick(i)
-}
-
-/** 在资源管理器里定位（选中）这个磁贴对应的文件 / 文件夹 */
-async function menuReveal() {
-  const i = menu.value?.index ?? -1
-  const t = i >= 0 ? tiles.value[i] : undefined
-  closeMenu()
+async function revealTile(i: number) {
+  const t = tiles.value[i]
   if (!t?.target) return
   try {
     await invoke('reveal_path', { path: t.target })
@@ -424,16 +426,8 @@ async function menuReveal() {
   }
 }
 
-async function menuRename() {
-  const i = menu.value?.index ?? -1
-  closeMenu()
-  if (i >= 0) await startRename(i)
-}
-
-async function menuRemove() {
-  const i = menu.value?.index ?? -1
-  const t = i >= 0 ? tiles.value[i] : undefined
-  closeMenu()
+async function removeTile(i: number) {
+  const t = tiles.value[i]
   if (!t) return
   tiles.value.splice(i, 1)
   try {
@@ -444,10 +438,13 @@ async function menuRemove() {
   }
 }
 
-/** 菜单贴在 Dock 面板上沿之上（窗口只有 144px 高，纵向菜单放不下） */
-function menuStyle() {
-  const stripTop = stripRef.value?.getBoundingClientRect().top ?? window.innerHeight - 100
-  return { bottom: `${Math.max(4, window.innerHeight - stripTop + 6)}px` }
+/** 菜单窗点完动作后发回来的事件 */
+function onMenuAction(payload: { action: string; index: number }) {
+  const { action, index } = payload
+  if (action === 'open') void onTileClick(index)
+  else if (action === 'reveal') void revealTile(index)
+  else if (action === 'rename') void startRename(index)
+  else if (action === 'remove') void removeTile(index)
 }
 
 /* ---------------- 右键重命名 ---------------- */
@@ -504,6 +501,8 @@ let unlistenBlur: (() => void) | undefined
 let unlistenEnter: (() => void) | undefined
 let unlistenLeave: (() => void) | undefined
 let unlistenDrop: (() => void) | undefined
+let unlistenMenuAction: (() => void) | undefined
+let unlistenMenuClosed: (() => void) | undefined
 /** 把内容尺寸报给 Rust：窗口跟着变宽（下限 800、上限 = 工作区 − 32），并保持贴底居中。
  *  Rust 回传**实际**应用的窗口宽度，前端据此知道内容是否溢出（`overflowing`）。 */
 async function reportSize() {
@@ -531,16 +530,22 @@ onMounted(async () => {
   await load()
   // 配置读完再报一次：load() 是异步的，首帧时 tiles 还是空的
   await reportSize()
-  window.addEventListener('pointerdown', onWindowPointerDown)
   try {
     unlisten = await listen('dock-config-changed', () => {
       console.log('[dock] config-changed, reloading')
       load()
     })
-    // 窗口失焦（用户点了 dock 外面）：窗口外点击进不了页面，靠这个事件收菜单
+    // 窗口失焦（用户点了 dock 外面）：菜单窗已由 Rust 收起，这里补收提示
     unlistenBlur = await listen('dock-blur', () => {
-      closeMenu()
       hideTip()
+    })
+    // 菜单窗点了某一项：执行对应的磁贴动作
+    unlistenMenuAction = await winListen<{ action: string; index: number }>(
+      'dock-menu-action',
+      (e) => onMenuAction(e.payload),
+    )
+    unlistenMenuClosed = await winListen('dock-menu-closed', () => {
+      menuOpen.value = false
     })
     // 拖文件进来：高亮 + 松手加磁贴
     unlistenEnter = await winListen('tauri://drag-enter', () => {
@@ -561,13 +566,16 @@ onMounted(async () => {
   }
 })
 onUnmounted(() => {
-  window.removeEventListener('pointerdown', onWindowPointerDown)
   unlisten?.()
   unlistenBlur?.()
   unlistenEnter?.()
   unlistenLeave?.()
   unlistenDrop?.()
+  unlistenMenuAction?.()
+  unlistenMenuClosed?.()
+  menuOpen.value = false
   hideTip()
+  void invoke('dock_menu_hide').catch(() => {})
 })
 </script>
 
@@ -584,22 +592,6 @@ onUnmounted(() => {
       />
     </div>
     <div v-if="notice" class="dock-notice">{{ notice }}</div>
-    <div v-if="menu" class="dock-menu" :style="menuStyle()">
-      <div class="dock-menu-bar">
-        <button class="dock-menu-item" @click="menuOpen">打开</button>
-        <button
-          v-if="tiles[menu.index]?.target && tiles[menu.index]?.kind !== 'web'"
-          class="dock-menu-item"
-          @click="menuReveal"
-        >
-          所在位置
-        </button>
-        <button v-if="tiles[menu.index]?.target" class="dock-menu-item" @click="menuRename">
-          重命名
-        </button>
-        <button class="dock-menu-item danger" @click="menuRemove">移除</button>
-      </div>
-    </div>
     <!-- 深色玻璃（黑色主题 / 玻璃拟态）；圆角固定 16。
          shadow="short"：Dock 窗口下方仅留 12px，深色长投影会被窗口边界裁出硬边 -->
     <LiquidGlass
