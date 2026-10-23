@@ -108,6 +108,17 @@ interface SectionAnchor {
 }
 const anchors = ref<SectionAnchor[]>([])
 const activeAnchor = ref('')
+/** 导航子菜单的静态锚点表：来自搜索索引（section 顺序即页面分区顺序）。
+ *  切页时先用它立即展开子菜单，不用等新页面挂载后再从 DOM 收集。 */
+const staticAnchors: Record<string, SectionAnchor[]> = {}
+for (const e of SETTINGS_INDEX) {
+  const list = (staticAnchors[e.page] ??= [])
+  if (!list.some((a) => a.title === e.section)) {
+    list.push({ id: `sec-${e.section}`, title: e.section })
+  }
+}
+/** 已访问页面的真实 DOM 锚点缓存（优先于静态表） */
+const anchorCache = ref<Record<string, SectionAnchor[]>>({})
 /**
  * 程序化滚动锁：点锚点后 smooth 滚动启动前，scroll 事件会把 activeAnchor 按
  * “还没动的 scrollTop” 重算回旧分区（外观）。这里在滚动真正到位前保持点击项高亮，
@@ -121,10 +132,12 @@ const ANCHOR_BAR_H = 34
 function collectAnchors() {
   nextTick(() => {
     const els = panelRef.value?.querySelectorAll<HTMLElement>('[data-sec]') ?? []
-    anchors.value = Array.from(els).map((el) => ({
+    const rows = Array.from(els).map((el) => ({
       id: el.id,
       title: el.dataset.sec ?? '',
     }))
+    anchors.value = rows
+    if (rows.length) anchorCache.value[selected.value[0]] = rows
     if (panelRef.value) panelRef.value.scrollTop = 0
     updateActiveAnchor()
   })
@@ -181,6 +194,14 @@ function onPanelScroll() {
 
 /** 当前展开的左侧菜单 key（null = 全收起）。默认展开当前页，符合「点击即展开」 */
 const expanded = ref<string | null>('dock')
+
+/** 左侧子菜单实际使用的锚点：DOM 缓存优先，没访问过就用静态表 */
+const navAnchors = computed<SectionAnchor[]>(() => {
+  const key = expanded.value
+  if (!key) return []
+  const cached = anchorCache.value[key]
+  return cached?.length ? cached : (staticAnchors[key] ?? [])
+})
 
 /** 点左侧菜单：切页 + 展开该项的小菜单；再点一次同一项则收起 */
 function onNavClick(it: { key: string }) {
@@ -359,6 +380,9 @@ onUnmounted(() => {
           <!-- nav 是几何固定的玻璃层；滚动/展开动画都发生在内层 .nav-inner，
                避免动画期间反复重算 backdrop-filter（这正是展开子菜单卡的主因） -->
           <nav class="nav">
+            <!-- 磨砂单独一层且不含内容：子菜单高度动画只重排 .nav-inner，
+                 不会逐帧拖动 backdrop-filter 重算模糊 -->
+            <div class="nav-glass" aria-hidden="true"></div>
             <div class="nav-inner">
             <div class="nav-hint">设置分类</div>
             <template v-for="it in navItems" :key="it.key">
@@ -375,13 +399,14 @@ onUnmounted(() => {
               </a>
               <!-- 展开的小菜单 = 当前页的所有分区锚点，点一下右侧滚过去 -->
               <transition name="sub">
-                <div v-if="expanded === it.key && anchors.length" class="nav-sub-wrap">
+                <div v-if="expanded === it.key && navAnchors.length" class="nav-sub-wrap">
                   <div class="nav-sub">
                     <button
-                      v-for="a in anchors"
+                      v-for="(a, idx) in navAnchors"
                       :key="a.id"
                       class="sub-item"
                       :class="{ on: activeAnchor === a.id }"
+                      :style="{ '--i': idx }"
                       @click="scrollToAnchor(a.id)"
                     >
                       {{ a.title }}
@@ -488,16 +513,28 @@ onUnmounted(() => {
   height: 100%;
   position: relative;
   overflow: hidden;
+  border-radius: var(--r-panel);
+  /* 外投影放父层：.nav 的 overflow 会裁掉子层 .nav-glass 的外阴影 */
+  box-shadow: var(--glass-shadow-sm);
+  contain: layout paint;
+}
+
+/* 玻璃层是独立静态层（没有子内容）：内容展开/滚动时它的模糊结果可以一直被缓存 */
+.nav-glass {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
   background: var(--bg-nav);
   -webkit-backdrop-filter: blur(var(--blur));
   backdrop-filter: blur(var(--blur));
   border: 1px solid var(--line);
-  border-radius: var(--r-panel);
-  box-shadow: var(--glass-hi), var(--glass-shadow-sm);
-  contain: layout paint;
+  border-radius: inherit;
+  box-shadow: var(--glass-hi);
 }
 
 .nav-inner {
+  position: relative;
+  z-index: 1;
   height: 100%;
   padding: 12px;
   display: flex;
@@ -563,32 +600,67 @@ onUnmounted(() => {
 
 /* ---- 展开的小菜单（当前页的分区锚点） ---- */
 
-/* 外层 grid 容器：0fr→1fr 平滑撑开/收起，支持 auto 高度 */
+/* 外层 grid 容器：0fr→1fr 平滑撑开/收起。磨砂已拆成独立的 .nav-glass，
+ * 这个高度动画只影响 .nav-inner 的布局，不再逐帧重算 blur。 */
 .nav-sub-wrap {
   display: grid;
   grid-template-rows: 1fr;
-  margin: 2px 0 6px;
+  /* 上下间距并入 margin 并参与动画；各段时长统一为 0.18s，
+     避免「子项已消失、高度/margin 还在收」造成的停顿感 */
+  margin: 6px 0 10px;
 }
 
-/* 展开/收起过渡：高度（grid 行）+ 透明度一起动 */
-.sub-enter-active,
-.sub-leave-active {
-  transition:
-    grid-template-rows 0.24s ease,
-    opacity 0.2s ease;
+/* 展开：高度快出 + 子项错峰浮入（透明度先走完，内容尽早出现） */
+.sub-enter-active {
   overflow: hidden;
+  will-change: grid-template-rows, opacity, margin;
+  transition:
+    grid-template-rows 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    margin 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.12s ease;
+}
+
+/* 收起：高度 / margin / 透明度同一时长，视觉和布局一起归零 */
+.sub-leave-active {
+  overflow: hidden;
+  will-change: grid-template-rows, opacity, margin;
+  transition:
+    grid-template-rows 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    margin 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease;
 }
 
 .sub-enter-from,
 .sub-leave-to {
   grid-template-rows: 0fr;
+  margin-top: 0;
+  margin-bottom: 0;
   opacity: 0;
 }
 
 .sub-enter-to,
 .sub-leave-from {
   grid-template-rows: 1fr;
+  margin-top: 6px;
+  margin-bottom: 10px;
   opacity: 1;
+}
+
+/* 子项错峰：最多延迟 80ms，位移只有 4px，纯合成层动画 */
+.sub-enter-active .sub-item {
+  animation: sub-item-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: min(calc(var(--i, 0) * 16ms), 80ms);
+}
+
+@keyframes sub-item-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .nav-sub {
@@ -597,7 +669,8 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 4px 0 4px 30px;
+  /* 上下间距已移到 .nav-sub-wrap 的 margin，避免 0fr 时 padding 残留高度 */
+  padding: 0 0 0 30px;
   border-left: 1px solid var(--line);
   margin-left: 16px;
 }
