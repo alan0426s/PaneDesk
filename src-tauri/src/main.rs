@@ -4,10 +4,12 @@ mod commands;
 mod config;
 mod clock;
 mod cells;
+mod docktip;
 mod memo;
 mod sys;
 mod sysmon;
 mod taskbar;
+mod toolbox;
 mod snap;
 // 玻璃一律走前端 CSS 毛玻璃（backdrop-filter）。
 // 截屏/折射相关源文件（wgc.rs、glass_layer.rs、glass_optics.rs）保留在磁盘上但不参与编译。
@@ -109,6 +111,8 @@ fn main() {
             // 启动时先无条件把它恢复可见（显示是安全操作），再建各个挂件窗口
             sys::ensure_desktop_icon_view_visible();
             taskbar::init(app.handle());
+            // Dock 名称提示窗：启动即建好（隐藏），悬停时只做移动+show
+            docktip::init(app.handle());
             spawn_dock_keeper(app.handle());
                         // 随记：按 memos.json 恢复单窗口面板（常驻/隐藏两种状态）
             memo::init(app.handle());
@@ -148,6 +152,13 @@ fn main() {
             commands::save_dock_config,
             commands::dock_resize,
             commands::open_target,
+            commands::reveal_path,
+            commands::desktop_dir,
+            commands::pick_directory,
+            commands::create_folder,
+            docktip::dock_tip_show,
+            docktip::dock_tip_hide,
+            docktip::dock_tip_text,
             commands::open_url,
             commands::list_browsers,
             commands::toggle_desktop_icons,
@@ -225,6 +236,14 @@ fn main() {
             sysmon::sysmon_drag_move,
             sysmon::sysmon_set_mode,
             sysmon::sysmon_snapshot,
+            toolbox::toolbox_resolve_page,
+            toolbox::toolbox_resolve_github,
+            toolbox::toolbox_download,
+            toolbox::toolbox_cancel,
+            toolbox::toolbox_download_dir,
+            toolbox::toolbox_open_dir,
+            toolbox::toolbox_save_file,
+            toolbox::toolbox_read_image,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

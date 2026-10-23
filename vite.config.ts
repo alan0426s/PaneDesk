@@ -19,6 +19,7 @@ export default defineConfig({
         clock: 'clock.html',
         sysmon: 'sysmon.html',
         cells: 'cells.html',
+        tip: 'tip.html',
       },
     },
   },

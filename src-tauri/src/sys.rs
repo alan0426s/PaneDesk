@@ -55,6 +55,7 @@ const SW_SHOWNOACTIVATE: i32 = 4;
 const GWL_EXSTYLE: i32 = -20;
 const GWLP_HWNDPARENT: i32 = -8;
 const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+const WS_EX_NOACTIVATE: isize = 0x0800_0000;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
@@ -474,6 +475,43 @@ pub fn make_tool_window(hwnd: isize) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
         );
+    }
+}
+
+/// 提示窗专用扩展样式：TOOLWINDOW（不进任务栏/Alt+Tab）+ NOACTIVATE（永不抢焦点）。
+///
+/// 有了 NOACTIVATE，显示时就不必再绕 `ShowWindow(SW_SHOWNOACTIVATE)`，
+/// 可以正常走 tao 的 `show()/hide()` —— 否则 tao 不知道窗口已被显示，
+/// 它的 `hide()` 会以为「本来就没显示」直接跳过，提示窗就永远留在屏幕上。
+pub fn ensure_tip_window(hwnd: isize) -> bool {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) == (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) {
+            return false;
+        }
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        );
+        SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+        );
+        true
+    }
+}
+
+/// 原始隐藏（不经 tao）。tao 会缓存可见性状态，状态不同步时它的 `hide()` 可能空转，
+/// 这里直接 ShowWindow 兜底，保证「无论如何都藏起来」。
+pub fn hide_window(hwnd: isize) {
+    unsafe {
+        ShowWindow(hwnd, SW_HIDE);
     }
 }
 

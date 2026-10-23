@@ -1,0 +1,205 @@
+//! Dock 磁贴的名称提示（tooltip）。
+//!
+//! **为什么必须是独立窗口**：Dock 窗口的高度刚好等于面板高度（`dock_resize` 里
+//! `nh = h`），而磁贴名称要显示在图标**上方**；Dock 内容的 `.strip` 又带
+//! `overflow-y: hidden`，写在磁贴上的 `::after` 会被裁两次（strip 一次、窗口一次），
+//! 所以之前看起来「碰到不弹名字」。
+//!
+//! **显示/隐藏必须让 tao 知道**：上一版用裸 `ShowWindow(SW_SHOWNOACTIVATE)` 显示，
+//! tao 内部仍认为窗口是隐藏的，于是它的 `hide()` 判断「本来就不可见」直接跳过 ——
+//! 表现就是「离开 Dock 提示不消失、还压在其他窗口上面」。
+//! 现在窗口带 `WS_EX_NOACTIVATE`（show 也不抢焦点）走正常 `show()/hide()`，
+//! 并额外补一次原始 ShowWindow 兜底，两条路都不会漏。
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+pub const LABEL: &str = "dock-tip";
+
+/// 提示窗尺寸（逻辑 px）。胶囊没有阴影，窗口只要刚好包住胶囊 + 2px 余量。
+const TIP_W: f64 = 380.0;
+const TIP_H: f64 = 34.0;
+/// 胶囊离窗口底边的余量（给边框取整留 2px），页面 CSS 的 padding-bottom 要一致
+const TIP_PAD_BOTTOM: f64 = 2.0;
+/// 胶囊底边到 **Dock 面板上沿** 的距离。
+///
+/// 不用磁贴自己的 rect：Dock 面板顶边之上没有任何空间，磁贴放大后 rect 也跟着变，
+/// 按它定位会让胶囊正好压在玻璃面板边缘上（看着「贴着」）。固定相对面板定位最稳。
+const TIP_GAP: f64 = 8.0;
+
+/// 光标一直不动时自动收起：宁可少显示，也不能永久挂在桌面上挡窗口
+const AUTO_HIDE: Duration = Duration::from_secs(5);
+
+/// 最近一次显示的文字：页面可能在第一次悬停时还没挂好监听，用它补一次
+static LAST: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
+
+/// 每次 show 自增；旧的「光标看守线程」看到代号变化就自行退出
+static GEN: AtomicU64 = AtomicU64::new(0);
+
+/// 逻辑上「是否该显示」。不用 `window.is_visible()`：那个跟 tao 状态走，
+/// 这里判断的是我们自己的意图，独立标志最可靠。
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// 启动时就把窗口建好（隐藏）。
+///
+/// **不能在命令里建窗**：Windows 上从同步命令里建 WebView 窗口会死锁，提前建好最省事。
+pub fn init(app: &AppHandle) {
+    if app.get_webview_window(LABEL).is_some() {
+        return;
+    }
+    let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("tip.html".into()))
+        .title("dock-tip")
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .visible(false)
+        // 不置顶：Dock 在桌面层（always_on_bottom），普通窗口本来就盖在它上面；
+        // 置顶反而会浮在用户所有窗口之上，一旦没藏住就是「挡窗口」。
+        .always_on_top(false)
+        .inner_size(TIP_W, TIP_H)
+        .build();
+    match built {
+        Ok(w) => {
+            // 鼠标穿透：tooltip 只负责显示，永不接收点击
+            let _ = w.set_ignore_cursor_events(true);
+            if let Ok(h) = w.hwnd() {
+                // TOOLWINDOW（不进任务栏 / Alt+Tab）+ NOACTIVATE（show 也不抢焦点）
+                crate::sys::ensure_tip_window(h.0 as isize);
+            }
+        }
+        Err(e) => eprintln!("[dock-tip] build failed: {e}"),
+    }
+}
+
+/// 真正藏掉窗口：tao 的 hide() + 原始 ShowWindow，双保险。
+fn hide_now(app: &AppHandle) {
+    if SHOWN.swap(false, Ordering::Relaxed) {
+        // 只在「确实显示着」时打日志，避免频繁 hide 刷屏
+        eprintln!("[dock-tip] hide");
+    }
+    GEN.fetch_add(1, Ordering::Relaxed);
+    let Some(tip) = app.get_webview_window(LABEL) else {
+        return;
+    };
+    // 顺序很重要：先让 tao 走一遍 hide()，它才会把内部 VISIBLE 标志清掉
+    // （否则下次 show() 会认为「已经可见」直接跳过，提示就再也不出来了）；
+    // 再补一次原始 ShowWindow 兜底。
+    let _ = tip.hide();
+    if let Ok(h) = tip.hwnd() {
+        crate::sys::hide_window(h.0 as isize);
+    }
+}
+
+/// 显示提示。
+///
+/// `cx` / `top` 是磁贴在 **Dock 窗口内**的 CSS px 坐标（水平中心 / 上边），
+/// 前端直接给 `getBoundingClientRect()` 的值；换算成屏幕坐标由这里做。
+#[tauri::command]
+pub fn dock_tip_show(app: AppHandle, text: String, cx: f64) {
+    let Some(tip) = app.get_webview_window(LABEL) else {
+        // 兜底：启动时那次建窗失败过（例如 WebView2 还没就绪）就再试一次。
+        // 建窗必须离开主线程，否则会死锁。
+        let handle = app.clone();
+        std::thread::spawn(move || init(&handle));
+        return;
+    };
+    let dock = app.get_webview_window("dock");
+    let scale = dock
+        .as_ref()
+        .and_then(|d| d.scale_factor().ok())
+        .unwrap_or(1.0);
+    let (dx, dy) = dock
+        .as_ref()
+        .and_then(|d| d.outer_position().ok())
+        .map(|p| (p.x as f64, p.y as f64))
+        .unwrap_or((0.0, 0.0));
+
+    // 屏幕物理坐标 → 逻辑坐标再交给 set_position（Tauri 会按 scale 换算回去）
+    let x = dx + cx * scale - (TIP_W * scale) / 2.0;
+    // 纵向固定：胶囊底边 = Dock 面板上沿 - TIP_GAP
+    // 窗口底边 = 面板上沿 - TIP_GAP + PAD_BOTTOM，再往上让出窗口高度
+    let y = dy - (TIP_GAP - TIP_PAD_BOTTOM + TIP_H) * scale;
+    let _ = tip.set_size(tauri::LogicalSize::new(TIP_W, TIP_H));
+    let _ = tip.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
+
+    if let Ok(mut last) = LAST.lock() {
+        *last = text.clone();
+    }
+    let _ = app.emit_to(LABEL, "dock-tip-text", text);
+
+    SHOWN.store(true, Ordering::Relaxed);
+    eprintln!(
+        "[dock-tip] show cx={cx:.0} y={y:.0} text={:?}",
+        LAST.lock().map(|s| s.clone()).unwrap_or_default()
+    );
+    let gen = GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    // 先补样式再 show：带 NOACTIVATE 时 show 不抢焦点
+    if let Ok(h) = tip.hwnd() {
+        crate::sys::ensure_tip_window(h.0 as isize);
+    }
+    let _ = tip.show();
+    if let Ok(h) = tip.hwnd() {
+        // tao 在窗口状态变化时会整体重写 GWL_EXSTYLE，show 之后再补一次
+        crate::sys::ensure_tip_window(h.0 as isize);
+    }
+    watch_cursor(app.clone(), gen);
+}
+
+#[tauri::command]
+pub fn dock_tip_hide(app: AppHandle) {
+    hide_now(&app);
+}
+
+/// 提示页挂载后主动来取一次当前文字（首帧可能错过 emit）
+#[tauri::command]
+pub fn dock_tip_text() -> String {
+    LAST.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// 光标看守：提示窗是「不抢焦点 + 鼠标穿透」的独立窗口，
+/// WebView 的 `pointerleave` 在快速划出时偶尔会漏，所以显示期间起一个 120ms 的
+/// 轮询线程：光标离开 Dock 矩形就收起；光标 5 秒不动也收（兜底，绝不允许长期压着窗口）。
+fn watch_cursor(app: AppHandle, gen: u64) {
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let mut last_pos = crate::sys::cursor_pos();
+        let mut still_since = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(120));
+            if GEN.load(Ordering::Relaxed) != gen || !SHOWN.load(Ordering::Relaxed) {
+                return; // 已经被新的 show / hide 取代
+            }
+            let Some(dock) = app.get_webview_window("dock") else {
+                hide_now(&app);
+                return;
+            };
+            let (Ok(pos), Ok(size)) = (dock.outer_position(), dock.outer_size()) else {
+                // 拿不到 Dock 矩形就别硬撑着显示
+                hide_now(&app);
+                return;
+            };
+            let cur = crate::sys::cursor_pos();
+            if cur != last_pos {
+                last_pos = cur;
+                still_since = Instant::now();
+            }
+            // 留 6px 容差：贴着 Dock 边缘挪动时不至于闪
+            let pad = 6;
+            let inside = cur.0 >= pos.x - pad
+                && cur.0 <= pos.x + size.width as i32 + pad
+                && cur.1 >= pos.y - pad
+                && cur.1 <= pos.y + size.height as i32 + pad;
+            let too_long = still_since.elapsed() > AUTO_HIDE || started.elapsed() > AUTO_HIDE * 4;
+            if !inside || too_long {
+                hide_now(&app);
+                return;
+            }
+        }
+    });
+}

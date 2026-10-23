@@ -6,6 +6,7 @@ import LiquidGlass from '@/components/LiquidGlass.vue'
 import type { DockConfig, Tile } from '@/shared/dock-config'
 import { DEFAULT_DOCK_CONFIG, glassAlpha } from '@/shared/dock-config'
 import { useFileIcons } from '@/shared/file-icon'
+import { winListen } from '@/shared/events'
 import {
   compute,
   requiredLength,
@@ -110,6 +111,7 @@ function onPointerMove(e: PointerEvent) {
 
 function onPointerLeave() {
   if (dragIndex.value >= 0) return
+  hideTip()
   recompute(null)
 }
 
@@ -133,6 +135,7 @@ let suppressClick = false
 
 function onTilePointerDown(i: number, e: PointerEvent) {
   if (e.button !== 0) return
+  hideTip()
   closeMenu()
   press.value = { index: i, x: e.clientX, y: e.clientY }
   dragging.value = false
@@ -281,7 +284,50 @@ async function onTileClick(i: number) {
   }
 }
 
+/* ---------------- 拖文件进 Dock 直接添加 ----------------
+ * 走 Tauri 的拖放事件（HTML5 拖放在 Windows 上拿不到，见上面拖拽排序那段注释）。
+ * 必须绑本窗口：`listen()` 默认 target=Any，会把丢在格子/整理面板里的路径也收过来。
+ */
+const dropActive = ref(false)
+
+interface ProbeResult {
+  kind: 'app' | 'file' | 'folder'
+  name: string
+  target: string
+}
+
+async function addPaths(paths: string[]) {
+  if (!paths.length) return
+  let added = 0
+  let dup = 0
+  for (const path of paths) {
+    try {
+      const r = await invoke<ProbeResult>('probe_path', { path })
+      // 同一个文件不重复加（Dock 上没有「删除确认」，重复项只会越堆越多）
+      if (tiles.value.some((t) => t.target === r.target)) {
+        dup++
+        continue
+      }
+      config.value.tiles.push({ kind: r.kind, name: r.name, target: r.target } as Tile)
+      added++
+    } catch (e) {
+      console.error('[dock] add failed', path, e)
+    }
+  }
+  if (added) {
+    try {
+      await invoke('save_dock_config', { config: config.value })
+      flash(`已加入 Dock：${added} 项`)
+    } catch (e) {
+      flash(String(e))
+    }
+  } else if (dup) {
+    flash('这些项目已经在 Dock 上了')
+  }
+}
+
 async function load() {
+  hideTip()
   try {
     config.value = await invoke<DockConfig>('load_dock_config')
   } catch (e) {
@@ -290,12 +336,63 @@ async function load() {
   recompute(null)
 }
 
-/* ---------------- 右键菜单（重命名 / 移除） ---------------- */
+/* ---------------- 名称提示（tooltip） ----------------
+ * 为什么不在磁贴上写 ::after：Dock 窗口高度 == 面板高度，磁贴上方没有像素可画，
+ * 而且 .strip 带 overflow-y:hidden 会把伪元素直接裁掉（"碰到不弹名字"的真因）。
+ * 名称改由一个鼠标穿透的独立小窗显示，见 src-tauri/src/docktip.rs。
+ */
+/**
+ * 每次 show 自增的序号：`dock_tip_show` 是异步 invoke，
+ * 如果用户在 invoke 回来之前就离开了（快速划过），旧实现会因为「还没算显示过」而不去 hide，
+ * 结果提示窗永远挂在屏幕上。用序号作废在途的 show，hide 永远真的发出去。
+ */
+let tipSeq = 0
+
+function paintTip(i: number, r: DOMRect) {
+  const seq = ++tipSeq
+  void invoke('dock_tip_show', {
+    text: tileLabel(tiles.value[i]),
+    cx: r.left + r.width / 2,
+  })
+    .then(() => {
+      if (seq !== tipSeq) {
+        // 期间已经离开/换过图标：把这次迟到的 show 撤掉
+        void invoke('dock_tip_hide').catch(() => {})
+      }
+    })
+    .catch(() => {
+      /* 非 Tauri 环境（浏览器预览） */
+    })
+}
+
+function onTileEnter(i: number, e: PointerEvent) {
+  if (dragging.value || dragIndex.value >= 0 || renaming.value >= 0 || menu.value) return
+  const el = e.currentTarget as HTMLElement | null
+  if (!el) return
+  // 矩形要当场取：事件回调返回后 currentTarget 会变成 null
+  const r = el.getBoundingClientRect()
+  // 碰上去立刻弹（不再延迟）：提示窗是常驻窗口，show/hide 只是 ShowWindow，开销很小
+  paintTip(i, r)
+}
+
+function hideTip() {
+  tipSeq++
+  void invoke('dock_tip_hide').catch(() => {})
+}
+
+/** 指针离开整个 Dock 窗口（不只是离开磁条）：一定要收掉提示 */
+function onRootLeave() {
+  hideTip()
+  if (dragIndex.value < 0) recompute(null)
+}
+
+/* ---------------- 右键菜单（重命名 / 移除 / 定位） ---------------- */
 
 const menu = ref<{ index: number } | null>(null)
 
 function onTileContext(e: MouseEvent, i: number) {
   e.preventDefault()
+  hideTip()
   menu.value = menu.value?.index === i ? null : { index: i }
 }
 
@@ -312,6 +409,19 @@ async function menuOpen() {
   const i = menu.value?.index ?? -1
   closeMenu()
   if (i >= 0) await onTileClick(i)
+}
+
+/** 在资源管理器里定位（选中）这个磁贴对应的文件 / 文件夹 */
+async function menuReveal() {
+  const i = menu.value?.index ?? -1
+  const t = i >= 0 ? tiles.value[i] : undefined
+  closeMenu()
+  if (!t?.target) return
+  try {
+    await invoke('reveal_path', { path: t.target })
+  } catch (e) {
+    flash(String(e))
+  }
 }
 
 async function menuRename() {
@@ -391,6 +501,9 @@ async function commitRename() {
 
 let unlisten: (() => void) | undefined
 let unlistenBlur: (() => void) | undefined
+let unlistenEnter: (() => void) | undefined
+let unlistenLeave: (() => void) | undefined
+let unlistenDrop: (() => void) | undefined
 /** 把内容尺寸报给 Rust：窗口跟着变宽（下限 800、上限 = 工作区 − 32），并保持贴底居中。
  *  Rust 回传**实际**应用的窗口宽度，前端据此知道内容是否溢出（`overflowing`）。 */
 async function reportSize() {
@@ -427,6 +540,20 @@ onMounted(async () => {
     // 窗口失焦（用户点了 dock 外面）：窗口外点击进不了页面，靠这个事件收菜单
     unlistenBlur = await listen('dock-blur', () => {
       closeMenu()
+      hideTip()
+    })
+    // 拖文件进来：高亮 + 松手加磁贴
+    unlistenEnter = await winListen('tauri://drag-enter', () => {
+      hideTip()
+      dropActive.value = true
+      flash('松手加入 Dock')
+    })
+    unlistenLeave = await winListen('tauri://drag-leave', () => {
+      dropActive.value = false
+    })
+    unlistenDrop = await winListen<{ paths?: string[] }>('tauri://drag-drop', (e) => {
+      dropActive.value = false
+      void addPaths(e.payload?.paths ?? [])
     })
     console.log('[dock] config listener ready')
   } catch (err) {
@@ -437,11 +564,15 @@ onUnmounted(() => {
   window.removeEventListener('pointerdown', onWindowPointerDown)
   unlisten?.()
   unlistenBlur?.()
+  unlistenEnter?.()
+  unlistenLeave?.()
+  unlistenDrop?.()
+  hideTip()
 })
 </script>
 
 <template>
-  <div class="dock-root" @contextmenu.prevent>
+  <div class="dock-root" @contextmenu.prevent @pointerleave="onRootLeave">
     <div v-if="renaming >= 0" class="dock-rename">
       <input
         v-model="renameValue"
@@ -456,6 +587,13 @@ onUnmounted(() => {
     <div v-if="menu" class="dock-menu" :style="menuStyle()">
       <div class="dock-menu-bar">
         <button class="dock-menu-item" @click="menuOpen">打开</button>
+        <button
+          v-if="tiles[menu.index]?.target && tiles[menu.index]?.kind !== 'web'"
+          class="dock-menu-item"
+          @click="menuReveal"
+        >
+          所在位置
+        </button>
         <button v-if="tiles[menu.index]?.target" class="dock-menu-item" @click="menuRename">
           重命名
         </button>
@@ -466,6 +604,7 @@ onUnmounted(() => {
          shadow="short"：Dock 窗口下方仅留 12px，深色长投影会被窗口边界裁出硬边 -->
     <LiquidGlass
       class="dock-panel"
+      :class="{ 'drag-active': dropActive }"
       :radius="16"
       :tint="glassTint"
       variant="dark"
@@ -489,8 +628,8 @@ onUnmounted(() => {
             'drag-over': dragOverIndex === i && dragging && dragOverIndex !== dragIndex,
           }"
           :style="tileStyle(i)"
-          :data-name="tileLabel(t)"
           @pointerdown="onTilePointerDown(i, $event)"
+          @pointerenter="onTileEnter(i, $event)"
           @click="onTileClick(i)"
           @contextmenu.prevent="onTileContext($event, i)"
         >

@@ -607,3 +607,89 @@ pub fn dock_resize(app: tauri::AppHandle, w: f64, h: f64) -> (f64, f64) {
     (nw, nh)
 }
 
+/* ---------------- 定位 / 文件夹 ---------------- */
+
+/// 在资源管理器里**选中**一个文件或文件夹（Windows 的 `/select,` 参数）。
+///
+/// 必须用 `raw_arg`：`/select,"带 空格的路径"` 里的引号是 explorer 的参数语法的一部分，
+/// 交给 `arg()` 会被自动转义成 `\\"`，explorer 认不出来就退化成打开「文档」。
+#[tauri::command]
+pub fn reveal_path(path: String) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err(format!("路径不存在：{path}"));
+    }
+    std::process::Command::new("explorer")
+        .raw_arg(format!("/select,\"{}\"", p.display()))
+        .spawn()
+        .map_err(|e| format!("打开资源管理器失败：{e}"))?;
+    Ok(())
+}
+
+/// 桌面目录：新建文件夹没改位置时就放这里
+#[tauri::command]
+pub fn desktop_dir(app: AppHandle) -> Result<String, String> {
+    app.path()
+        .desktop_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .map_err(|e| format!("取不到桌面目录：{e}"))
+}
+
+/// 选一个目录（新建文件夹对话框里的「选择位置」）
+#[tauri::command]
+pub async fn pick_directory(
+    app: AppHandle,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<tauri_plugin_dialog::FilePath>>();
+    app.dialog()
+        .file()
+        .set_title(title.unwrap_or_else(|| "选择文件夹位置".to_string()))
+        .pick_folder(move |p| {
+            let _ = tx.send(p);
+        });
+    let picked = rx.recv().map_err(|e| e.to_string())?;
+    Ok(picked.and_then(|p| p.as_path().map(|x| x.to_string_lossy().to_string())))
+}
+
+/// 真正在磁盘上建一个文件夹，并把建好的目录当成一个磁贴返回给前端。
+#[tauri::command]
+pub fn create_folder(
+    app: AppHandle,
+    parent: String,
+    name: String,
+) -> Result<crate::config::Tile, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("文件夹名不能为空".into());
+    }
+    if trimmed
+        .chars()
+        .any(|c| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    {
+        return Err("名称不能包含 \\ / : * ? \" < > |".into());
+    }
+    // 位置留空 = 没有改动 = 桌面（前端也会预填桌面路径，这里只是兜底）
+    let parent = if parent.trim().is_empty() {
+        app.path()
+            .desktop_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .map_err(|e| format!("取不到桌面目录：{e}"))?
+    } else {
+        parent.trim().to_string()
+    };
+    let dir = std::path::Path::new(&parent);
+    if !dir.is_dir() {
+        return Err(format!("位置不存在：{parent}"));
+    }
+    let target = dir.join(trimmed);
+    if target.exists() {
+        return Err(format!("「{trimmed}」已存在"));
+    }
+    std::fs::create_dir(&target).map_err(|e| format!("创建失败：{e}"))?;
+    Ok(crate::config::Tile::Folder {
+        name: trimmed.to_string(),
+        target: target.to_string_lossy().to_string(),
+    })
+}

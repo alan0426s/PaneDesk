@@ -103,11 +103,18 @@ body,
 
 .dock-panel {
   padding: 6px 10px 4px;
+  transition: outline-color 0.15s ease;
   /* 12px：液态变体的深色投影外延 3+9=12，窗口边界外像素会被裁掉，
    * 这个下边距正好装下投影，不会切出硬边（改投影数值时同步这里） */
   margin-bottom: 12px;
 }
 
+
+/* 有文件被拖到 Dock 上：描一圈强调色，提示「松手就加进来」 */
+.dock-panel.drag-active {
+  outline: 2px solid var(--dlg-accent-line);
+  outline-offset: -2px;
+}
 
 /* ---- 磁条 ----
  * 内容超出窗口时横向滚动（磁贴多了一屏放不下）。
@@ -159,29 +166,9 @@ body,
     opacity 0.15s ease;
 }
 
-.tile::after {
-  content: attr(data-name);
-  position: absolute;
-  bottom: calc(100% + 10px);
-  left: 50%;
-  transform: translateX(-50%) scale(calc(1 / var(--s, 1)));
-  transform-origin: center bottom;
-  background: var(--dlg-surface-solid);
-  border: 1px solid var(--dlg-border);
-  color: var(--dlg-fg);
-  font-size: 12px;
-  line-height: 1.4;
-  padding: 3px 9px;
-  border-radius: 6px;
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s;
-}
-
-.tile:hover::after {
-  opacity: 1;
-}
+/* 名称提示不再用伪元素：Dock 窗口高度刚好等于面板，且 .strip 有 overflow-y:hidden，
+ * 写在磁贴上的 tooltip 会被裁两次（这就是「碰到不弹名字」的原因）。
+ * 现在由 src-tauri/src/docktip.rs 的穿透小窗显示。 */
 
 /* 拖拽排序反馈 */
 .tile.dragging {

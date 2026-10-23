@@ -531,3 +531,135 @@ body,
   opacity: 0;
   transform: translateY(10px);
 }
+
+/* ---- 新建文件夹弹窗 ----
+ * ⚠️ .launcher-stage 是 pointer-events: none（面板四周要能点穿到桌面），
+ * pointer-events 会继承 —— 这里必须显式 auto，否则弹窗「看得见但点不到」。 */
+.l-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+  background: rgba(0, 0, 0, 0.42);
+}
+
+.l-dialog {
+  width: 392px;
+  max-width: calc(100% - 40px);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 16px 18px 14px;
+  border-radius: 14px;
+  background: var(--dlg-menu-bg);
+  border: 1px solid var(--dlg-border);
+  box-shadow: var(--dlg-shadow-short);
+}
+
+.l-dialog-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--dlg-fg);
+}
+
+.l-dialog-cat {
+  font-size: 11px;
+  font-weight: 400;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--dlg-accent);
+  background: var(--dlg-accent-soft);
+  border: 1px solid var(--dlg-accent-line);
+}
+
+.l-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.l-field-label {
+  flex: none;
+  width: 32px;
+  font-size: 11.5px;
+  color: var(--dlg-fg-3);
+}
+
+.l-field input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--dlg-border);
+  background: var(--dlg-field);
+  color: var(--dlg-fg);
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.14s;
+}
+
+.l-field input:focus {
+  border-color: var(--dlg-accent-line);
+}
+
+.l-dialog-hint {
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--dlg-fg-3);
+}
+
+.l-dialog-err {
+  font-size: 11.5px;
+  color: var(--dlg-danger);
+  word-break: break-all;
+}
+
+.l-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.l-dialog-btn {
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--dlg-border);
+  background: var(--dlg-field);
+  color: var(--dlg-fg);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background 0.14s,
+    border-color 0.14s;
+}
+
+.l-dialog-btn:hover {
+  background: var(--dlg-row-hover);
+  border-color: var(--dlg-border-strong);
+}
+
+.l-dialog-btn.primary {
+  background: var(--dlg-accent);
+  border-color: transparent;
+  color: var(--dlg-on-accent);
+  font-weight: 600;
+}
+
+.l-dialog-btn.primary:hover {
+  background: var(--dlg-accent-strong);
+}
+
+.l-dialog-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

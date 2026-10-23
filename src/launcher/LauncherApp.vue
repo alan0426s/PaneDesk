@@ -637,6 +637,19 @@ async function menuOpen() {
   if (m) await openItem(groupById(m.groupId)?.items[m.index])
 }
 
+/** 在资源管理器里定位（选中）磁贴对应的文件 / 文件夹 */
+async function menuReveal() {
+  const m = menu.value
+  const t = m ? groupById(m.groupId)?.items[m.index] : undefined
+  closeMenus()
+  if (!t?.target) return
+  try {
+    await invoke('reveal_path', { path: t.target })
+  } catch (e) {
+    flash(String(e))
+  }
+}
+
 async function menuRename() {
   const m = menu.value
   closeMenus()
@@ -661,6 +674,80 @@ async function menuGroupRemove() {
   const g = groupMenu.value
   closeMenus()
   if (g) await removeGroup(g.id)
+}
+
+/* ---------------- 新建文件夹 ----------------
+ * 右键分类胶囊 / 空白处 → 在那个分类里建一个真实目录，并立刻作为磁贴加进该分类。
+ * 位置默认桌面，可以改（手填或点「选择…」）。没有改动时就是桌面，符合直觉。
+ */
+interface NewFolderState {
+  groupId: string
+  name: string
+  parent: string
+  err: string
+  busy: boolean
+}
+
+const newFolder = ref<NewFolderState | null>(null)
+
+async function openNewFolder(groupId: string) {
+  closeMenus()
+  let parent = ''
+  try {
+    parent = await invoke<string>('desktop_dir')
+  } catch {
+    /* 非 Tauri 环境：留空，用户自己填 */
+  }
+  newFolder.value = { groupId, name: '新建文件夹', parent, err: '', busy: false }
+  await nextTick()
+  document.querySelector<HTMLInputElement>('.nf-name')?.select()
+}
+
+async function pickFolderParent() {
+  const nf = newFolder.value
+  if (!nf) return
+  try {
+    const picked = await invoke<string | null>('pick_directory', { title: '选择新文件夹的位置' })
+    if (picked) nf.parent = picked
+  } catch (e) {
+    nf.err = String(e)
+  }
+}
+
+async function commitNewFolder() {
+  const nf = newFolder.value
+  if (!nf || nf.busy) return
+  nf.busy = true
+  nf.err = ''
+  try {
+    const tile = await invoke<Tile>('create_folder', {
+      parent: nf.parent.trim(),
+      name: nf.name.trim(),
+    })
+    const g = groupById(nf.groupId)
+    if (g) g.items.push(tile)
+    // 切到那个分类，让刚建好的文件夹立刻可见
+    if (activeTab.value !== 'all') activeTab.value = nf.groupId
+    await persist('new folder')
+    flash(`已在「${g?.name ?? '分类'}」新建「${tile.name}」`)
+    newFolder.value = null
+  } catch (e) {
+    nf.err = String(e)
+  } finally {
+    if (newFolder.value) newFolder.value.busy = false
+  }
+}
+
+/** 右键网格空白处 = 右键「当前分类」 */
+function onBodyContext(e: MouseEvent) {
+  const el = e.target as HTMLElement | null
+  if (el?.closest('.l-tile') || el?.closest('.l-tab')) return
+  if (activeTab.value === 'all') return
+  const g = groupById(activeTab.value)
+  if (!g) return
+  e.preventDefault()
+  menu.value = null
+  groupMenu.value = { id: g.id, ...clampMenuPos(e) }
 }
 
 async function startRename(groupId: string, i: number) {
@@ -807,6 +894,13 @@ onUnmounted(() => {
     <div v-if="menu" class="l-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }">
       <button class="l-menu-item" @click="menuOpen">打开</button>
       <button
+        v-if="groupById(menu.groupId)?.items[menu.index]?.target && groupById(menu.groupId)?.items[menu.index]?.kind !== 'web'"
+        class="l-menu-item"
+        @click="menuReveal"
+      >
+        打开所在位置
+      </button>
+      <button
         v-if="groupById(menu.groupId)?.items[menu.index]?.target"
         class="l-menu-item"
         @click="menuRename"
@@ -817,6 +911,7 @@ onUnmounted(() => {
     </div>
 
     <div v-if="groupMenu" class="l-menu" :style="{ left: groupMenu.x + 'px', top: groupMenu.y + 'px' }">
+      <button class="l-menu-item" @click="openNewFolder(groupMenu.id)">新建文件夹</button>
       <button class="l-menu-item" @click="menuGroupRename">重命名分类</button>
       <button
         v-if="groupMenu.id !== LAUNCHER_DEFAULT_GROUP"
@@ -903,7 +998,7 @@ onUnmounted(() => {
           <button class="l-tab l-tab-add" title="新建分类" @click="addGroup">＋</button>
         </div>
 
-        <div ref="bodyRef" class="launcher-body">
+        <div ref="bodyRef" class="launcher-body" @contextmenu="onBodyContext($event)">
           <!-- 分类切换：整格淡出→淡入 + 磁贴按 --d 级联浮入。
                不复用 reorder 过渡的原因：离场磁贴淡出期间仍占网格位，留下的磁贴要
                等它移除后才 FLIP 二次跳动，观感卡顿；整格重建则一步到位。
@@ -1005,5 +1100,49 @@ onUnmounted(() => {
         </div>
       </LiquidGlass>
     </Transition>
+
+    <!-- 新建文件夹：分类里右键 → 建真实目录 → 直接进这个分类 -->
+    <div v-if="newFolder" class="l-mask" @pointerdown.self="newFolder = null">
+      <div class="l-dialog" @pointerdown.stop>
+        <div class="l-dialog-title">
+          新建文件夹
+          <span class="l-dialog-cat">{{ groupById(newFolder.groupId)?.name }}</span>
+        </div>
+        <label class="l-field">
+          <span class="l-field-label">名称</span>
+          <input
+            v-model="newFolder.name"
+            class="nf-name"
+            spellcheck="false"
+            @keydown.enter="commitNewFolder"
+          />
+        </label>
+        <label class="l-field">
+          <span class="l-field-label">位置</span>
+          <input
+            v-model="newFolder.parent"
+            class="nf-parent"
+            spellcheck="false"
+            placeholder="默认：桌面"
+          />
+          <button class="l-dialog-btn" type="button" @click="pickFolderParent">选择…</button>
+        </label>
+        <div class="l-dialog-hint">
+          默认建在桌面，可以改成任意目录；文件夹会真的写到磁盘上，并作为磁贴加入这个分类。
+        </div>
+        <div v-if="newFolder.err" class="l-dialog-err">{{ newFolder.err }}</div>
+        <div class="l-dialog-actions">
+          <button class="l-dialog-btn" type="button" @click="newFolder = null">取消</button>
+          <button
+            class="l-dialog-btn primary"
+            type="button"
+            :disabled="newFolder.busy"
+            @click="commitNewFolder"
+          >
+            创建
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

@@ -1,0 +1,13 @@
+/* Dock 名称提示窗：整窗透明，只有中间那颗深色胶囊可见 */
+html,
+body,
+#tip-app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  user-select: none;
+  cursor: default;
+}
