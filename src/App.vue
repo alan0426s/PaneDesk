@@ -12,6 +12,7 @@ import LauncherSettings from './views/LauncherSettings.vue'
 import GeneralSettings from './views/GeneralSettings.vue'
 import MemoSettings from './views/MemoSettings.vue'
 import ToolboxSettings from './views/ToolboxSettings.vue'
+import DownloadCenter from './views/DownloadCenter.vue'
 
 const selected = ref(['dock'])
 const query = ref('')
@@ -25,6 +26,7 @@ const navItems = [
   { key: 'launcher', label: '桌面整理', icon: '🗂️' },
   { key: 'cells', label: '桌面格子', icon: '🧱' },
   { key: 'memo', label: '随记', icon: '📝' },
+  { key: 'download', label: '下载中心', icon: '📥' },
   { key: 'toolbox', label: '工具箱', icon: '🧰' },
   { key: 'todo', label: '待办', icon: '✅' },
   { key: 'capture', label: '快速捕获', icon: '⚡' },
@@ -88,6 +90,7 @@ const pageMap: Record<string, Component> = {
   launcher: LauncherSettings,
   cells: CellSettings,
   memo: MemoSettings,
+  download: DownloadCenter,
   toolbox: ToolboxSettings,
   settings: GeneralSettings,
 }

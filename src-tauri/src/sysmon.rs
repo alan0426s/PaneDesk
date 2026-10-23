@@ -25,6 +25,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tauri::menu::{Menu, MenuItem};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 // ---------------------------------------------------------------------------
@@ -722,6 +723,23 @@ pub fn save_sysmon_settings(app: AppHandle, mut settings: SysMonSettings) {
     }
     use tauri::Emitter;
     let _ = app.emit_to("sysmon", "sysmon-settings", &settings);
+}
+
+/// 系统监控右键菜单：目前只有「关闭格子」（关闭后可在设置里重新打开）。
+#[tauri::command]
+pub fn sysmon_context_menu(app: AppHandle) {
+    let Some(webview) = app.get_webview_window("sysmon") else {
+        return;
+    };
+    let Ok(close) = MenuItem::with_id(&app, "sysmon-close", "关闭格子", true, None::<&str>) else {
+        return;
+    };
+    let Ok(menu) = Menu::with_items(&app, &[&close]) else {
+        return;
+    };
+    if let Err(e) = webview.popup_menu(&menu) {
+        eprintln!("[sysmon] menu popup failed: {e}");
+    }
 }
 
 /// 设置页「显示系统监控」：开 → 建窗；关 → 销毁窗口（设置保留）。

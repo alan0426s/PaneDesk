@@ -433,6 +433,8 @@ let grabDY = 0
 let lastHeadSend = 0
 
 function onHeadDown(e: PointerEvent) {
+  // 右键不参与拖动，也不弹菜单
+  if (e.button !== 0) return
   if (mode.value === 'hidden' && !expanded.value) return
   const t = e.target as HTMLElement
   if (t.closest('button, input, .memo-item')) return
@@ -514,7 +516,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="memo" :class="[mode, { expanded }]" :style="{ '--memo-alpha': alpha }">
+  <div
+    class="memo"
+    :class="[mode, { expanded }]"
+    :style="{ '--memo-alpha': alpha }"
+    @contextmenu.prevent
+  >
     <div class="memo-card">
       <!-- ==================== 列表页 ==================== -->
       <template v-if="!currentId">

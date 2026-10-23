@@ -63,6 +63,8 @@ fn main() {
         .on_menu_event(|app, event| {
             if event.id().as_ref() == "clock-close" {
                 clock::set_clock_enabled(app.clone(), false);
+            } else if event.id().as_ref() == "sysmon-close" {
+                sysmon::set_sysmon_enabled(app.clone(), false);
             }
         })
         .setup(|app| {
@@ -244,6 +246,7 @@ fn main() {
             sysmon::load_sysmon_settings,
             sysmon::save_sysmon_settings,
             sysmon::set_sysmon_enabled,
+            sysmon::sysmon_context_menu,
             sysmon::sysmon_resize,
             sysmon::sysmon_begin_resize,
             sysmon::sysmon_save_size,

@@ -126,7 +126,14 @@ let grabDX = 0
 let grabDY = 0
 let lastDragSend = 0
 
+/** 右键监控：弹出「关闭格子」 */
+function onSysmonContext(e: MouseEvent) {
+  e.preventDefault()
+  void invoke('sysmon_context_menu').catch(() => {})
+}
+
 function onCardDown(e: PointerEvent) {
+  if (e.button !== 0) return
   const t = e.target as HTMLElement
   if (t.closest('button, input, a, select')) return
   cardDragging = true
@@ -247,6 +254,7 @@ onBeforeUnmount(() => {
     @pointermove="onCardMove"
     @pointerup="onCardUp"
     @pointercancel="onCardUp"
+    @contextmenu.prevent="onSysmonContext"
   >
     <!-- 边缘缩放热区（无边框窗口靠它进入系统原生缩放） -->
     <div class="mon-grip g-e" @pointerdown.stop.prevent="startResize('e')" />
