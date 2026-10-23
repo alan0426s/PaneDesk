@@ -89,7 +89,14 @@ let grabDX = 0
 let grabDY = 0
 let lastDragSend = 0
 
+/** 右键时钟：弹出「关闭格子」（原生菜单，不受小窗口裁切） */
+function onClockContext(e: MouseEvent) {
+  e.preventDefault()
+  void invoke('clock_context_menu').catch(() => {})
+}
+
 function onCardDown(e: PointerEvent) {
+  if (e.button !== 0) return
   const t = e.target as HTMLElement
   if (t.closest('button, input, a, select')) return
   cardDragging = true
@@ -181,6 +188,7 @@ onBeforeUnmount(() => {
     @pointermove="onCardMove"
     @pointerup="onCardUp"
     @pointercancel="onCardUp"
+    @contextmenu.prevent="onClockContext"
   >
     <div class="clock-time">
       <span class="t-main">{{ hhmm }}</span>

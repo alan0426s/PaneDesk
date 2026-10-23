@@ -5,6 +5,7 @@ import { App } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
 import QrStudio from '@/components/settings/QrStudio.vue'
+import ImageCompressor from '@/components/settings/ImageCompressor.vue'
 import { TOOLS, type Tool } from '@/shared/toolbox'
 import { winListen } from '@/shared/events'
 
@@ -222,6 +223,14 @@ onUnmounted(() => unlisten?.())
         </footer>
       </article>
     </div>
+  </SettingsSection>
+
+  <SettingsSection
+    title="图片压缩"
+    desc="批量压缩 JPG / PNG / WebP：选图后调质量滑杆即可。压缩引擎随应用内置（Caesium），输出到原图目录，文件名追加 -compressed，不覆盖原图。"
+    anchor="图片压缩"
+  >
+    <ImageCompressor />
   </SettingsSection>
 
   <SettingsSection

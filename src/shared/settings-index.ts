@@ -256,6 +256,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   {
     page: 'toolbox',
     pageLabel: '工具箱',
+    section: '图片压缩',
+    title: '图片压缩',
+    subtitle: '批量压缩 JPG / PNG / WebP，可调质量',
+    keywords: ['图片压缩', '压缩图片', 'caesium', 'jpg', 'jpeg', 'png', 'webp', '体积'],
+  },
+  {
+    page: 'toolbox',
+    pageLabel: '工具箱',
     section: '二维码工具',
     title: '生成二维码',
     subtitle: '链接 / 文本 → 二维码，支持配色、圆点、码眼与 logo',

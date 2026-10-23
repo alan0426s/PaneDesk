@@ -6,6 +6,7 @@ mod clock;
 mod cells;
 mod docktip;
 mod dockmenu;
+mod imgcomp;
 mod memo;
 mod sys;
 mod sysmon;
@@ -58,6 +59,12 @@ fn main() {
         )
         // 原生对话框：导出配置时弹「另存为」让用户选保存位置
         .plugin(tauri_plugin_dialog::init())
+        // 时钟右键菜单只有一项：关闭格子（关掉时钟挂件）
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "clock-close" {
+                clock::set_clock_enabled(app.clone(), false);
+            }
+        })
         .setup(|app| {
             // 托盘菜单只保留「退出」；左键单击不弹菜单，设置走双击
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
@@ -216,6 +223,7 @@ fn main() {
             clock::clock_resize,
             clock::clock_save_pos,
             clock::clock_drag_move,
+            clock::clock_context_menu,
             clock::clock_weather,
             clock::weather_search,
             clock::set_clock_city,
@@ -251,6 +259,8 @@ fn main() {
             toolbox::toolbox_open_dir,
             toolbox::toolbox_save_file,
             toolbox::toolbox_read_image,
+            imgcomp::pick_images,
+            imgcomp::compress_images,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

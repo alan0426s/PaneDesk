@@ -361,6 +361,8 @@ let lastTapAt = 0
 let lastTapEl: HTMLElement | null = null
 
 function onDown(e: PointerEvent) {
+  // 右键留给格子菜单（不然 pointerdown 会先进入拖动）
+  if (e.button !== 0) return
   const t = e.target as HTMLElement
   if (menuOpen.value) menuOpen.value = false
   if (t.closest('button, input, a, select, .grip, .cell-menu')) return
@@ -381,6 +383,12 @@ function onDown(e: PointerEvent) {
   grabDY = e.screenY - window.screenY
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   e.preventDefault()
+}
+
+/** 右键格子任意位置：打开与「⋯」相同的菜单（含关闭格子） */
+function onCellContext(e: MouseEvent) {
+  e.preventDefault()
+  menuOpen.value = true
 }
 
 function onMove(e: PointerEvent) {
@@ -522,6 +530,7 @@ onBeforeUnmount(() => {
     @pointermove="onMove"
     @pointerup="onUp"
     @pointercancel="onUp"
+    @contextmenu.prevent.stop="onCellContext"
   >
     <div class="cell-head">
       <span class="dot" />

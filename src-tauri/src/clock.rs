@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::sync::{LazyLock, Mutex};
+use tauri::menu::{Menu, MenuItem};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -400,6 +401,23 @@ pub fn save_clock_settings(app: AppHandle, settings: ClockSettings) {
     if settings.show_weather && WEATHER.lock().unwrap().is_none() {
         let app2 = app.clone();
         std::thread::spawn(move || refresh_weather(&app2));
+    }
+}
+
+/// 时钟右键菜单：目前只有「关闭格子」（关闭后可在设置 → 桌面时钟重新打开）。
+#[tauri::command]
+pub fn clock_context_menu(app: AppHandle) {
+    let Some(webview) = app.get_webview_window("clock") else {
+        return;
+    };
+    let Ok(close) = MenuItem::with_id(&app, "clock-close", "关闭格子", true, None::<&str>) else {
+        return;
+    };
+    let Ok(menu) = Menu::with_items(&app, &[&close]) else {
+        return;
+    };
+    if let Err(e) = webview.popup_menu(&menu) {
+        eprintln!("[clock] menu popup failed: {e}");
     }
 }
 
