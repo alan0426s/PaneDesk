@@ -63,7 +63,8 @@
       "nsis"
     ],
     "resources": [
-      "resources/caesium.dll"
+      "resources/caesium.dll",
+      "resources/video-downloader/**/*"
     ],
     "icon": [
       "icons/32x32.png",

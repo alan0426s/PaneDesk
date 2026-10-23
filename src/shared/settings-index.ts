@@ -63,6 +63,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     subtitle: '隐藏 Explorer 桌面图标，桌面更干净',
     keywords: ['desktop icons', 'icons', '桌面图标', '隐藏图标', 'explorer'],
   },
+  {
+    page: 'settings',
+    pageLabel: '设置',
+    section: '系统',
+    title: '桌面图标快捷键',
+    subtitle: '全局快捷键，一键隐藏 / 显示桌面图标',
+    keywords: ['shortcut', 'hotkey', 'desktop icons', '快捷键', '热键', '桌面图标', '隐藏', '显示', '图标'],
+  },
   // ---------------- 设置 · 配置备份 ----------------
   {
     page: 'settings',
@@ -261,6 +269,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     title: '图片压缩',
     subtitle: '批量压缩 JPG / PNG / WebP，可调质量',
     keywords: ['图片压缩', '压缩图片', 'caesium', 'jpg', 'jpeg', 'png', 'webp', '体积'],
+  },
+  {
+    page: 'toolbox',
+    pageLabel: '工具箱',
+    section: '视频下载',
+    title: '视频下载',
+    subtitle: '直链 / yt-dlp 站点解析，独立窗口使用',
+    keywords: ['视频下载', '下载视频', 'yt-dlp', 'bilibili', 'youtube', '媒体', '视频'],
   },
   {
     page: 'toolbox',

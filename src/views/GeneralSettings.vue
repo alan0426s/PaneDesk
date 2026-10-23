@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { App } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
+import ShortcutRecorder from '@/components/settings/ShortcutRecorder.vue'
 import ValueSlider from '@/components/settings/ValueSlider.vue'
+import { winListen } from '@/shared/events'
 import { cachedTheme, setTheme, type ThemeMode } from '@/shared/theme'
 
 const { message } = App.useApp()
@@ -288,6 +290,55 @@ async function onIcons(v: boolean) {
   }
 }
 
+/* ---------------- 桌面图标全局快捷键 ----------------
+ * 与桌面整理共用一个注册表（见 commands.rs 的 apply_pair）：任一键变更时
+ * Rust 会把两枚键一起重注册，避免 unregister_all 把另一枚静默注销。 */
+
+const iconsShortcut = ref('')
+const iconsShortcutOk = ref(true)
+
+async function loadIconsShortcut() {
+  try {
+    const s = await invoke<{ desktopIconsShortcut?: string }>('load_app_settings')
+    iconsShortcut.value = s?.desktopIconsShortcut ?? ''
+  } catch (e) {
+    console.error('[settings] load desktop icons shortcut failed', e)
+  }
+}
+
+/** 快捷键是否真的注册上了（被别的程序占用时为 false） */
+async function checkIconsShortcut() {
+  try {
+    iconsShortcutOk.value = await invoke<boolean>('desktop_icons_shortcut_active')
+  } catch {
+    iconsShortcutOk.value = true
+  }
+}
+
+async function onIconsShortcut(accel: string) {
+  const previous = iconsShortcut.value
+  if (accel === previous) return
+  iconsShortcut.value = accel
+  try {
+    await invoke('set_desktop_icons_shortcut', { shortcut: accel })
+    message.success(accel ? `桌面图标快捷键已更新：${accel}` : '已清除桌面图标快捷键')
+  } catch (e) {
+    // 注册失败（被占用 / 与桌面整理键冲突）：回滚显示，让用户重录
+    iconsShortcut.value = previous
+    message.error(String(e))
+  }
+  await checkIconsShortcut()
+}
+
+/** 录制期间临时停用已注册的全局快捷键，免得按到旧键把面板或图标切掉 */
+async function onIconsRecording(rec: boolean) {
+  try {
+    await invoke('suspend_launcher_shortcut', { suspended: rec })
+  } catch {
+    /* 非 Tauri 环境忽略 */
+  }
+}
+
 /* ---------------- 配置导出 / 导入 ----------------
  * 全部配置（Dock / 桌面整理 / 随记 / 时钟 / 系统监控）打包成单个备份文件，
  * 误删磁贴或分类后导入即可恢复。导入按白名单原子写回并广播热更新事件。 */
@@ -330,11 +381,32 @@ async function onFilePick(e: Event) {
   }
 }
 
+let unlistenIcons: (() => void) | undefined
+
 onMounted(async () => {
-  await Promise.all([loadTheme(), loadAutostart(), loadIcons(), loadClock(), loadMon(), loadTaskbar()])
+  // 快捷键改了桌面图标的显隐，设置页的开关要跟着同步
+  try {
+    unlistenIcons = await winListen<boolean>('desktop-icons-changed', (e) => {
+      iconsVisible.value = !!e.payload
+    })
+  } catch (e) {
+    console.error('[settings] listen desktop-icons-changed failed', e)
+  }
+  await Promise.all([
+    loadTheme(),
+    loadAutostart(),
+    loadIcons(),
+    loadIconsShortcut(),
+    checkIconsShortcut(),
+    loadClock(),
+    loadMon(),
+    loadTaskbar(),
+  ])
   // 预填城市候选，点开下拉就能选
   searchCities('')
 })
+
+onUnmounted(() => unlistenIcons?.())
 </script>
 
 <template>
@@ -422,6 +494,25 @@ onMounted(async () => {
           :checked="iconsVisible"
           :loading="iconsBusy"
           @change="(v: boolean) => onIcons(v as boolean)"
+        />
+      </SettingsRow>
+
+      <SettingsRow
+        title="桌面图标快捷键"
+        :subtitle="
+          iconsShortcutOk
+            ? '全局生效：一键隐藏 / 显示桌面图标。点方框录制，Backspace 清除。'
+            : '未生效：这个组合键已被系统或其他程序占用，请换一个'
+        "
+      >
+        <template #lead>
+          <span class="g-lead">⌨️</span>
+        </template>
+        <a-tag v-if="!iconsShortcutOk" color="warning" style="margin: 0">未生效</a-tag>
+        <ShortcutRecorder
+          :value="iconsShortcut"
+          @update:value="onIconsShortcut"
+          @recording="onIconsRecording"
         />
       </SettingsRow>
     </SettingsSection>

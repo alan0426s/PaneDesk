@@ -1,0 +1,13 @@
+{
+  "name": "video-downloader",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "本地视频下载工具：媒体直链流式下载 + yt-dlp 站点解析",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20.11"
+  }
+}

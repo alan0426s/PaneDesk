@@ -7,6 +7,7 @@ mod cells;
 mod docktip;
 mod dockmenu;
 mod imgcomp;
+mod videodl;
 mod memo;
 mod sys;
 mod sysmon;
@@ -42,7 +43,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     // 只在按下时触发，否则松开还会再来一次
                     if event.state != tauri_plugin_global_shortcut::ShortcutState::Pressed {
                         return;
@@ -51,8 +52,23 @@ fn main() {
                         .try_state::<HotkeySuspended>()
                         .map(|s| s.0.load(Ordering::Relaxed))
                         .unwrap_or(false);
-                    if !suspended {
-                        commands::toggle_launcher_window(app);
+                    if suspended {
+                        return;
+                    }
+                    match commands::hotkey_action(shortcut) {
+                        Some(commands::HotkeyAction::Launcher) => {
+                            commands::toggle_launcher_window(app);
+                        }
+                        Some(commands::HotkeyAction::DesktopIcons) => {
+                            match sys::toggle_desktop_icons() {
+                                Ok(visible) => {
+                                    // 设置页的开关要跟着快捷键的状态走
+                                    let _ = app.emit("desktop-icons-changed", visible);
+                                }
+                                Err(e) => eprintln!("[shortcut] toggle desktop icons failed: {e}"),
+                            }
+                        }
+                        None => {}
                     }
                 })
                 .build(),
@@ -135,14 +151,17 @@ fn main() {
             // 系统监控挂件（CPU/内存/磁盘/网速）：按 sysmon.json 决定是否创建
             sysmon::init(app.handle());
 
-            // 全局快捷键：开关桌面整理面板（注册失败只记日志，不让应用起不来）
-            match config::load_launcher(app.handle()) {
-                Ok(cfg) => {
-                    if let Err(e) = commands::apply_launcher_shortcut(app.handle(), &cfg.shortcut) {
-                        eprintln!("[shortcut] {e}");
-                    }
+            // 全局快捷键：桌面整理 + 桌面图标（注册失败只记日志，不让应用起不来）
+            let launcher_shortcut = match config::load_launcher(app.handle()) {
+                Ok(cfg) => cfg.shortcut,
+                Err(e) => {
+                    // 桌面整理配置坏了也要把桌面图标快捷键注册上，两个槽位互不牵连
+                    eprintln!("[shortcut] load launcher config failed: {e}");
+                    String::new()
                 }
-                Err(e) => eprintln!("[shortcut] load launcher config failed: {e}"),
+            };
+            if let Err(e) = commands::apply_launcher_shortcut(app.handle(), &launcher_shortcut) {
+                eprintln!("[shortcut] {e}");
             }
 
             // 主窗口自绘标题栏（decorations: false），补上 Win11 系统圆角
@@ -200,6 +219,8 @@ fn main() {
             commands::hide_launcher,
             commands::suspend_launcher_shortcut,
             commands::launcher_shortcut_active,
+            commands::set_desktop_icons_shortcut,
+            commands::desktop_icons_shortcut_active,
             memo::load_memo_store,
             memo::list_notes,
             memo::create_note,
@@ -264,9 +285,17 @@ fn main() {
             toolbox::toolbox_read_image,
             imgcomp::pick_images,
             imgcomp::compress_images,
+            videodl::open_video_downloader,
+            videodl::video_downloader_status,
+            videodl::stop_video_downloader,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                videodl::stop_server();
+            }
+        });
 }
 
 fn open_settings(app: &tauri::AppHandle) {

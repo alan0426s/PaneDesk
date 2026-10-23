@@ -326,6 +326,9 @@ pub struct AppSettings {
     /// 任务栏不透明度 0–100（越大越不透；0 = 完全透明）
     #[serde(default = "default_taskbar_opacity")]
     pub taskbar_opacity: f64,
+    /// 显示 / 隐藏桌面图标的全局快捷键（空串 = 未设置）
+    #[serde(default)]
+    pub desktop_icons_shortcut: String,
 }
 
 fn default_taskbar_opacity() -> f64 {
@@ -339,6 +342,7 @@ impl Default for AppSettings {
             cell_look: CellLook::default(),
             taskbar_transparent: false,
             taskbar_opacity: default_taskbar_opacity(),
+            desktop_icons_shortcut: String::new(),
         }
     }
 }

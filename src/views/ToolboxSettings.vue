@@ -2,6 +2,7 @@
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import QrStudio from '@/components/settings/QrStudio.vue'
 import ImageCompressor from '@/components/settings/ImageCompressor.vue'
+import VideoDownloader from '@/components/settings/VideoDownloader.vue'
 </script>
 
 <template>
@@ -11,6 +12,14 @@ import ImageCompressor from '@/components/settings/ImageCompressor.vue'
     anchor="图片压缩"
   >
     <ImageCompressor />
+  </SettingsSection>
+
+  <SettingsSection
+    title="视频下载"
+    desc="本地视频下载器：媒体直链直接下载，站点页面交给 yt-dlp 解析。下载器在独立窗口中使用；首次启动会自动准备 Node.js 运行环境，文件保存到 Downloads/PaneDesk/视频下载。"
+    anchor="视频下载"
+  >
+    <VideoDownloader />
   </SettingsSection>
 
   <SettingsSection

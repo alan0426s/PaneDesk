@@ -1,7 +1,9 @@
+use std::str::FromStr;
 use std::sync::{LazyLock, Mutex};
 
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_global_shortcut::Shortcut;
 
 /* ---------------- 配置导出 / 导入 ----------------
  * 全部配置都在 app_config_dir 下的 6 个 json 里。导出把它们打包成单个
@@ -445,24 +447,156 @@ pub fn toggle_launcher_window(app: &AppHandle) {
     }
 }
 
-/// 注册全局快捷键（先全清再注册 —— 只用一个键，全清比逐个比对省事）。
-/// 传空串表示只清不注册。
+/// 全局快捷键的动作。插件的事件只带回按下的组合键，不含业务语义，
+/// 由 `HOTKEYS` 这张表把组合键映射回动作。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyAction {
+    Launcher,
+    DesktopIcons,
+}
+
+/// 已注册的两个槽位：桌面整理、桌面图标。`Shortcut` 是 Copy 的解析结果，
+/// 事件回调里直接按值比对（id 由 mods + key 决定，同一组合键解析结果相等）。
+static HOTKEYS: LazyLock<Mutex<(Option<Shortcut>, Option<Shortcut>)>> =
+    LazyLock::new(|| Mutex::new((None, None)));
+
+fn parse_accel(accel: &str) -> Result<Option<Shortcut>, String> {
+    let s = accel.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    Shortcut::from_str(s)
+        .map(Some)
+        .map_err(|e| format!("快捷键「{s}」格式不正确：{e}"))
+}
+
+/// 全量重注册两个槽位。
 ///
-/// global-hotkey 的解析规则：**修饰符在前、主键在后**；修饰符认
-/// Ctrl/Control、Alt/Option、Shift、Cmd/Command/Super，主键认 `KeyboardEvent.code`
-/// 那种写法（KeyA / Digit1 / Space / F1）。
-pub fn apply_launcher_shortcut(app: &AppHandle, accelerator: &str) -> Result<(), String> {
+/// Windows 的 `RegisterHotKey` 没有「换一个键但保留其他键」的批量接口，
+/// 插件这边省事的做法是 `unregister_all` 再逐个注册 —— 所以一次变更必须
+/// 把两个槽位都带上，否则另一个键会被静默注销。
+/// 返回 (桌面整理错误, 桌面图标错误)，`None` = 该槽位正常。
+fn apply_pair(app: &AppHandle, launcher: &str, icons: &str) -> (Option<String>, Option<String>) {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let gs = app.global_shortcut();
     if let Err(e) = gs.unregister_all() {
         eprintln!("[shortcut] unregister_all failed: {e}");
     }
-    let accel = accelerator.trim();
-    if accel.is_empty() {
-        return Ok(());
+
+    let mut errors = (None, None);
+    let launcher_key = match parse_accel(launcher) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.0 = Some(e);
+            None
+        }
+    };
+    let mut icon_key = match parse_accel(icons) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.1 = Some(e);
+            None
+        }
+    };
+    // 两个槽位指向同一个键时，事件无法分辨该触发谁：两个槽位都判失败，
+    // 让正在改的那一侧回滚（另一侧保持原值）。
+    if launcher_key.is_some() && launcher_key == icon_key {
+        errors
+            .0
+            .get_or_insert_with(|| "这个组合键已被「显示 / 隐藏桌面图标」占用，请换一个".into());
+        errors
+            .1
+            .get_or_insert_with(|| "这个组合键已被「开关桌面整理」占用，请换一个".into());
+        icon_key = None;
     }
-    gs.register(accel)
-        .map_err(|e| format!("快捷键「{accel}」注册失败，可能已被系统或其他程序占用：{e}"))
+
+    let register = |slot: Option<Shortcut>, err: &mut Option<String>| {
+        if err.is_some() {
+            return;
+        }
+        let Some(hk) = slot else {
+            return;
+        };
+        if let Err(e) = gs.register(hk) {
+            *err = Some(format!(
+                "快捷键「{hk}」注册失败，可能已被系统或其他程序占用：{e}"
+            ));
+        }
+    };
+    register(launcher_key, &mut errors.0);
+    register(icon_key, &mut errors.1);
+
+    if let Ok(mut guard) = HOTKEYS.lock() {
+        *guard = (launcher_key, icon_key);
+    }
+    errors
+}
+
+/// 注册桌面整理快捷键（桌面图标槽位按当前配置一起重注册，不丢）。
+///
+/// global-hotkey 的解析规则：**修饰符在前、主键在后**；修饰符认
+/// Ctrl/Control、Alt/Option、Shift、Cmd/Command/Super，主键认 `KeyboardEvent.code`
+/// 那种写法（KeyA / Digit1 / Space / F1）。
+pub fn apply_launcher_shortcut(app: &AppHandle, accelerator: &str) -> Result<(), String> {
+    let icons = crate::config::load_app_settings(app).desktop_icons_shortcut;
+    let (launcher_err, icons_err) = apply_pair(app, accelerator, &icons);
+    if let Some(e) = icons_err {
+        eprintln!("[shortcut] desktop icons: {e}");
+    }
+    launcher_err.map_or(Ok(()), Err)
+}
+
+/// 事件回调分流：这个组合键对应哪个动作。
+pub fn hotkey_action(shortcut: &Shortcut) -> Option<HotkeyAction> {
+    let (launcher, icons) = *HOTKEYS.lock().ok()?;
+    if launcher.as_ref() == Some(shortcut) {
+        Some(HotkeyAction::Launcher)
+    } else if icons.as_ref() == Some(shortcut) {
+        Some(HotkeyAction::DesktopIcons)
+    } else {
+        None
+    }
+}
+
+/// 保存「显示 / 隐藏桌面图标」的全局快捷键。空串 = 清除。
+///
+/// 先试注册再落盘：注册失败（被占用 / 与桌面整理键冲突）直接报错且不保存，
+/// 否则会存下一个用不了的值，下次启动才发现。失败时把旧键注册回去。
+#[tauri::command]
+pub fn set_desktop_icons_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+    let mut settings = crate::config::load_app_settings(&app);
+    let previous = settings.desktop_icons_shortcut.clone();
+    let launcher = crate::config::load_launcher(&app)
+        .map(|c| c.shortcut)
+        .unwrap_or_default();
+    let (launcher_err, icons_err) = apply_pair(&app, &launcher, &shortcut);
+    if let Some(e) = launcher_err {
+        eprintln!("[shortcut] launcher re-register failed: {e}");
+    }
+    if let Some(e) = icons_err {
+        let _ = apply_pair(&app, &launcher, &previous);
+        return Err(e);
+    }
+    settings.desktop_icons_shortcut = shortcut.trim().to_string();
+    if let Err(e) = crate::config::save_app_settings(&app, &settings) {
+        let _ = apply_pair(&app, &launcher, &previous);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// 桌面图标快捷键是否真的注册上了（未配置视为正常）。
+#[tauri::command]
+pub fn desktop_icons_shortcut_active(app: AppHandle) -> Result<bool, String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let accel = crate::config::load_app_settings(&app)
+        .desktop_icons_shortcut
+        .trim()
+        .to_string();
+    if accel.is_empty() {
+        return Ok(true);
+    }
+    Ok(app.global_shortcut().is_registered(accel.as_str()))
 }
 
 /// 录制快捷键期间临时停用全局快捷键，避免录制时按到旧键把面板弹出来抢焦点。

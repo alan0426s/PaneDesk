@@ -26,6 +26,8 @@ reqwest = { version = "0.13.3", default-features = false, features = ["blocking"
 regex = "1"
 # 图片压缩：运行时加载随包携带的 caesium.dll（libcaesium C API）
 libloading = "0.7"
+# 视频下载器：没有系统 Node 时自动下载便携版 Node（解压 zip 只取 node.exe）
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

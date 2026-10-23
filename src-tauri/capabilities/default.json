@@ -11,7 +11,8 @@
     "sysmon",
     "cell-*",
     "dock-tip",
-    "dock-menu"
+    "dock-menu",
+    "video-downloader"
   ],
   "permissions": [
     "core:default",
