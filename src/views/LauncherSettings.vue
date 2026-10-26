@@ -501,30 +501,12 @@ async function onRecording(rec: boolean) {
 
       <SettingsSection
         title="面板"
-        desc="面板以桌面中心为锚点，改宽高是向内外扩，不会跑偏；内容超出高度时面板内部滚动。拖动滑杆只改草稿，点「确认」后才生效。"
+        desc="面板尺寸固定为工作区的 86% × 74%，居中悬浮；内容超出高度时面板内部滚动。拖动滑杆只改草稿，点「确认」后才生效。"
       >
         <template #extra>
           <span v-if="panelDirty" class="badge">未确认</span>
         </template>
 
-        <SettingsRow title="宽度" subtitle="居中面板的宽度">
-          <ValueSlider
-            v-model:value="panelDraft.width"
-            :min="480"
-            :max="1400"
-            :step="20"
-            unit=" px"
-          />
-        </SettingsRow>
-        <SettingsRow title="高度" subtitle="居中面板的高度">
-          <ValueSlider
-            v-model:value="panelDraft.height"
-            :min="320"
-            :max="960"
-            :step="20"
-            unit=" px"
-          />
-        </SettingsRow>
         <SettingsRow title="玻璃透明度" subtitle="越高越透，0 为纯白实心">
           <ValueSlider
             v-model:value="panelDraft.glassTransparency"

@@ -25,13 +25,19 @@ const stripRef = ref<HTMLElement>()
 const tiles = computed(() => config.value.tiles)
 const s = computed(() => config.value.settings)
 
-/** 可用内容宽度（CSS px）= Dock 窗口宽 − 面板左右 padding(10×2)。
- *  由 Rust 的 dock_resize 回传的真实窗口宽度推导，被 clamp 时会自动变小。 */
-const avail = ref(760)
-
-/** 面板左右 padding + 底部 margin（与 dock.css 的 .dock-panel 保持一致） */
+/** 面板左右 padding（10×2） */
 const PAD_X = 20
-const PAD_Y = 22
+/** 窗口比可视面板大一圈：阴影留白（左/右/上 24px、下 18px），
+ *  与 dock.css 的 .dock-panel margin 保持一致 */
+const SHADOW_X = 24
+const SHADOW_TOP = 24
+const SHADOW_BOTTOM = 18
+/** 面板上下 padding（6+4）+ 上下阴影留白 */
+const PAD_Y = 10 + SHADOW_TOP + SHADOW_BOTTOM
+
+/** 可用内容宽度（CSS px）= Dock 窗口宽 − 面板左右 padding − 左右阴影留白。
+ *  由 Rust 的 dock_resize 回传的真实窗口宽度推导，被 clamp 时会自动变小。 */
+const avail = ref(800 - PAD_X - SHADOW_X * 2)
 
 /** 内容是否超出了窗口宽度（true = 需要横向滚动） */
 const overflowing = computed(() => stripLength.value + PAD_X > avail.value)
@@ -404,11 +410,17 @@ function onTileContext(e: MouseEvent, i: number) {
   if (t?.target && t.kind !== 'web') items.push({ action: 'reveal', label: '所在位置' })
   if (t?.target) items.push({ action: 'rename', label: '重命名' })
   items.push({ action: 'remove', label: '移除' })
-  // 菜单窗交给 Rust 定位；这里只给磁贴中心
+  // 菜单窗交给 Rust 定位；这里给磁贴中心 + 面板上沿（窗口比面板多一圈阴影留白，
+  // 不能用窗口顶边当面板顶边）
   const r = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect()
+  const panelTop =
+    (stripRef.value?.closest('.dock-panel') as HTMLElement | null)?.getBoundingClientRect().top ??
+    r?.top ??
+    0
   void invoke('dock_menu_show', {
     index: i,
     cx: r ? r.left + r.width / 2 : e.clientX,
+    top: panelTop,
     items,
   }).catch(() => {
     menuOpen.value = false
@@ -508,14 +520,14 @@ let unlistenMenuClosed: (() => void) | undefined
 async function reportSize() {
   try {
     const [w] = await invoke<[number, number]>('dock_resize', {
-      w: stripLength.value + PAD_X,
+      w: stripLength.value + PAD_X + SHADOW_X * 2,
       h: stripThickness.value + PAD_Y,
     })
     // 与当前 avail 差 <1px 就不更新：避免「缩小→上报→再缩小」的抖动
-    const next = Math.max(120, w - PAD_X)
+    const next = Math.max(120, w - PAD_X - SHADOW_X * 2)
     if (Math.abs(next - avail.value) >= 1) avail.value = next
   } catch {
-    /* 非 Tauri 环境（浏览器预览）：保持默认 760 */
+    /* 非 Tauri 环境（浏览器预览）：保持默认 732 */
   }
 }
 
@@ -592,15 +604,14 @@ onUnmounted(() => {
       />
     </div>
     <div v-if="notice" class="dock-notice">{{ notice }}</div>
-    <!-- 深色玻璃（黑色主题 / 玻璃拟态）；圆角固定 16。
-         shadow="short"：Dock 窗口下方仅留 12px，深色长投影会被窗口边界裁出硬边 -->
+    <!-- 启动台同款奶白磨砂玻璃（先不接主题）；宽高/留白保持 Dock 原状，只把圆角加大。
+         阴影由 lg-tabbar 变体给出：Dock 窗口下方仅留 18px，长投影会被裁出硬边 -->
     <LiquidGlass
       class="dock-panel"
       :class="{ 'drag-active': dropActive }"
-      :radius="16"
+      :radius="22"
       :tint="glassTint"
-      variant="dark"
-      shadow="short"
+      variant="tabbar"
       data-tauri-drag-region
     >
       <div

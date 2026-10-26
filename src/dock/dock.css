@@ -57,10 +57,15 @@ body,
 
 .dock-panel {
   padding: 6px 10px 4px;
+  /* 固定浅色玻璃：暗色主题的浅金在奶白面上对比太弱，这里固定用亮色主题的暖金 */
+  --dlg-accent: #b7791f;
+  --dlg-accent-line: rgba(183, 121, 31, 0.55);
+  --dlg-accent-soft: rgba(183, 121, 31, 0.14);
+  /* 窗口比可视面板大一圈：上/左/右 24px、下 18px 透明留白，给玻璃外阴影落脚。
+     数值与 DockApp.vue 的 SHADOW_X / SHADOW_TOP / SHADOW_BOTTOM 同步；
+     窗口边界不预留的话阴影会被裁成硬边 */
+  margin: 24px 24px 18px;
   transition: outline-color 0.15s ease;
-  /* 12px：液态变体的深色投影外延 3+9=12，窗口边界外像素会被裁掉，
-   * 这个下边距正好装下投影，不会切出硬边（改投影数值时同步这里） */
-  margin-bottom: 12px;
 }
 
 

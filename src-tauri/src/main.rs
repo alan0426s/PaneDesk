@@ -4,6 +4,7 @@ mod commands;
 mod config;
 mod clock;
 mod cells;
+mod backdrop;
 mod docktip;
 mod dockmenu;
 mod imgcomp;
@@ -219,6 +220,7 @@ fn main() {
             commands::hide_launcher,
             commands::suspend_launcher_shortcut,
             commands::launcher_shortcut_active,
+            backdrop::launcher_backdrop,
             commands::set_desktop_icons_shortcut,
             commands::desktop_icons_shortcut_active,
             memo::load_memo_store,
@@ -327,29 +329,31 @@ fn position_dock(app: &tauri::AppHandle) {
     let w = 800.0 * area.scale;
     let h = 144.0 * area.scale;
     let x = area.x as f64 + (area.width as f64 - w) / 2.0;
-    let y = area.y as f64 + area.height as f64 - h - 6.0 * area.scale;
+    // 窗口底边贴工作区底边；面板下方由 .dock-panel 的 18px 下边距留出阴影空间
+    let y = area.y as f64 + area.height as f64 - h;
     let _ = dock.set_position(tauri::PhysicalPosition {
         x: x as i32,
         y: y as i32,
     });
 }
 
-/// 按面板尺寸摆放启动台窗口：尺寸 = 面板尺寸 + 少量留白（只给入场动画用，面板已无阴影）。
+/// 桌面整理面板尺寸：工作区的 86% × 74%（设计稿的「超大玻璃卡」）。
+const LAUNCHER_W_RATIO: f64 = 0.86;
+const LAUNCHER_H_RATIO: f64 = 0.74;
+
+/// 按屏幕比例摆放启动台窗口：面板 86% × 74%，四周再加一圈阴影留白。
 ///
 /// `force = false` 且尺寸与上次相同时直接跳过 —— 用户把面板拖到别处后，
-/// 改透明度、增删磁贴等保存动作不会再把它拽回屏幕中央。
-pub fn place_launcher_window(
-    app: &tauri::AppHandle,
-    panel_width: f64,
-    panel_height: f64,
-    force: bool,
-) {
+/// 改透明度等保存动作不会再把它拽回屏幕中央。
+pub fn place_launcher_window(app: &tauri::AppHandle, force: bool) {
     let Some(launcher) = app.get_webview_window("launcher") else {
         return;
     };
     let Some(area) = commands::primary_work_area(app) else {
         return;
     };
+    let panel_width = area.width as f64 / area.scale * LAUNCHER_W_RATIO;
+    let panel_height = area.height as f64 / area.scale * LAUNCHER_H_RATIO;
     if !force {
         if let Some(state) = app.try_state::<LauncherPlacement>() {
             let last = state.0.lock().map(|v| *v).unwrap_or((0.0, 0.0));
@@ -363,14 +367,10 @@ pub fn place_launcher_window(
             *last = (panel_width, panel_height);
         }
     }
-    /// CSS px，面板四周的窗口留白。**必须 ≥ 面板外投影的最大外延
-    /// （offsetY + blurY）加上入场动画的下移量** —— 窗口边界之外的像素会被直接
-    /// 裁掉，留白不够时阴影会在底边被切出一条硬边（面板看着像被"割裂"）。
-    /// 当前：shadow-short 最远 `0 8px 22px` = 30，入场下移 4 → 34，留 36 有 2px 余量。
-    /// 改那边投影数值时记得同步这里。
-    const PADDING: f64 = 36.0;
-    let w = ((panel_width + PADDING * 2.0) * area.scale).min(area.width as f64);
-    let h = ((panel_height + PADDING * 2.0) * area.scale).min(area.height as f64);
+    // 窗口比面板大一圈：四周留白给软阴影和入场位移，数值与 backdrop.rs 同步
+    let padding = backdrop::LAUNCHER_PADDING;
+    let w = ((panel_width + padding * 2.0) * area.scale).min(area.width as f64);
+    let h = ((panel_height + padding * 2.0) * area.scale).min(area.height as f64);
     let x = area.x as f64 + (area.width as f64 - w) / 2.0;
     let y = area.y as f64 + (area.height as f64 - h) / 2.0;
     let _ = launcher.set_size(tauri::PhysicalSize {
@@ -383,13 +383,12 @@ pub fn place_launcher_window(
     });
 }
 
-/// 启动台窗口：按面板尺寸摆到桌面中央，关闭改为隐藏。
+/// 启动台窗口：按屏幕比例摆到桌面中央，关闭改为隐藏。
 fn setup_launcher(app: &tauri::AppHandle) {
     let Some(launcher) = app.get_webview_window("launcher") else {
         return;
     };
-    let panel = config::load_launcher(app).map(|c| c.panel).unwrap_or_default();
-    place_launcher_window(app, panel.width, panel.height, true);
+    place_launcher_window(app, true);
     let launcher_to_hide = launcher.clone();
     launcher.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {

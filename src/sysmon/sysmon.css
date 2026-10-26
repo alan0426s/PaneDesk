@@ -56,13 +56,19 @@ body {
   box-sizing: border-box;
   padding: calc(var(--fs) * 0.52) calc(var(--fs) * 0.54) calc(var(--fs) * 0.56);
   border-radius: calc(var(--fs) * 0.82);
-  /* 玻璃家族：玻璃面 + 细描边 + 顶部微高光（令牌见 glass-dark.css，亮/暗自动切换） */
-  background: var(--dlg-surface-strong);
-  border: 1px solid var(--dlg-border);
-  /* short 档阴影：外延 3+8=11 < 12px 留白，不会被窗口边界切 */
-  box-shadow: var(--dlg-hi), var(--dlg-shadow-short);
-  -webkit-backdrop-filter: blur(var(--dlg-blur)) saturate(140%);
-  backdrop-filter: blur(var(--dlg-blur)) saturate(140%);
+  /* 启动台同款奶白玻璃：白色奶白渐变 + 顶部柔雾；文字用浅色主题令牌（深字） */
+  background:
+    radial-gradient(120% 90% at 50% -18%, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 58%),
+    radial-gradient(120% 55% at 12% 0%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 62%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.62), rgba(255, 255, 255, 0.46));
+  /* 1px 白高光边 + 内侧漫光 + short 档外投影（窗口留白 12px） */
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    inset 0 0 26px rgba(255, 255, 255, 0.14),
+    var(--dlg-shadow-short);
+  -webkit-backdrop-filter: blur(var(--dlg-blur)) saturate(160%);
+  backdrop-filter: blur(var(--dlg-blur)) saturate(160%);
   font-family: 'Microsoft YaHei UI Light', 'Microsoft YaHei Light', 'Microsoft YaHei UI',
     'Microsoft YaHei', 'Segoe UI', sans-serif;
   color: var(--dlg-fg);

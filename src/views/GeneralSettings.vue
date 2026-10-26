@@ -11,9 +11,10 @@ import { cachedTheme, setTheme, type ThemeMode } from '@/shared/theme'
 
 const { message } = App.useApp()
 
-/* ---------------- 外观：全局主题（亮 / 暗） ----------------
- * 单一事实来源是 Rust 的 app.settings.json；这里只负责切换。
- * 落盘后 Rust 广播 theme-changed，本设置窗与所有桌面挂件即时换肤。 */
+/* ---------------- 外观：主设置主题（亮 / 暗） ----------------
+ * 单一事实来源是 Rust 的 app.settings.json；这里只负责切换主设置界面。
+ * 桌面挂件（Dock / 桌面整理 / 格子 / 监控 / 随记 / 时钟）各自固定样式，
+ * 不再监听 theme-changed。 */
 const themeMode = ref<ThemeMode>(cachedTheme())
 
 async function loadTheme() {
@@ -413,12 +414,12 @@ onUnmounted(() => unlistenIcons?.())
   <div>
     <SettingsSection
       title="外观"
-      desc="设置窗与桌面挂件（Dock / 桌面整理 / 系统监控 / 随记 / 时钟）共用一套主题，切换后立即生效。"
+      desc="只影响设置窗与主界面；Dock / 桌面整理 / 格子 / 监控 / 随记 / 时钟保持各自固定样式。"
       anchor="外观"
     >
       <SettingsRow
         title="主题"
-        subtitle="暗色：近黑玻璃，适合深色壁纸；亮色：白玻璃，适合浅色壁纸。"
+        subtitle="只改设置窗与主界面的亮暗；桌面挂件保持各自固定样式。"
       >
         <template #lead>
           <span class="g-lead">🎨</span>

@@ -266,3 +266,45 @@
 .liquid-glass.lg-dark::after {
   background: var(--dlg-glass-edge);
 }
+
+/* ================================================================
+ * 启动台同款奶白玻璃变体（lg-tabbar）
+ *
+ * Dock 复用桌面整理的 Apple 风格玻璃配方：
+ * - 面：白色奶玻璃（顶部更雾、往下稍透），alpha 带下限，玻璃透明度滑杆仍有效
+ * - 反光：左上主光 + 右下环境光 + 顶部亮带（与启动台 .launcher-sheen 同款）
+ * - 边：1px 白色内高光（不是厚白边，也不是深色描边）
+ * - 阴影：内侧漫光 + 短外投影；Dock 窗口只留 24/18px，外投影按这个尺度收紧
+ *
+ * 固定浅色，不接 data-theme。宽高/留白由 Dock 自己决定，不受启动台 86%/74% 影响。
+ * ================================================================ */
+.liquid-glass.lg-tabbar {
+  background:
+    radial-gradient(130% 100% at 50% -18%, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0) 58%),
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, calc(var(--lg-tint, 0.16) * 0.5 + 0.34)),
+      rgba(255, 255, 255, calc(var(--lg-tint, 0.16) * 0.38 + 0.26))
+    );
+  -webkit-backdrop-filter: blur(var(--lg-blur, 16px)) saturate(190%);
+  backdrop-filter: blur(var(--lg-blur, 16px)) saturate(190%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    inset 0 0 26px rgba(255, 255, 255, 0.16),
+    0 1px 2px rgba(10, 14, 24, 0.16),
+    0 4px 14px rgba(10, 14, 24, 0.24);
+}
+
+/* 启动台同款镜面反光：左上主光 + 右下环境光 + 顶部轻亮带 */
+.liquid-glass.lg-tabbar::before {
+  background:
+    radial-gradient(120% 55% at 12% 0%, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 62%),
+    radial-gradient(90% 50% at 90% 100%, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0) 66%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0) 26%);
+}
+
+/* 边由 inset 1px 白边负责；原来的 mask 渐变描边会出台阶，保持关闭 */
+.liquid-glass.lg-tabbar::after {
+  content: none;
+}

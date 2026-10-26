@@ -27,7 +27,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     pageLabel: '设置',
     section: '外观',
     title: '主题',
-    subtitle: '暗色 / 亮色，设置窗与所有桌面挂件共用',
+    subtitle: '只影响设置窗与主界面，桌面挂件保持固定样式',
     keywords: ['theme', 'dark', 'light', '暗色', '亮色', '深色', '浅色', '配色', '外观'],
   },
   {
@@ -377,22 +377,6 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     title: '磁贴列表',
     subtitle: '按分类分组，可拖动换位、切换所属分类',
     keywords: ['tile', 'tiles', '磁贴', '排序', '拖拽', '分类'],
-  },
-  {
-    page: 'launcher',
-    pageLabel: '桌面整理',
-    section: '面板',
-    title: '宽度',
-    subtitle: '居中面板的宽度',
-    keywords: ['width', 'panel', '宽度', '面板', '大小'],
-  },
-  {
-    page: 'launcher',
-    pageLabel: '桌面整理',
-    section: '面板',
-    title: '高度',
-    subtitle: '居中面板的高度',
-    keywords: ['height', 'panel', '高度', '面板', '大小'],
   },
   {
     page: 'launcher',

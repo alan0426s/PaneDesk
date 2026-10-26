@@ -338,6 +338,57 @@ async function removeItem(i: number) {
   }
 }
 
+/* ---------------- 磁贴右键菜单：删除 / 打开文件所在位置 ---------------- */
+const tileMenu = ref<{ index: number; x: number; y: number } | null>(null)
+const menuTile = computed(() => (tileMenu.value ? items.value[tileMenu.value.index] : undefined))
+const canReveal = computed(() => {
+  const t = menuTile.value
+  return !!t && t.kind !== 'web' && !!targetOf(t)
+})
+
+// 菜单固定定位；格子窗口很小，坐标夹在窗口内，避免被窗口边缘裁掉
+const TILE_MENU_W = 168
+const TILE_MENU_H = 76
+
+function onTileContext(e: MouseEvent, i: number) {
+  menuOpen.value = false
+  const maxX = Math.max(6, window.innerWidth - TILE_MENU_W - 6)
+  const maxY = Math.max(6, window.innerHeight - TILE_MENU_H - 6)
+  tileMenu.value = {
+    index: i,
+    x: Math.min(Math.max(6, e.clientX), maxX),
+    y: Math.min(Math.max(6, e.clientY), maxY),
+  }
+}
+
+function closeTileMenu() {
+  tileMenu.value = null
+}
+
+function deleteFromMenu() {
+  const i = tileMenu.value?.index
+  closeTileMenu()
+  if (i != null) void removeItem(i)
+}
+
+async function revealFromMenu() {
+  const t = menuTile.value
+  closeTileMenu()
+  if (!t || t.kind === 'web' || !targetOf(t)) return
+  try {
+    await invoke('reveal_path', { path: targetOf(t) })
+  } catch (e) {
+    console.error('[cell] reveal failed', e)
+  }
+}
+
+function onDocPointerDown(e: PointerEvent) {
+  if (!tileMenu.value) return
+  const el = e.target as HTMLElement | null
+  if (el?.closest('.tile-menu')) return
+  closeTileMenu()
+}
+
 async function openItem(t: Tile) {
   if (t.kind !== 'app' && t.kind !== 'file' && t.kind !== 'folder' && t.kind !== 'web') return
   try {
@@ -388,6 +439,7 @@ function onDown(e: PointerEvent) {
 /** 右键格子任意位置：打开与「⋯」相同的菜单（含关闭格子） */
 function onCellContext(e: MouseEvent) {
   e.preventDefault()
+  closeTileMenu()
   menuOpen.value = true
 }
 
@@ -511,12 +563,14 @@ onMounted(async () => {
     await tryWinListen('tauri://drag-leave', () => (dropOn.value = false))
   }
   if (win) unlisteners.push(await win.listen('tauri://resize', onResized))
+  document.addEventListener('pointerdown', onDocPointerDown, true)
 })
 
 onBeforeUnmount(() => {
   window.clearInterval(tick)
   window.clearTimeout(resizeTimer)
   window.clearTimeout(dropMsgTimer)
+  document.removeEventListener('pointerdown', onDocPointerDown, true)
   unlisteners.forEach((off) => off())
 })
 </script>
@@ -626,9 +680,9 @@ onBeforeUnmount(() => {
         v-for="(t, i) in items"
         :key="targetOf(t) || `${t.kind}-${i}`"
         class="tile"
-        :title="`${'name' in t ? t.name : ''}\n右键移除`"
+        :title="`${'name' in t ? t.name : ''}\n右键：删除 / 打开文件所在位置`"
         @click.stop="openItem(t)"
-        @contextmenu.prevent.stop="removeItem(i)"
+        @contextmenu.prevent.stop="onTileContext($event, i)"
       >
         <img
           v-if="targetOf(t) && icons[targetOf(t)]"
@@ -646,12 +700,28 @@ onBeforeUnmount(() => {
 
       <div v-if="!items.length" class="empty grid-empty">
         把文件 / 文件夹拖进来
-        <span>拖入即添加，右键图标移除</span>
+        <span>拖入即添加，右键图标可查看所在位置或删除</span>
       </div>
       <div v-else-if="dropOn" class="drop-tip">松手加入</div>
       <div v-if="dropMsg" class="drop-msg">{{ dropMsg }}</div>
     </div>
 
     <div class="grip" title="拖动缩放" @pointerdown.stop.prevent="startResize" />
+
+    <!-- 磁贴右键菜单：Teleport 到 body，避免被格子的 overflow / 滚动容器裁掉 -->
+    <Teleport to="body">
+      <div
+        v-if="tileMenu"
+        class="tile-menu"
+        :style="{ left: tileMenu.x + 'px', top: tileMenu.y + 'px' }"
+        @pointerdown.stop
+        @contextmenu.prevent.stop
+      >
+        <button v-if="canReveal" class="m-item" @click="revealFromMenu">
+          打开文件所在位置
+        </button>
+        <button class="m-item danger" @click="deleteFromMenu">删除</button>
+      </div>
+    </Teleport>
   </div>
 </template>

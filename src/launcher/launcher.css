@@ -18,17 +18,85 @@ body,
   pointer-events: none;
 }
 
+/* 超大圆角玻璃卡：宽 86% / 高 74%（Rust 按工作区比例设窗口；这里减去两侧
+   120px 阴影留白）。避免厚白边：边只有 1px 内高光，靠 tint + sheen + 阴影立起来。 */
 .launcher-panel {
-  pointer-events: auto;
+  position: relative;
+  width: calc(100vw - 240px);
+  height: calc(100vh - 240px);
+  padding: 32px 38px 24px;
   display: flex;
   flex-direction: column;
-  padding: 20px 22px 16px;
+  pointer-events: auto;
+  border-radius: 40px;
+  isolation: isolate;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 20px 56px rgba(8, 18, 38, 0.22),
+    0 6px 16px rgba(8, 18, 38, 0.12);
 }
 
-/* LiquidGlass 把 slot 包在 .lg-content 里（自身只是 block），flex 列布局必须
-   下传这一层：否则 .launcher-body 的 flex:1 / min-height:0 失效，高度跟着磁贴
-   内容长，overflow-y:auto 永远不触发 —— 表现为面板撑满后无法向下滚动。 */
+/* 只给玻璃层做圆角裁切；面板本身不能裁，否则内容里的弹出菜单会被切边 */
+.launcher-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* 背景柔焦层：canvas 比卡片大 12%，模糊边缘不会露出透明/黑边 */
+.launcher-frost {
+  position: absolute;
+  left: -6%;
+  top: -6%;
+  width: 112%;
+  height: 112%;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  filter: blur(34px) saturate(160%) brightness(1.04);
+  transition: opacity 0.32s ease;
+}
+
+.launcher-frost.ready {
+  opacity: 1;
+}
+
+/* 半透明面：白色奶玻璃，顶部更雾、往下稍透；亮暗主题由 --dlg-glass-rgb 跟随。
+   alpha 带一个下限：即使把透明度拉满也仍是「磨砂」，不会退化成一层灰膜。 */
+.launcher-tint {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    radial-gradient(130% 100% at 50% -18%, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0) 58%),
+    linear-gradient(
+      180deg,
+      rgba(var(--dlg-glass-rgb), calc(var(--lg-tint, 0.55) * 0.5 + 0.34)),
+      rgba(var(--dlg-glass-rgb), calc(var(--lg-tint, 0.55) * 0.38 + 0.26))
+    );
+}
+
+/* 极淡镜面反光：左上主光 + 右下环境光 + 顶部一条很轻的亮带 */
+.launcher-sheen {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    radial-gradient(120% 55% at 12% 0%, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 62%),
+    radial-gradient(90% 50% at 90% 100%, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0) 66%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0) 26%);
+}
+
+/* LiquidGlass 的 .lg-content 结构沿用：面板是 flex 列，内容层要抬到反光之上 */
 .launcher-panel > .lg-content {
+  position: relative;
+  z-index: 2;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -38,38 +106,39 @@ body,
 .launcher-head {
   display: flex;
   align-items: baseline;
-  gap: 10px;
-  margin-bottom: 10px;
+  gap: 12px;
+  margin-bottom: 16px;
   cursor: move;
   user-select: none;
 }
 
 .launcher-title {
-  font-size: 16px;
-  font-weight: 500;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
   color: var(--dlg-fg);
 }
 
 .launcher-sub {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--dlg-fg-3);
 }
 
 .launcher-count {
   margin-left: auto;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--dlg-fg-3);
 }
 
 .launcher-close {
-  margin-left: 10px;
-  width: 24px;
-  height: 24px;
+  margin-left: 12px;
+  width: 28px;
+  height: 28px;
   border: 0;
   border-radius: 50%;
   background: var(--dlg-row);
   color: var(--dlg-fg-2);
-  font-size: 15px;
+  font-size: 17px;
   line-height: 1;
   cursor: pointer;
   transition:
@@ -86,12 +155,12 @@ body,
 .l-tabs {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 2px 2px 4px;
-  margin: 0 -2px 8px;
+  padding: 3px 3px 6px;
+  margin: 0 -3px 14px;
 }
 
 .l-tabs::-webkit-scrollbar {
@@ -101,15 +170,15 @@ body,
 .l-tab {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex: none;
-  height: 24px;
-  padding: 0 10px;
+  height: 30px;
+  padding: 0 13px;
   border: 0;
   border-radius: 999px;
   background: var(--dlg-row);
   color: var(--dlg-fg-2);
-  font-size: 12px;
+  font-size: 13px;
   font-family: inherit;
   line-height: 1;
   cursor: pointer;
@@ -146,10 +215,10 @@ body,
 }
 
 .l-tab-add {
-  width: 24px;
+  width: 28px;
   padding: 0;
   justify-content: center;
-  font-size: 13px;
+  font-size: 15px;
   color: var(--dlg-fg-3);
 }
 
@@ -185,11 +254,11 @@ body,
 
 .launcher-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(184px, 1fr));
+  gap: 16px;
   align-content: start;
-  padding: 4px;
-  border-radius: 12px;
+  padding: 6px;
+  border-radius: 16px;
   transition:
     background 0.15s,
     box-shadow 0.15s;
@@ -284,8 +353,8 @@ body,
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  padding: 14px 6px 10px;
-  border-radius: 12px;
+  padding: 16px 8px 12px;
+  border-radius: 16px;
   cursor: pointer;
   transition:
     transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) var(--d, 0ms),
@@ -317,14 +386,14 @@ body,
 }
 
 .l-tile-icon {
-  width: 46px;
-  height: 46px;
-  border-radius: 11px;
+  width: 60px;
+  height: 60px;
+  border-radius: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
   color: #fff;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   letter-spacing: 0.5px;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
@@ -332,14 +401,14 @@ body,
 
 /* 网站磁贴：色块上放地球 emoji */
 .l-tile-web {
-  font-size: 22px;
+  font-size: 28px;
   line-height: 1;
 }
 
 /* 系统真实图标：与色块同尺寸，保证两种样式下网格节奏一致 */
 .l-tile-img {
-  width: 46px;
-  height: 46px;
+  width: 60px;
+  height: 60px;
   object-fit: contain;
   pointer-events: none;
   user-select: none;
@@ -348,7 +417,7 @@ body,
 }
 
 .l-tile-name {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--dlg-fg);
   max-width: 100%;
   overflow: hidden;
@@ -520,7 +589,7 @@ body,
 }
 
 .lp-enter-from {
-  /* 位移刻意压到 4px：窗口留白还要同时容纳 .shadow-short 的外投影，
+  /* 位移刻意压到 4px：120px 窗口留白要同时容纳 76px 外投影和入场位移，
      位移太大会让面板在动画期间把阴影顶出窗口边界、被裁出一条硬边 */
   transform: scale(0.94) translateY(4px);
   opacity: 0;

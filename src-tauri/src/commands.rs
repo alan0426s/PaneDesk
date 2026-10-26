@@ -413,8 +413,8 @@ pub fn save_launcher_config(
         }
     }
     crate::config::save_launcher(&app, &config)?;
-    // 面板宽高可能改了：尺寸变化时才重新居中（用户拖动过的位置不打扰）
-    crate::place_launcher_window(&app, config.panel.width, config.panel.height, false);
+    // 面板尺寸已固定为屏幕比例；这里只处理透明度/内容变化带来的窗口校准
+    crate::place_launcher_window(&app, false);
     if let Err(e) = app.emit("launcher-config-changed", ()) {
         eprintln!("[launcher] emit launcher-config-changed failed: {e}");
     }
@@ -439,6 +439,10 @@ pub fn toggle_launcher_window(app: &AppHandle) {
     if w.is_visible().unwrap_or(false) {
         let _ = w.hide();
     } else {
+        // 先把窗口尺寸/位置按屏幕比例校准（截屏要拍最终面板所在的位置），
+        // 再趁窗口还隐藏着截图 —— 显示后截图会把面板自己拍进去
+        crate::place_launcher_window(app, false);
+        crate::backdrop::capture_launcher(app);
         let _ = w.show();
         let _ = w.set_focus();
         if let Err(e) = w.emit("launcher-shown", ()) {
@@ -720,8 +724,9 @@ static DOCK_BASE_SIZE: LazyLock<Mutex<(f64, f64)>> = LazyLock::new(|| Mutex::new
 
 /// 按「底边固定」重新摆放 Dock。
 ///
-/// 右键菜单画在面板内部，不再需要窗口顶部菜单带：窗口高度始终 = 内容高度，
-/// 开关菜单不改变窗口尺寸 / 区域 —— 透明 WebView 一旦重绘区域就会闪出系统标题栏。
+/// 前端上报的宽高已经包含面板四周的阴影留白（窗口比可视面板大一圈），
+/// 窗口底边直接贴工作区底边，面板本身的视觉位置由内边距决定。
+/// 开关右键菜单不改变窗口尺寸 / 区域 —— 透明 WebView 一旦重绘区域就会闪出系统标题栏。
 fn apply_dock_window(app: &tauri::AppHandle) -> Option<(f64, f64)> {
     let dock = app.get_webview_window("dock")?;
     let area = primary_work_area(app)?;
@@ -733,13 +738,13 @@ fn apply_dock_window(app: &tauri::AppHandle) -> Option<(f64, f64)> {
     let wpx = (w * scale).round() as i32;
     let hpx = (base_h * scale).round() as i32;
     let xpx = area.x + ((area.width as f64 - w * scale) / 2.0).round() as i32;
-    let ypx = area.y + (area.height as f64 - base_h * scale - 6.0 * scale).round() as i32;
+    let ypx = area.y + (area.height as f64 - base_h * scale).round() as i32;
     if let Ok(h) = dock.hwnd() {
         crate::sys::set_window_rect(h.0 as isize, xpx, ypx, wpx, hpx);
     } else {
         // 拿不到 HWND 时退回 Tauri 的两步设置（极少发生）
         let lx = area.x as f64 / scale + (area.width as f64 / scale - w) / 2.0;
-        let ly = area.y as f64 / scale + (area.height as f64 / scale) - base_h - 6.0;
+        let ly = area.y as f64 / scale + (area.height as f64 / scale) - base_h;
         let _ = dock.set_size(tauri::LogicalSize::new(w, base_h));
         let _ = dock.set_position(tauri::LogicalPosition::new(lx, ly));
     }
@@ -755,7 +760,7 @@ pub fn dock_resize(app: tauri::AppHandle, w: f64, h: f64) -> (f64, f64) {
     // 全部换算成逻辑 px；两侧各留 16px 余量，高度上限取工作区的 45%
     let max_w = (area.width as f64 / scale - 32.0).max(200.0);
     let max_h = (area.height as f64 / scale * 0.45).max(120.0);
-    // 下限 800：磁贴少时 Dock 仍是原来的宽度，不会突然变窄
+    // 下限 800：窗口最小宽度（已含面板两侧的阴影留白），磁贴少时不会突然变窄
     let nw = w.clamp(800.0, max_w);
     let base_h = h.clamp(80.0, max_h);
     if let Ok(mut b) = DOCK_BASE_SIZE.lock() {

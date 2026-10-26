@@ -3,7 +3,6 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { winListen } from '@/shared/events'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import LiquidGlass from '@/components/LiquidGlass.vue'
 import type { LauncherConfig, LauncherGroup, Tile } from '@/shared/dock-config'
 import {
   DEFAULT_LAUNCHER_CONFIG,
@@ -53,14 +52,39 @@ const tabOrder = computed(() => {
 
 const allItems = computed(() => groups.value.flatMap((g) => g.items))
 
-// 窗口尺寸已由 Rust 侧按「面板 + 留白」精确设置，这里直接用配置值，
-// 不能再叠加 vw/vh 钳制（那是相对窗口算的，会让面板比设定值小一圈）
-const panelStyle = computed(() => ({
-  width: `${config.value.panel.width}px`,
-  height: `${config.value.panel.height}px`,
-}))
-
 const glassTint = computed(() => glassAlpha(config.value.panel.glassTransparency))
+
+/* ---------------- 真实磨砂背景 ----------------
+ * Rust 在面板显示前截取面板区域的屏幕（此时面板还隐藏着），这里把 RGBA 画进
+ * canvas，CSS 负责强模糊。透明窗口的 backdrop-filter 采不到桌面，只有这条路
+ * 能让卡片后面的编辑器 / 壁纸真正柔焦。 */
+const frostRef = ref<HTMLCanvasElement>()
+const frostReady = ref(false)
+
+async function loadBackdrop() {
+  frostReady.value = false
+  try {
+    const buf = await invoke<ArrayBuffer>('launcher_backdrop')
+    if (!(buf instanceof ArrayBuffer) || buf.byteLength <= 8) return
+    const view = new DataView(buf)
+    const w = view.getUint32(0, true)
+    const h = view.getUint32(4, true)
+    const canvas = frostRef.value
+    if (!canvas || !w || !h) return
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const pixels = new Uint8ClampedArray(buf, 8)
+    ctx.putImageData(new ImageData(pixels, w, h), 0, 0)
+    // 等这一帧画上去再淡入，避免先闪一下透明底
+    requestAnimationFrame(() => {
+      frostReady.value = true
+    })
+  } catch (e) {
+    console.error('[launcher] load backdrop failed', e)
+  }
+}
 
 // 应用 / 文件夹用系统真实图标；普通文件保持内置色块样式
 const icons = useFileIcons(allItems)
@@ -835,6 +859,8 @@ onMounted(async () => {
     opened.value = false
     nextTick(() => {
       opened.value = true
+      // 面板先挂上 DOM，再把 Rust 在 show 之前截好的背景画上去
+      void loadBackdrop()
     })
   })
   unlistenCfg = await tryListen('launcher-config-changed', () => load())
@@ -936,14 +962,17 @@ onUnmounted(() => {
     </div>
 
     <Transition name="lp">
-      <LiquidGlass
-        v-if="opened"
-        class="launcher-panel"
-        :style="panelStyle"
-        :radius="16"
-        :tint="glassTint"
-        variant="dark"
-      >
+      <div v-if="opened" class="launcher-panel" :style="{ '--lg-tint': glassTint }">
+        <!-- 真实柔焦底图：Rust 在 show 之前截的面板区域，canvas 铺满后 CSS 强模糊。
+             三层放在单独裁切容器里 —— 面板本身不能 overflow:hidden，否则分类/右键菜单
+             贴边时会被裁掉。 -->
+        <div class="launcher-backdrop">
+          <canvas ref="frostRef" class="launcher-frost" :class="{ ready: frostReady }"></canvas>
+          <div class="launcher-tint"></div>
+          <div class="launcher-sheen"></div>
+        </div>
+
+        <div class="lg-content">
         <!-- deep：子树内任意位置（含文字）都能拖动；BUTTON/INPUT 等可点元素自动不触发 -->
         <div class="launcher-head" data-tauri-drag-region="deep">
           <span class="launcher-title">桌面整理</span>
@@ -1098,7 +1127,8 @@ onUnmounted(() => {
         <div class="launcher-foot">
           <span>Esc / 右上角 × 关闭 · 右键胶囊或磁贴可操作 · 点「＋」新建分类</span>
         </div>
-      </LiquidGlass>
+        </div>
+      </div>
     </Transition>
 
     <!-- 新建文件夹：分类里右键 → 建真实目录 → 直接进这个分类 -->
