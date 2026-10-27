@@ -22,6 +22,8 @@ export default defineConfig({
         tip: 'tip.html',
         menu: 'menu.html',
         dockPreview: 'dock-preview.html',
+        controlCenter: 'control-center.html',
+        translate: 'translate.html',
         workbench: 'workbench.html',
       },
     },

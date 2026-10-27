@@ -337,6 +337,14 @@ pub struct AppSettings {
     /// 显示 / 隐藏桌面图标的全局快捷键（空串 = 未设置）
     #[serde(default)]
     pub desktop_icons_shortcut: String,
+    /// 翻译窗口的全局快捷键（空串 = 未设置）
+    #[serde(default = "default_translate_shortcut")]
+    pub translate_shortcut: String,
+}
+
+fn default_translate_shortcut() -> String {
+    // Ctrl+Alt+T 在本机常被输入法/其他工具占用，默认换成更少冲突的 Ctrl+Alt+D
+    "Ctrl+Alt+D".into()
 }
 
 fn default_taskbar_opacity() -> f64 {
@@ -351,6 +359,7 @@ impl Default for AppSettings {
             taskbar_transparent: false,
             taskbar_opacity: default_taskbar_opacity(),
             desktop_icons_shortcut: String::new(),
+            translate_shortcut: default_translate_shortcut(),
         }
     }
 }

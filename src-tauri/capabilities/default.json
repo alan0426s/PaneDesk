@@ -13,6 +13,8 @@
     "dock-tip",
     "dock-menu",
     "dock-preview",
+    "control-center",
+    "translate",
     "video-downloader",
     "workbench"
   ],

@@ -17,6 +17,10 @@ mod taskbar;
 mod toolbox;
 mod snap;
 mod running;
+mod cc;
+mod ccx;
+mod translate;
+mod ccwindow;
 mod workbench;
 // 玻璃一律走前端 CSS 毛玻璃（backdrop-filter）。
 // 截屏/折射相关源文件（wgc.rs、glass_layer.rs、glass_optics.rs）保留在磁盘上但不参与编译。
@@ -62,6 +66,9 @@ fn main() {
                     match commands::hotkey_action(shortcut) {
                         Some(commands::HotkeyAction::Launcher) => {
                             commands::toggle_launcher_window(app);
+                        }
+                        Some(commands::HotkeyAction::Translate) => {
+                            translate::toggle(app);
                         }
                         Some(commands::HotkeyAction::DesktopIcons) => {
                             match sys::toggle_desktop_icons() {
@@ -149,6 +156,8 @@ fn main() {
             docktip::init(app.handle());
             // Dock 悬停窗口预览窗：同上，显示在面板上方
             dockpreview::init(app.handle());
+            // 控制中心（音量 + Wi-Fi）：启动即建好隐藏窗口
+            ccwindow::init(app.handle());
             // Dock 右键菜单窗：同上，浮在 Dock 上方
             dockmenu::init(app.handle());
             spawn_dock_keeper(app.handle());
@@ -213,6 +222,8 @@ fn main() {
             commands::set_autostart,
             commands::show_main_window,
             commands::open_dock_settings,
+            commands::toggle_dock_settings,
+            commands::quit_app,
             commands::probe_path,
             commands::file_icon,
             commands::rename_target,
@@ -313,6 +324,26 @@ fn main() {
             dockpreview::dock_preview_show,
             dockpreview::dock_preview_hide,
             dockpreview::dock_preview_data,
+            cc::cc_state,
+            cc::cc_set_volume,
+            cc::cc_set_mute,
+            cc::cc_wifi_connect,
+            cc::cc_wifi_disconnect,
+            cc::cc_wifi_scan,
+            ccwindow::cc_show,
+            ccwindow::cc_toggle,
+            ccwindow::cc_hide,
+            ccx::cc_extra,
+            ccx::cc_set_radio,
+            ccx::cc_bt_devices,
+            ccx::cc_bt_unpair,
+            translate::translate_text,
+            translate::translate_open,
+            translate::translate_hide,
+            translate::translate_toggle,
+            commands::set_translate_shortcut,
+            commands::load_translate_shortcut,
+            commands::translate_shortcut_active,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

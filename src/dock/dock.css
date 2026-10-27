@@ -110,7 +110,9 @@ body,
   width: 1px;
   border-radius: 1px;
   background: #ffffff;
-  box-shadow: 0 0 6px rgba(120, 120, 130, 0.22);
+  box-shadow:
+    0 0 0 0.5px rgba(40, 40, 50, 0.14),
+    0 0 6px rgba(40, 40, 50, 0.32);
   pointer-events: none;
   z-index: 2;
 }
@@ -118,6 +120,17 @@ body,
 /* 运行区图标（未固定但正在运行）：不可拖拽，圆点常驻 */
 .tile--run {
   cursor: pointer;
+}
+
+/* 右侧系统区（托盘 / 设置）：不随应用区拖拽，图标用强调色线性 glyph */
+.tile--sys .tile-sys-glyph {
+  width: 58%;
+  height: 58%;
+  color: var(--dlg-accent);
+}
+
+.tile--sys:hover .tile-sys-glyph {
+  color: #8a5a12;
 }
 
 /* 运行中的小圆点（任务切换提示） */

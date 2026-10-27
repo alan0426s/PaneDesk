@@ -20,6 +20,8 @@ tauri-plugin-global-shortcut = "2"
 # 原生对话框（导出配置时选择保存位置）
 tauri-plugin-dialog = "2"
 encoding_rs = "0.8.35"
+# 控制中心：WLAN 网络枚举/连接（wlanapi）
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_WiFi", "Win32_NetworkManagement_Ndis"] }
 # native-tls（Windows 走 SChannel）：工具箱要下 https 安装包，天气接口是 http，之前没开 TLS
 reqwest = { version = "0.13.3", default-features = false, features = ["blocking", "native-tls"] }
 # 工具箱：从官网下载页里扫最新安装包直链（依赖树里本来就有 regex，加直接依赖不增加体积）

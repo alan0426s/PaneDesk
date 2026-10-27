@@ -326,7 +326,17 @@ const runningExtras = computed<RunningGroup[]>(() => {
   return runningGroups.value.filter((g) => !used.has(g.key))
 })
 
-const dockCount = computed(() => tiles.value.length + runningExtras.value.length)
+/** 右侧系统区：托盘按钮（左键运行列表 / 右键托盘菜单）+ 设置 */
+const SYSTEM_ITEMS = [
+  { id: 'cc', label: '控制中心' },
+  { id: 'settings', label: 'Dock 设置' },
+] as const
+const SYSTEM_COUNT = SYSTEM_ITEMS.length
+const TRAY_MENU_INDEX = 200000
+
+/** 应用区（固定 + 运行区）数量；系统区永远排在最右 */
+const appCount = computed(() => tiles.value.length + runningExtras.value.length)
+const dockCount = computed(() => appCount.value + SYSTEM_COUNT)
 
 const runningIcons = ref<Record<string, string>>({})
 watch(
@@ -450,12 +460,10 @@ function onRunContext(e: MouseEvent, k: number) {
   })
 }
 
-/** 固定区与运行区之间的分隔线位置（取两侧图标的中间） */
-const separatorStyle = computed(() => {
-  const n = tiles.value.length
-  if (!runningExtras.value.length || n === 0) return { display: 'none' }
-  const a = geometry.value[n - 1]
-  const b = geometry.value[n]
+/** 分隔线：取左右两个图标中心的中间位置 */
+function separatorAt(boundary: number) {
+  const a = geometry.value[boundary - 1]
+  const b = geometry.value[boundary]
   if (!a || !b) return { display: 'none' }
   const h = Math.round(s.value.iconSize * 0.62)
   return {
@@ -463,6 +471,19 @@ const separatorStyle = computed(() => {
     height: `${h}px`,
     bottom: `${VERTICAL_PADDING + Math.round((s.value.iconSize - h) / 2)}px`,
   }
+}
+
+/** 固定区与运行区之间的分隔线 */
+const separatorStyle = computed(() => {
+  const n = tiles.value.length
+  if (!runningExtras.value.length || n === 0) return { display: 'none' }
+  return separatorAt(n)
+})
+
+/** 应用区与右侧系统区之间的分隔线（常驻应用右边那条） */
+const systemSepStyle = computed(() => {
+  if (appCount.value === 0) return { display: 'none' }
+  return separatorAt(appCount.value)
 })
 
 async function onTileClick(i: number) {
@@ -716,6 +737,86 @@ async function openRunningList() {
   }).catch(() => {})
 }
 
+/** 从托盘按钮锚定打开运行列表 */
+async function openRunningListAt(el: HTMLElement | null) {
+  await pollRunning()
+  const panel = stripRef.value?.closest('.dock-panel') as HTMLElement | null
+  const pr = panel?.getBoundingClientRect()
+  const r = el?.getBoundingClientRect()
+  if (!pr || !r) return
+  void invoke('dock_preview_show', {
+    cx: r.left + r.width / 2,
+    top: pr.top,
+    mode: 'list',
+    groupKey: '',
+  }).catch(() => {})
+}
+
+function sysStyle(k: number) {
+  return tileStyle(appCount.value + k)
+}
+
+function onSysEnter(k: number, e: PointerEvent) {
+  const it = SYSTEM_ITEMS[k]
+  const el = e.currentTarget as HTMLElement | null
+  if (!it || !el) return
+  paintTipLabel(it.label, el.getBoundingClientRect())
+  // 切到系统区时收起应用预览
+  if (previewKey) hidePreview()
+}
+
+function onSysClick(k: number, e: MouseEvent) {
+  const it = SYSTEM_ITEMS[k]
+  if (!it) return
+  if (it.id === 'settings') {
+    // 打开 / 收起设置窗（再点一次收起来）
+    void invoke('toggle_dock_settings').catch(() => {})
+    return
+  }
+  if (it.id === 'cc') {
+    const el = e.currentTarget as HTMLElement | null
+    const r = el?.getBoundingClientRect()
+    const panel = stripRef.value?.closest('.dock-panel') as HTMLElement | null
+    const top = panel?.getBoundingClientRect().top ?? r?.top ?? 0
+    if (!r) return
+    hideTip()
+    hidePreview()
+    void invoke('cc_toggle', { cx: r.left + r.width / 2, top }).catch((err) =>
+      console.error('[dock] cc_toggle failed', err),
+    )
+    return
+  }
+  // 托盘：左键打开运行列表
+  openRunningListAt(e.currentTarget as HTMLElement)
+}
+
+/** 托盘右键：GlassBoard 式的托盘菜单（打开工作台 / 设置 / 退出） */
+function onSysContext(k: number, e: MouseEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+  const it = SYSTEM_ITEMS[k]
+  const el = e.currentTarget as HTMLElement | null
+  if (!it || it.id !== 'tray' || !el) return
+  hideTip()
+  hidePreview()
+  menuOpen.value = true
+  const r = el.getBoundingClientRect()
+  const panel = stripRef.value?.closest('.dock-panel') as HTMLElement | null
+  const top = panel?.getBoundingClientRect().top ?? r.top
+  void invoke('dock_menu_show', {
+    index: TRAY_MENU_INDEX,
+    cx: r.left + r.width / 2,
+    top,
+    items: [
+      { action: 'trayWorkbench', label: '打开工作台' },
+      { action: 'traySettings', label: 'Dock 设置' },
+      { action: 'trayQuit', label: '退出 PaneDesk' },
+    ],
+  }).catch(() => {
+    menuOpen.value = false
+  })
+}
+
 async function revealTile(i: number) {
   const t = tiles.value[i]
   if (!t?.target) return
@@ -741,6 +842,12 @@ async function removeTile(i: number) {
 /** 菜单窗点完动作后发回来的事件 */
 function onMenuAction(payload: { action: string; index: number }) {
   const { action, index } = payload
+  if (index === TRAY_MENU_INDEX) {
+    if (action === 'trayWorkbench') void invoke('open_workbench').catch(() => {})
+    else if (action === 'traySettings') void invoke('open_dock_settings').catch(() => {})
+    else if (action === 'trayQuit') void invoke('quit_app').catch(() => {})
+    return
+  }
   if ((action === 'runOpen' || action === 'runReveal') && index >= RUN_INDEX_BASE) {
     const g = runningExtras.value[index - RUN_INDEX_BASE]
     if (!g) return
@@ -847,8 +954,8 @@ onMounted(async () => {
     })
     // 窗口失焦（用户点了 dock 外面）：菜单窗已由 Rust 收起，这里补收提示
     unlistenBlur = await listen('dock-blur', () => {
+      // 只收提示；预览交给 Rust 的光标看守（显示预览本身可能让 Dock 失焦，不能在这里关）
       hideTip()
-      hidePreview()
     })
     // 菜单窗点了某一项：执行对应的磁贴动作
     unlistenMenuAction = await winListen<{ action: string; index: number }>(
@@ -1011,6 +1118,48 @@ onUnmounted(() => {
             <span class="tile-ext">{{ (g.name || '?').slice(0, 2) }}</span>
           </div>
           <i class="tile-run" aria-hidden="true"></i>
+        </div>
+
+        <!-- 应用区右侧：系统区（托盘 + 设置） -->
+        <span class="dock-sep" :style="systemSepStyle" aria-hidden="true"></span>
+        <div
+          v-for="(it, k) in SYSTEM_ITEMS"
+          :key="it.id"
+          class="tile tile--sys"
+          :style="sysStyle(k)"
+          @pointerenter="onSysEnter(k, $event)"
+          @click="onSysClick(k, $event)"
+          @contextmenu.prevent="onSysContext(k, $event)"
+        >
+          <div v-if="it.id === 'tray'" class="tile-fixed tile-sys-glyph">
+            <svg viewBox="0 0 48 48" fill="none">
+              <path
+                d="M8 10.5h32v19H30.5l-3 4.5h-7l-3-4.5H8v-19Z"
+                stroke="currentColor"
+                stroke-width="3"
+                stroke-linejoin="round"
+              />
+              <path d="M8 24h8.5l2.5 3.5h10l2.5-3.5H40" stroke="currentColor" stroke-width="3" stroke-linejoin="round" />
+            </svg>
+          </div>
+          <div v-else-if="it.id === 'cc'" class="tile-fixed tile-sys-glyph">
+            <!-- 控制中心：四个快捷开关方块 -->
+            <svg viewBox="0 0 48 48" fill="none">
+              <rect x="8" y="8" width="13" height="13" rx="4.5" stroke="currentColor" stroke-width="3" />
+              <rect x="27" y="8" width="13" height="13" rx="4.5" fill="currentColor" />
+              <rect x="8" y="27" width="13" height="13" rx="4.5" fill="currentColor" />
+              <rect x="27" y="27" width="13" height="13" rx="4.5" stroke="currentColor" stroke-width="3" />
+            </svg>
+          </div>
+          <div v-else class="tile-fixed tile-sys-glyph">
+            <!-- 设置：滑杆图标，小尺寸下比齿轮更好认 -->
+            <svg viewBox="0 0 48 48" fill="none">
+              <path d="M8 15h32M8 24h32M8 33h32" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+              <circle cx="18" cy="15" r="4" fill="none" stroke="currentColor" stroke-width="3" />
+              <circle cx="31" cy="24" r="4" fill="none" stroke="currentColor" stroke-width="3" />
+              <circle cx="21" cy="33" r="4" fill="none" stroke="currentColor" stroke-width="3" />
+            </svg>
+          </div>
         </div>
       </div>
     </LiquidGlass>
