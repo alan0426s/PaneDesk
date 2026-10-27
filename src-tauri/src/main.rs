@@ -15,6 +15,7 @@ mod sysmon;
 mod taskbar;
 mod toolbox;
 mod snap;
+mod workbench;
 // 玻璃一律走前端 CSS 毛玻璃（backdrop-filter）。
 // 截屏/折射相关源文件（wgc.rs、glass_layer.rs、glass_optics.rs）保留在磁盘上但不参与编译。
 
@@ -82,12 +83,16 @@ fn main() {
                 clock::set_clock_enabled(app.clone(), false);
             } else if event.id().as_ref() == "sysmon-close" {
                 sysmon::set_sysmon_enabled(app.clone(), false);
+            } else if event.id().as_ref() == "workbench-open" {
+                workbench::open(app);
             }
         })
         .setup(|app| {
-            // 托盘菜单只保留「退出」；左键单击不弹菜单，设置走双击
+            // 托盘菜单：打开工作台 + 退出；左键单击不弹菜单，设置走双击
+            let open_workbench_item =
+                MenuItem::with_id(app, "workbench-open", "打开工作台", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&quit])?;
+            let menu = Menu::with_items(app, &[&open_workbench_item, &quit])?;
 
             // 托盘用独立图标：默认窗口图标是「浅底 app 图标」，压深色任务栏会看不见。
             // tray-32.rgba 是 primary 变体（暖白 D + 金胶囊）裁到标体的裸 RGBA，
@@ -290,6 +295,11 @@ fn main() {
             videodl::open_video_downloader,
             videodl::video_downloader_status,
             videodl::stop_video_downloader,
+            workbench::open_workbench,
+            workbench::close_workbench,
+            workbench::load_workbench_settings,
+            workbench::save_workbench_settings,
+            workbench::save_workbench_todos,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -301,6 +311,10 @@ fn main() {
 }
 
 fn open_settings(app: &tauri::AppHandle) {
+    // 工作台是置顶覆盖层：不收起的话设置窗会被它整个盖住
+    if let Some(wb) = app.get_webview_window(workbench::LABEL) {
+        let _ = wb.hide();
+    }
     if let Some(w) = app.get_webview_window("main") {
         if let Ok(hwnd) = w.hwnd() {
             sys::restore_if_minimized(hwnd.0 as isize);

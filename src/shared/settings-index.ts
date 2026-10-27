@@ -21,6 +21,88 @@ export interface SettingEntry {
 }
 
 export const SETTINGS_INDEX: SettingEntry[] = [
+  // ---------------- 工作台 ----------------
+  {
+    page: 'workbench',
+    pageLabel: '工作台',
+    section: '工作台',
+    title: '打开工作台',
+    subtitle: '桌面大弹窗仪表盘：时间 / 天气 / 待办 / 系统状态 / 打卡薪资 / 随记',
+    keywords: ['workbench', 'aurora', '工作台', '仪表盘', '面板', '首页', '打开'],
+  },
+  {
+    page: 'workbench',
+    pageLabel: '工作台',
+    section: '工作节奏',
+    title: '上班时间',
+    subtitle: '决定距下班倒计时与工时进度',
+    keywords: ['in time', 'work', '上班', '打卡', '工时', '时间'],
+  },
+  {
+    page: 'workbench',
+    pageLabel: '工作台',
+    section: '工作节奏',
+    title: '下班时间',
+    subtitle: '距下班倒计时的终点',
+    keywords: ['out time', 'work', '下班', '倒计时', '时间'],
+  },
+  {
+    page: 'workbench',
+    pageLabel: '工作台',
+    section: '工作节奏',
+    title: '午休时长',
+    subtitle: '工时进度扣除午休',
+    keywords: ['lunch', 'break', '午休', '休息', '工时'],
+  },
+  {
+    page: 'workbench',
+    pageLabel: '工作台',
+    section: '发薪',
+    title: '发薪日',
+    subtitle: '每月几号发薪，遇周末提前',
+    keywords: ['payday', 'salary', '发薪', '工资', '薪资'],
+  },
+  {
+    page: 'workbench',
+    pageLabel: '工作台',
+    section: '发薪',
+    title: '提前提醒',
+    subtitle: '距发薪日还有几天时提醒',
+    keywords: ['remind', 'ahead', '提醒', '提前', '发薪'],
+  },
+  {
+    page: 'workbench',
+    pageLabel: '工作台',
+    section: '发薪',
+    title: '月薪',
+    subtitle: '只在本机展示，不上传',
+    keywords: ['salary', '月薪', '工资', '金额', '收入'],
+  },
+  {
+    page: 'workbench',
+    pageLabel: '工作台',
+    section: '日历提醒',
+    title: '农历显示',
+    subtitle: '工作台时间卡上的农历日期',
+    keywords: ['lunar', '农历', '阴历', '干支', '节气'],
+  },
+  {
+    page: 'workbench',
+    pageLabel: '工作台',
+    section: '日历提醒',
+    title: '节气提醒',
+    subtitle: '当前节气与距下一个节气',
+    keywords: ['solar term', '节气', '立冬', '霜降', '提醒'],
+  },
+  {
+    page: 'workbench',
+    pageLabel: '工作台',
+    section: '日历提醒',
+    title: '节日提醒',
+    subtitle: '下一个节日与倒计时',
+    keywords: ['festival', '节日', '提醒', '倒计时'],
+  },
+
   // ---------------- 设置 · 外观 ----------------
   {
     page: 'settings',

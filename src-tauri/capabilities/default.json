@@ -12,7 +12,8 @@
     "cell-*",
     "dock-tip",
     "dock-menu",
-    "video-downloader"
+    "video-downloader",
+    "workbench"
   ],
   "permissions": [
     "core:default",

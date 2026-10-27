@@ -12,6 +12,7 @@ import LauncherSettings from './views/LauncherSettings.vue'
 import GeneralSettings from './views/GeneralSettings.vue'
 import MemoSettings from './views/MemoSettings.vue'
 import ToolboxSettings from './views/ToolboxSettings.vue'
+import WorkbenchSettings from './views/WorkbenchSettings.vue'
 import DownloadCenter from './views/DownloadCenter.vue'
 
 const selected = ref(['dock'])
@@ -22,6 +23,7 @@ const query = ref('')
  * 选中项左侧有一条强调色竖条。
  */
 const navItems = [
+  { key: 'workbench', label: '工作台', icon: '🌌' },
   { key: 'dock', label: 'Dock 设置', icon: '🧩' },
   { key: 'launcher', label: '桌面整理', icon: '🗂️' },
   { key: 'cells', label: '桌面格子', icon: '🧱' },
@@ -86,6 +88,7 @@ const currentLabel = computed(
  * 每次切页都重新挂载会明显卡一下；KeepAlive 缓存后再次切回是瞬时的。
  */
 const pageMap: Record<string, Component> = {
+  workbench: WorkbenchSettings,
   dock: DockSettings,
   launcher: LauncherSettings,
   cells: CellSettings,
