@@ -25,6 +25,27 @@ const stripRef = ref<HTMLElement>()
 const tiles = computed(() => config.value.tiles)
 const s = computed(() => config.value.settings)
 
+/* ---------------- 运行中的程序（任务切换 + 悬停预览） ----------------
+ * 磁贴几乎都是 .lnk：启动时用 resolve_shortcuts 批量解到真实 exe，
+ * 再和 running_snapshot 里的进程路径匹配，得到「这个磁贴现在有没有在跑」。
+ */
+interface RunningWindowInfo {
+  handle: number
+  title: string
+  minimized: boolean
+  foreground: boolean
+}
+interface RunningGroup {
+  key: string
+  name: string
+  path: string
+  foreground: boolean
+  windows: RunningWindowInfo[]
+}
+const runningGroups = ref<RunningGroup[]>([])
+const exeByTarget = ref<Record<string, string>>({})
+let runTimer = 0
+
 /** 面板左右 padding（10×2） */
 const PAD_X = 20
 /** 窗口比可视面板大一圈：阴影留白（左/右/上 24px、下 18px），
@@ -39,17 +60,13 @@ const PAD_Y = 10 + SHADOW_TOP + SHADOW_BOTTOM
  *  由 Rust 的 dock_resize 回传的真实窗口宽度推导，被 clamp 时会自动变小。 */
 const avail = ref(800 - PAD_X - SHADOW_X * 2)
 
-/** 内容是否超出了窗口宽度（true = 需要横向滚动） */
-const overflowing = computed(() => stripLength.value + PAD_X > avail.value)
-
-/** strip 的**可见**宽度：内容放得下就用内容宽，放不下就收到可用宽（多出来的可滚动）。
- *  不能给 strip 固定 stripLength —— 那样它永远不会溢出自身，overflow-x 形同虚设。 */
+/** strip 的可见宽度：内容放得下就用完整内容宽（窗口会跟着长）；只有窗口被工作区限制时才收到可用宽 */
 const stripVisibleWidth = computed(() =>
-  Math.min(stripLength.value, Math.max(60, avail.value - PAD_X)),
+  Math.min(stripLength.value, Math.max(60, avail.value)),
 )
 
 const stripLength = computed(() =>
-  requiredLength(tiles.value.length, s.value.iconSize, s.value.spacing, s.value.peak),
+  requiredLength(dockCount.value, s.value.iconSize, s.value.spacing, s.value.peak),
 )
 const stripThickness = computed(() =>
   requiredThickness(s.value.iconSize, s.value.peak, VERTICAL_PADDING),
@@ -71,7 +88,7 @@ const zOrder = computed(() => {
 
 function recompute(pointer: number | null) {
   geometry.value = compute(
-    tiles.value.length,
+    dockCount.value,
     s.value.iconSize,
     s.value.spacing,
     s.value.peak,
@@ -92,20 +109,6 @@ function tileStyle(i: number) {
     zIndex: zOrder.value[i] ?? 0,
   }
 }
-
-/** 内容超出窗口时，滚轮 / 触摸板横向滚动 Dock */
-function onWheel(e: WheelEvent) {
-  const el = stripRef.value
-  if (!el || !overflowing.value) return
-  // 纵向滚动手势也转成横向滚动（触控板双指上下滑很自然）
-  const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
-  if (delta === 0) return
-  e.preventDefault()
-  el.scrollLeft += delta
-}
-
-// Vue 的 @wheel 默认 passive: true，preventDefault 会失效 → 手动绑
-let wheelBound = false
 
 function onPointerMove(e: PointerEvent) {
   if (dragIndex.value >= 0) return
@@ -142,6 +145,7 @@ let suppressClick = false
 function onTilePointerDown(i: number, e: PointerEvent) {
   if (e.button !== 0) return
   hideTip()
+  hidePreview()
   press.value = { index: i, x: e.clientX, y: e.clientY }
   dragging.value = false
   window.addEventListener('pointermove', onDragMove)
@@ -178,7 +182,9 @@ function onDragMove(e: PointerEvent) {
     recompute(null) // 冻结放大，槽位几何稳定
     orderChanged = false
   }
-  const target = indexAtX(e.clientX)
+  // 运行区图标不参与排序：拖到运行区就停在最后一个固定磁贴上
+  const raw = indexAtX(e.clientX)
+  const target = Math.min(raw, tiles.value.length - 1)
   dragOverIndex.value = target
   if (target >= 0 && target !== dragIndex.value) {
     // 实时换位：磁贴带 left 过渡，会顺着滑过去
@@ -269,9 +275,231 @@ function extOf(target: string): string {
   return ext.length <= 4 ? ext : 'file'
 }
 
+function fileStem(p: string): string {
+  const base = p.split(/[\\/]/).pop() ?? p
+  const dot = base.lastIndexOf('.')
+  return (dot > 0 ? base.slice(0, dot) : base).toLowerCase()
+}
+
+async function resolveTileLinks() {
+  const targets = [
+    ...new Set(tiles.value.filter((t) => t.kind === 'app' && t.target).map((t) => t.target)),
+  ]
+  if (!targets.length) {
+    exeByTarget.value = {}
+    return
+  }
+  try {
+    const resolved = await invoke<(string | null)[]>('resolve_shortcuts', { paths: targets })
+    const map: Record<string, string> = {}
+    targets.forEach((target, i) => {
+      const exe = resolved[i]
+      if (exe) map[target] = exe
+    })
+    exeByTarget.value = map
+  } catch (e) {
+    console.error('[dock] resolve shortcuts failed', e)
+  }
+}
+
+async function pollRunning() {
+  try {
+    runningGroups.value = await invoke<RunningGroup[]>('running_snapshot')
+  } catch {
+    runningGroups.value = []
+  }
+}
+
+/* ---------------- macOS 式运行区 ----------------
+ * 未固定在 Dock 上的运行中应用也排进来（分隔线右侧），和 macOS 的「运行中的 App 上栏」一致。
+ * 设置页可关掉；关掉后回到「只显示固定磁贴 + 运行小圆点」。
+ */
+const RUN_INDEX_BASE = 100000
+
+const runningExtras = computed<RunningGroup[]>(() => {
+  if (s.value.showRunningApps === false) return []
+  const used = new Set<string>()
+  for (const t of tiles.value) {
+    const g = runningGroupOf(t)
+    if (g) used.add(g.key)
+  }
+  return runningGroups.value.filter((g) => !used.has(g.key))
+})
+
+const dockCount = computed(() => tiles.value.length + runningExtras.value.length)
+
+const runningIcons = ref<Record<string, string>>({})
+watch(
+  runningExtras,
+  (list) => {
+    for (const g of list) {
+      if (!g.path || runningIcons.value[g.path] !== undefined) continue
+      runningIcons.value[g.path] = ''
+      void invoke<string | null>('file_icon', { path: g.path, size: 96 })
+        .then((src) => {
+          if (src) runningIcons.value[g.path] = src
+        })
+        .catch(() => {})
+    }
+  },
+  { immediate: true },
+)
+
+function exeForTile(t: Tile): string {
+  if (t.kind !== 'app' || !t.target) return ''
+  const resolved = exeByTarget.value[t.target]
+  if (resolved) return resolved.toLowerCase()
+  return t.target.toLowerCase().endsWith('.exe') ? t.target.toLowerCase() : ''
+}
+
+/** 这个磁贴对应的运行分组（先按完整路径，再按 exe 文件名兜底） */
+function runningGroupOf(t: Tile): RunningGroup | null {
+  const exe = exeForTile(t)
+  if (!exe) return null
+  const exact = runningGroups.value.find((g) => g.path && g.path.toLowerCase() === exe)
+  if (exact) return exact
+  const stem = fileStem(exe)
+  return runningGroups.value.find((g) => g.path && fileStem(g.path) === stem) ?? null
+}
+
+/* ---- 悬停预览：380ms 后弹独立小窗；指针离开 Dock 或预览由 Rust 看守收起 ---- */
+let previewTimer = 0
+let previewKey = ''
+
+function clearPreviewTimer() {
+  window.clearTimeout(previewTimer)
+  previewTimer = 0
+}
+
+function hidePreview() {
+  clearPreviewTimer()
+  previewKey = ''
+  void invoke('dock_preview_hide').catch(() => {})
+}
+
+function showPreviewFor(group: RunningGroup | null, el: HTMLElement) {
+  clearPreviewTimer()
+  // 和 GlassBoard 一样：只有多窗口才值得弹预览（单窗口看名字就够了）
+  if (!group || group.windows.length < 2) {
+    if (previewKey) hidePreview()
+    return
+  }
+  const r = el.getBoundingClientRect()
+  const panelTop =
+    (stripRef.value?.closest('.dock-panel') as HTMLElement | null)?.getBoundingClientRect().top ??
+    r.top
+  previewTimer = window.setTimeout(() => {
+    hideTip()
+    previewKey = group.key
+    void invoke('dock_preview_show', {
+      cx: r.left + r.width / 2,
+      top: panelTop,
+      mode: 'windows',
+      groupKey: group.key,
+    }).catch(() => {
+      previewKey = ''
+    })
+  }, 380)
+}
+
+function schedulePreview(i: number, el: HTMLElement) {
+  showPreviewFor(runningGroupOf(tiles.value[i]), el)
+}
+
+/* ---- 运行区图标 ---- */
+function runStyle(k: number) {
+  return tileStyle(tiles.value.length + k)
+}
+
+function onRunEnter(k: number, e: PointerEvent) {
+  if (dragging.value || dragIndex.value >= 0 || renaming.value >= 0 || menuOpen.value) return
+  const g = runningExtras.value[k]
+  const el = e.currentTarget as HTMLElement | null
+  if (!g || !el) return
+  const r = el.getBoundingClientRect()
+  paintTipLabel(g.name, r)
+  showPreviewFor(g, el)
+}
+
+function onRunClick(k: number) {
+  if (suppressClick) return
+  const g = runningExtras.value[k]
+  if (g) void toggleGroup(g)
+}
+
+function onRunContext(e: MouseEvent, k: number) {
+  e.preventDefault()
+  e.stopPropagation()
+  const g = runningExtras.value[k]
+  if (!g) return
+  hideTip()
+  hidePreview()
+  menuOpen.value = true
+  const r = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect()
+  const panel = stripRef.value?.closest('.dock-panel') as HTMLElement | null
+  const top = panel?.getBoundingClientRect().top ?? 0
+  const items = [{ action: 'runOpen', label: '打开' }]
+  if (g.path) items.push({ action: 'runReveal', label: '所在位置' })
+  void invoke('dock_menu_show', {
+    index: RUN_INDEX_BASE + k,
+    cx: r ? r.left + r.width / 2 : e.clientX,
+    top,
+    items,
+  }).catch(() => {
+    menuOpen.value = false
+  })
+}
+
+/** 固定区与运行区之间的分隔线位置（取两侧图标的中间） */
+const separatorStyle = computed(() => {
+  const n = tiles.value.length
+  if (!runningExtras.value.length || n === 0) return { display: 'none' }
+  const a = geometry.value[n - 1]
+  const b = geometry.value[n]
+  if (!a || !b) return { display: 'none' }
+  const h = Math.round(s.value.iconSize * 0.62)
+  return {
+    left: `${(a.center + b.center) / 2}px`,
+    height: `${h}px`,
+    bottom: `${VERTICAL_PADDING + Math.round((s.value.iconSize - h) / 2)}px`,
+  }
+})
+
 async function onTileClick(i: number) {
   if (suppressClick) return
   const t = tiles.value[i]
+  // 应用正在运行：点一下 = 切换（前台→最小化，后台→提到前台）
+  const group = runningGroupOf(t)
+  if (group) {
+    await toggleGroup(group)
+    return
+  }
+  await openTile(i)
+}
+
+/** 任务切换：`minimizeIfForeground = false` 时只激活（右键「打开」用） */
+async function toggleGroup(group: RunningGroup, minimizeIfForeground = true) {
+  const target =
+    group.windows.find((w) => w.foreground) ??
+    group.windows.find((w) => !w.minimized) ??
+    group.windows[0]
+  if (!target) return
+  hidePreview()
+  try {
+    await invoke('running_toggle', {
+      handle: target.handle,
+      minimize: minimizeIfForeground && group.foreground,
+    })
+  } catch (e) {
+    console.error('[dock] toggle running failed', e)
+  }
+  window.setTimeout(() => void pollRunning(), 280)
+}
+
+/** 单纯的「打开」：右键菜单的「打开」也走这里（运行中不触发最小化） */
+async function openTile(i: number) {
+  const t = tiles.value[i]
+  if (!t) return
   try {
     if (t.kind === 'launcher') {
       await invoke('toggle_launcher')
@@ -287,6 +515,28 @@ async function onTileClick(i: number) {
   } catch (e) {
     console.error('dock action failed', e)
   }
+}
+
+/** 菜单里的「打开」：应用在跑就提到前台，不在跑才启动 */
+async function openTileFromMenu(i: number) {
+  const t = tiles.value[i]
+  if (!t) return
+  const group = runningGroupOf(t)
+  if (group) {
+    const target =
+      group.windows.find((w) => !w.minimized) ?? group.windows[0]
+    if (target) {
+      hidePreview()
+      try {
+        await invoke('running_toggle', { handle: target.handle, minimize: false })
+      } catch (e) {
+        console.error('[dock] activate running failed', e)
+      }
+      window.setTimeout(() => void pollRunning(), 280)
+      return
+    }
+  }
+  await openTile(i)
 }
 
 /* ---------------- 拖文件进 Dock 直接添加 ----------------
@@ -323,6 +573,7 @@ async function addPaths(paths: string[]) {
     try {
       await invoke('save_dock_config', { config: config.value })
       flash(`已加入 Dock：${added} 项`)
+      void resolveTileLinks().then(() => pollRunning())
     } catch (e) {
       flash(String(e))
     }
@@ -353,14 +604,14 @@ async function load() {
  */
 let tipSeq = 0
 
-function paintTip(i: number, r: DOMRect) {
+function paintTipLabel(label: string, r: DOMRect) {
   const seq = ++tipSeq
   // 用面板上沿而不是窗口上沿：右键菜单展开时窗口顶边会临时上抬，面板本身不动
   const panelTop =
     (stripRef.value?.closest('.dock-panel') as HTMLElement | null)?.getBoundingClientRect().top ??
     r.top
   void invoke('dock_tip_show', {
-    text: tileLabel(tiles.value[i]),
+    text: label,
     cx: r.left + r.width / 2,
     top: panelTop,
   })
@@ -382,7 +633,8 @@ function onTileEnter(i: number, e: PointerEvent) {
   // 矩形要当场取：事件回调返回后 currentTarget 会变成 null
   const r = el.getBoundingClientRect()
   // 碰上去立刻弹（不再延迟）：提示窗是常驻窗口，show/hide 只是 ShowWindow，开销很小
-  paintTip(i, r)
+  paintTipLabel(tileLabel(tiles.value[i]), r)
+  schedulePreview(i, el)
 }
 
 function hideTip() {
@@ -403,7 +655,9 @@ const menuOpen = ref(false)
 
 function onTileContext(e: MouseEvent, i: number) {
   e.preventDefault()
+  e.stopPropagation()
   hideTip()
+  hidePreview()
   menuOpen.value = true
   const t = tiles.value[i]
   const items = [{ action: 'open', label: '打开' }]
@@ -427,6 +681,40 @@ function onTileContext(e: MouseEvent, i: number) {
   })
 }
 
+
+/** Dock 背景右键：运行中的程序 / Dock 设置（没有磁贴索引，index=-1） */
+function onDockContext(e: MouseEvent) {
+  e.preventDefault()
+  hideTip()
+  hidePreview()
+  menuOpen.value = true
+  const panel = stripRef.value?.closest('.dock-panel') as HTMLElement | null
+  const top = panel?.getBoundingClientRect().top ?? 0
+  void invoke('dock_menu_show', {
+    index: -1,
+    cx: e.clientX,
+    top,
+    items: [
+      { action: 'running', label: '运行中的程序' },
+      { action: 'settings', label: 'Dock 设置' },
+    ],
+  }).catch(() => {
+    menuOpen.value = false
+  })
+}
+
+async function openRunningList() {
+  await pollRunning()
+  const panel = stripRef.value?.closest('.dock-panel') as HTMLElement | null
+  const r = panel?.getBoundingClientRect()
+  if (!r) return
+  void invoke('dock_preview_show', {
+    cx: r.left + r.width / 2,
+    top: r.top,
+    mode: 'list',
+    groupKey: '',
+  }).catch(() => {})
+}
 
 async function revealTile(i: number) {
   const t = tiles.value[i]
@@ -453,10 +741,19 @@ async function removeTile(i: number) {
 /** 菜单窗点完动作后发回来的事件 */
 function onMenuAction(payload: { action: string; index: number }) {
   const { action, index } = payload
-  if (action === 'open') void onTileClick(index)
+  if ((action === 'runOpen' || action === 'runReveal') && index >= RUN_INDEX_BASE) {
+    const g = runningExtras.value[index - RUN_INDEX_BASE]
+    if (!g) return
+    if (action === 'runOpen') void toggleGroup(g, false)
+    else if (g.path) void invoke('reveal_path', { path: g.path }).catch(() => {})
+    return
+  }
+  if (action === 'open') void openTileFromMenu(index)
   else if (action === 'reveal') void revealTile(index)
   else if (action === 'rename') void startRename(index)
   else if (action === 'remove') void removeTile(index)
+  else if (action === 'running') void openRunningList()
+  else if (action === 'settings') void invoke('open_dock_settings').catch(() => {})
 }
 
 /* ---------------- 右键重命名 ---------------- */
@@ -533,23 +830,25 @@ async function reportSize() {
 
 // 磁贴数量 / 图标大小 / 间距 / 放大系数变了， Dock 尺寸就要跟着变
 watch([stripLength, stripThickness], () => void reportSize())
+// 运行区图标数量变化（应用启动/退出）时重排几何，否则新出现的图标会拿到默认槽位叠在左边
+watch(dockCount, () => recompute(null))
 
 onMounted(async () => {
-  if (stripRef.value && !wheelBound) {
-    stripRef.value.addEventListener('wheel', onWheel, { passive: false })
-    wheelBound = true
-  }
   await load()
   // 配置读完再报一次：load() 是异步的，首帧时 tiles 还是空的
   await reportSize()
+  await resolveTileLinks()
+  await pollRunning()
+  runTimer = window.setInterval(() => void pollRunning(), 2000)
   try {
     unlisten = await listen('dock-config-changed', () => {
       console.log('[dock] config-changed, reloading')
-      load()
+      void load().then(() => resolveTileLinks()).then(() => pollRunning())
     })
     // 窗口失焦（用户点了 dock 外面）：菜单窗已由 Rust 收起，这里补收提示
     unlistenBlur = await listen('dock-blur', () => {
       hideTip()
+      hidePreview()
     })
     // 菜单窗点了某一项：执行对应的磁贴动作
     unlistenMenuAction = await winListen<{ action: string; index: number }>(
@@ -586,7 +885,9 @@ onUnmounted(() => {
   unlistenMenuAction?.()
   unlistenMenuClosed?.()
   menuOpen.value = false
+  window.clearInterval(runTimer)
   hideTip()
+  hidePreview()
   void invoke('dock_menu_hide').catch(() => {})
 })
 </script>
@@ -612,15 +913,14 @@ onUnmounted(() => {
       :radius="22"
       :tint="glassTint"
       variant="tabbar"
-      data-tauri-drag-region
     >
       <div
         ref="stripRef"
         class="strip"
-        :class="{ overflowing }"
         :style="{ width: stripVisibleWidth + 'px', height: stripThickness + 'px' }"
         @pointermove="onPointerMove"
         @pointerleave="onPointerLeave"
+        @contextmenu.prevent="onDockContext"
       >
         <div
           v-for="(t, i) in tiles"
@@ -681,6 +981,36 @@ onUnmounted(() => {
               t.kind === 'folder' ? 'DIR' : extOf(t.target)
             }}</span>
           </div>
+          <i v-if="runningGroupOf(t)" class="tile-run" aria-hidden="true"></i>
+        </div>
+
+        <!-- 运行区：未固定的运行中应用（macOS 逻辑） -->
+        <span
+          v-if="runningExtras.length"
+          class="dock-sep"
+          :style="separatorStyle"
+          aria-hidden="true"
+        ></span>
+        <div
+          v-for="(g, k) in runningExtras"
+          :key="`run:${g.key}`"
+          class="tile tile--run"
+          :style="runStyle(k)"
+          @pointerenter="onRunEnter(k, $event)"
+          @click="onRunClick(k)"
+          @contextmenu.prevent="onRunContext($event, k)"
+        >
+          <img
+            v-if="runningIcons[g.path]"
+            class="tile-img"
+            :src="runningIcons[g.path]"
+            :alt="g.name"
+            draggable="false"
+          />
+          <div v-else class="tile-icon" style="background: #5f5e5a">
+            <span class="tile-ext">{{ (g.name || '?').slice(0, 2) }}</span>
+          </div>
+          <i class="tile-run" aria-hidden="true"></i>
         </div>
       </div>
     </LiquidGlass>

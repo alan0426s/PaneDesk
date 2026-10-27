@@ -21,6 +21,7 @@ export default defineConfig({
         cells: 'cells.html',
         tip: 'tip.html',
         menu: 'menu.html',
+        dockPreview: 'dock-preview.html',
         workbench: 'workbench.html',
       },
     },

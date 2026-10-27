@@ -7,6 +7,7 @@ mod cells;
 mod backdrop;
 mod docktip;
 mod dockmenu;
+mod dockpreview;
 mod imgcomp;
 mod videodl;
 mod memo;
@@ -15,6 +16,7 @@ mod sysmon;
 mod taskbar;
 mod toolbox;
 mod snap;
+mod running;
 mod workbench;
 // 玻璃一律走前端 CSS 毛玻璃（backdrop-filter）。
 // 截屏/折射相关源文件（wgc.rs、glass_layer.rs、glass_optics.rs）保留在磁盘上但不参与编译。
@@ -145,6 +147,8 @@ fn main() {
             taskbar::init(app.handle());
             // Dock 名称提示窗：启动即建好（隐藏），悬停时只做移动+show
             docktip::init(app.handle());
+            // Dock 悬停窗口预览窗：同上，显示在面板上方
+            dockpreview::init(app.handle());
             // Dock 右键菜单窗：同上，浮在 Dock 上方
             dockmenu::init(app.handle());
             spawn_dock_keeper(app.handle());
@@ -208,6 +212,7 @@ fn main() {
             commands::autostart_enabled,
             commands::set_autostart,
             commands::show_main_window,
+            commands::open_dock_settings,
             commands::probe_path,
             commands::file_icon,
             commands::rename_target,
@@ -300,6 +305,14 @@ fn main() {
             workbench::load_workbench_settings,
             workbench::save_workbench_settings,
             workbench::save_workbench_todos,
+            running::running_snapshot,
+            running::running_toggle,
+            running::running_activate,
+            running::running_thumb,
+            running::resolve_shortcuts,
+            dockpreview::dock_preview_show,
+            dockpreview::dock_preview_hide,
+            dockpreview::dock_preview_data,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

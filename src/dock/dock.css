@@ -80,33 +80,12 @@ body,
  * 滚动条隐藏：桌面 Dock 显示系统滚动条很丑，改用两端渐隐提示「还有内容」。 */
 .strip {
   position: relative;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  overscroll-behavior-x: contain;
+  /* Dock 固定不横向滑动：内容超出窗口宽度时直接裁掉（窗口已按内容撑到工作区上限） */
+  overflow: hidden;
 }
 
 .strip::-webkit-scrollbar {
   display: none;
-}
-
-/* 渐隐提示：只有 overflowing 且还没滚到头/尾时才出现 */
-.strip.overflowing {
-  -webkit-mask-image: linear-gradient(
-    90deg,
-    transparent 0,
-    #000 18px,
-    #000 calc(100% - 18px),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    90deg,
-    transparent 0,
-    #000 18px,
-    #000 calc(100% - 18px),
-    transparent 100%
-  );
 }
 
 .tile {
@@ -118,11 +97,44 @@ body,
   transform-origin: center bottom;
   user-select: none;
   touch-action: none;
-  /* 换位时平滑滑动。left 只随顺序变化（槽位中心与指针无关，放大只改 scale），
-     所以这里加过渡不会拖慢放大效果 */
+  /* left 与 scale 一起过渡：放大时邻居被推开、间距压缩，指针快速划过也会平滑追上 */
   transition:
-    left 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    left 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.15s ease;
+}
+
+/* 固定区 / 运行区之间的分隔线 */
+.dock-sep {
+  position: absolute;
+  width: 1px;
+  border-radius: 1px;
+  background: #ffffff;
+  box-shadow: 0 0 6px rgba(120, 120, 130, 0.22);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 运行区图标（未固定但正在运行）：不可拖拽，圆点常驻 */
+.tile--run {
+  cursor: pointer;
+}
+
+/* 运行中的小圆点（任务切换提示） */
+.tile-run {
+  position: absolute;
+  left: 50%;
+  /* 放在磁贴内：.strip 的 overflow-y:hidden 会裁掉伸出磁贴外的部分 */
+  bottom: 0;
+  width: 4px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--dlg-accent);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.7),
+    0 0 6px rgba(232, 181, 109, 0.7);
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
 /* 名称提示不再用伪元素：Dock 窗口高度刚好等于面板，且 .strip 有 overflow-y:hidden，

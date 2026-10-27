@@ -244,6 +244,13 @@ function removeTile(i: number) {
           />
         </SettingsRow>
 
+        <SettingsRow
+          title="显示运行中的程序"
+          subtitle="未固定的运行中应用也排在 Dock 右侧（macOS 逻辑）；关闭后只显示固定磁贴和小圆点"
+        >
+          <a-switch v-model:checked="styleDraft.showRunningApps" />
+        </SettingsRow>
+
         <div class="row-actions">
           <a-button type="primary" :disabled="!styleDirty" @click="applyStyle">确认</a-button>
           <a-button :disabled="!styleDirty" @click="resetStyle">还原</a-button>

@@ -43,6 +43,8 @@ export interface DockSettings {
   peak: number
   spacing: number
   glassTransparency: number
+  /** 未固定的运行中应用也显示在 Dock 右侧（macOS 逻辑） */
+  showRunningApps: boolean
 }
 
 export interface DockConfig {
@@ -83,7 +85,7 @@ export interface LauncherConfig {
 
 export const DEFAULT_DOCK_CONFIG: DockConfig = {
   tiles: [{ kind: 'launcher' }],
-  settings: { iconSize: 48, peak: 1.6, spacing: 12, glassTransparency: 84 },
+  settings: { iconSize: 48, peak: 1.6, spacing: 12, glassTransparency: 84, showRunningApps: true },
 }
 
 export const DEFAULT_LAUNCHER_CONFIG: LauncherConfig = {

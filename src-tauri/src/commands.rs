@@ -381,6 +381,18 @@ pub fn rename_target(path: String, name: String) -> Result<RenameResult, String>
     })
 }
 
+/// Dock 背景右键 →「Dock 设置」：显示主窗并让它切到 Dock 页
+#[tauri::command]
+pub fn open_dock_settings(app: AppHandle) {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    use tauri::Emitter;
+    let _ = app.emit("app-open-settings", "dock");
+}
+
 #[tauri::command]
 pub fn show_main_window(app: AppHandle) -> Result<(), String> {
     use tauri::Manager;

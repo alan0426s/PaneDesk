@@ -37,6 +37,13 @@ pub struct DockSettings {
     pub spacing: f64,
     #[serde(default = "default_transparency")]
     pub glass_transparency: f64,
+    /// 未固定的运行中应用也显示在 Dock 右侧（macOS 逻辑，默认开）
+    #[serde(default = "default_true")]
+    pub show_running_apps: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for DockSettings {
@@ -46,6 +53,7 @@ impl Default for DockSettings {
             peak: 1.6,
             spacing: 12.0,
             glass_transparency: default_transparency(),
+            show_running_apps: true,
         }
     }
 }

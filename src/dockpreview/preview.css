@@ -1,0 +1,329 @@
+/* Dock 悬停窗口预览：深色玻璃卡（与 Dock 右键菜单同一套令牌） */
+
+html,
+body,
+#preview-app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  user-select: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.pv-wrap {
+  height: 100%;
+  padding: 12px; /* 与 Rust dockpreview.rs 的 PAD 一致 */
+}
+
+.pv-card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  overflow: hidden;
+  background: linear-gradient(180deg, rgba(32, 32, 40, 0.97), rgba(14, 14, 18, 0.97));
+  border: 1px solid var(--dlg-border-strong);
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.55),
+    0 4px 14px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  animation: pv-in 0.16s ease-out both;
+}
+
+@keyframes pv-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---- 头部 ---- */
+.pv-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--dlg-border);
+}
+
+.pv-appicon {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex: none;
+}
+
+.pv-headtext {
+  min-width: 0;
+  flex: 1;
+}
+
+.pv-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dlg-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pv-sub {
+  margin-top: 1px;
+  font-size: 10.5px;
+  color: var(--dlg-fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pv-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+
+.pv-btn {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dlg-fg-2);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+.pv-btn:hover {
+  background: var(--dlg-row-hover);
+  color: var(--dlg-fg);
+}
+
+/* ---- 内容区 ---- */
+.pv-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+
+.pv-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.pv-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 3px;
+}
+
+/* ---- 运行列表 ---- */
+.pv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pv-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--dlg-fg);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.pv-row:hover {
+  background: var(--dlg-row-hover);
+}
+
+.pv-row-icon {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.pv-row-icon img {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+}
+
+.pv-row-ph {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.pv-row-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pv-row-name {
+  font-size: 12px;
+  color: var(--dlg-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pv-row-sub {
+  font-size: 10px;
+  color: var(--dlg-fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pv-row-go {
+  flex: none;
+  font-size: 12px;
+  color: var(--dlg-fg-3);
+}
+
+/* ---- 窗口缩略图 ---- */
+.pv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
+  gap: 10px;
+}
+
+.pv-win {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--dlg-border);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pv-win:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: var(--dlg-accent-line);
+  transform: translateY(-1px);
+}
+
+.pv-shot {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 10;
+  border-radius: 7px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.38);
+}
+
+.pv-shot > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: pv-fade 0.2s ease both;
+}
+
+@keyframes pv-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.pv-shot-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.35);
+}
+
+.pv-shot-empty img {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  opacity: 0.5;
+}
+
+.pv-win.is-min .pv-shot {
+  opacity: 0.7;
+}
+
+.pv-win-title {
+  padding: 0 2px;
+  font-size: 11.5px;
+  color: var(--dlg-fg-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pv-empty {
+  margin: 0;
+  padding: 26px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--dlg-fg-3);
+}
+
+/* ---- 底部 ---- */
+.pv-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 12px 9px;
+  border-top: 1px solid var(--dlg-border);
+  font-size: 10px;
+  color: var(--dlg-fg-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

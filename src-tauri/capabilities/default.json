@@ -12,6 +12,7 @@
     "cell-*",
     "dock-tip",
     "dock-menu",
+    "dock-preview",
     "video-downloader",
     "workbench"
   ],

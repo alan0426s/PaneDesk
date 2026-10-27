@@ -429,6 +429,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   {
     page: 'dock',
     pageLabel: 'Dock 设置',
+    section: '外观',
+    title: '显示运行中的程序',
+    subtitle: '未固定的运行中应用也排在 Dock 右侧',
+    keywords: ['running', '运行中', '运行', '显示', 'dock', 'macos'],
+  },
+  {
+    page: 'dock',
+    pageLabel: 'Dock 设置',
     section: '磁贴',
     title: '磁贴列表',
     subtitle: '按住拖动换位置，顺序即 Dock 显示顺序',
