@@ -19,6 +19,7 @@ interface IslandSettings {
   opacity: number
   glass: string
   autoHide: boolean
+  showSysmon: boolean
 }
 
 interface ClipSettings {
@@ -59,6 +60,7 @@ const island = ref<IslandSettings>({
   opacity: 92,
   glass: 'dark',
   autoHide: true,
+  showSysmon: true,
 })
 const clips = ref<ClipSettings>({ enabled: true, captureImages: true, maxItems: 50 })
 const clipCount = ref(0)
@@ -208,6 +210,16 @@ async function expandIsland() {
   }
 }
 
+async function onSysmon(v: boolean) {
+  try {
+    await invoke('island_set_sysmon', { show: v })
+    island.value.showSysmon = v
+    message.success(v ? '折叠条已显示系统监控' : '折叠条已隐藏系统监控')
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
 /** 剪贴板设置：180ms 防抖落盘 */
 function patchClips(patch: Partial<ClipSettings>) {
   clips.value = { ...clips.value, ...patch }
@@ -338,6 +350,25 @@ onUnmounted(() => {
           { label: '浅色', value: 'light' },
         ]"
         @change="(v: string | number) => patchAppearance({ glass: String(v) })"
+      />
+    </SettingsRow>
+  </SettingsSection>
+
+  <SettingsSection
+    title="系统监控"
+    desc="折叠条右侧常显示 CPU / 内存 / 磁盘 / GPU 与上下行网速，每秒刷新。关闭后折叠条恢复窄条，只显示待办、消息和音乐；展开面板不受影响。"
+    anchor="灵动岛系统监控"
+  >
+    <SettingsRow
+      title="折叠条显示系统监控"
+      subtitle="加宽折叠条，把实时指标排在右侧"
+    >
+      <template #lead>
+        <span class="is-lead">📊</span>
+      </template>
+      <a-switch
+        :checked="island.showSysmon"
+        @change="(v: boolean) => onSysmon(v as boolean)"
       />
     </SettingsRow>
   </SettingsSection>

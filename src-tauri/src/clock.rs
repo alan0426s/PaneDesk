@@ -423,7 +423,7 @@ pub fn clock_context_menu(app: AppHandle) {
 
 /// 设置页开关：开 → 建窗；关 → 关窗
 ///
-/// 与系统监控同款坑：**Windows 上在同步命令里建窗会死锁**
+/// Windows 上的通用坑：**在同步命令里建窗会死锁**
 /// （tauri-2.12.4/src/webview/webview_window.rs:57-60），且 `run_on_main_thread`
 /// 在主线程调用时是内联执行的（等于没换线程），所以必须真的另起线程。
 #[tauri::command]
@@ -479,7 +479,7 @@ pub fn clock_resize(app: AppHandle, w: f64, h: f64) {
     }
 }
 
-/// 拖动中：实时吸附（工作区边缘 + 其他挂件边缘，与备忘录/系统监控共用 snap.rs）
+/// 拖动中：实时吸附（工作区边缘 + 其他挂件边缘，与备忘录共用 snap.rs）
 #[tauri::command]
 pub fn clock_drag_move(app: AppHandle, x: f64, y: f64) {
     let Some(win) = app.get_webview_window("clock") else { return };

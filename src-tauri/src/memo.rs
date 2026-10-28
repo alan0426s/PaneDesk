@@ -760,7 +760,7 @@ fn slide_impl(app: AppHandle, action: String) {
     });
 }
 
-/// 拖动面板（常驻/展开态）：对齐吸附（与时钟/系统监控共用 snap.rs）。
+/// 拖动面板（常驻/展开态）：对齐吸附（与时钟共用 snap.rs）。
 /// 隐藏态滑出时只允许左右挪，纵向始终钉在屏幕顶部。
 #[tauri::command]
 pub fn memo_drag_move(app: AppHandle, x: f64, y: f64) {

@@ -17,7 +17,6 @@ export default defineConfig({
         launcher: 'launcher.html',
         memo: 'memo.html',
         clock: 'clock.html',
-        sysmon: 'sysmon.html',
         cells: 'cells.html',
         tip: 'tip.html',
         menu: 'menu.html',

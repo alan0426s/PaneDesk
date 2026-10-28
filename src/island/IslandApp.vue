@@ -21,6 +21,7 @@ interface IslandSettings {
   opacity: number
   glass: string
   autoHide: boolean
+  showSysmon: boolean
 }
 
 interface ClipItem {
@@ -55,6 +56,7 @@ const cfg = ref<IslandSettings>({
   opacity: 92,
   glass: 'dark',
   autoHide: true,
+  showSysmon: true,
 })
 /** 是否收起在屏幕顶部之外（Rust 光标看守控制） */
 const hidden = ref(true)
@@ -234,6 +236,44 @@ function barStyle(n: number): Record<string, string> {
   const amp = Math.min(1, media.value.peak * 2.2)
   const h = 3 + Math.round(26 * amp * shape)
   return { height: `${h}px`, opacity: String(0.35 + amp * 0.65) }
+}
+
+/* ---------------- 系统监控（折叠条右侧） ---------------- */
+interface SysSnapshot {
+  cpu: number
+  memPercent: number
+  memUsed: number
+  memTotal: number
+  diskPercent: number
+  diskUsed: number
+  diskTotal: number
+  netIn: number
+  netOut: number
+  gpu: number
+  vramUsed: number
+}
+
+const sysmon = ref<SysSnapshot | null>(null)
+
+async function loadSysmon() {
+  try {
+    sysmon.value = await invoke<SysSnapshot | null>('sysmon_snapshot')
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+
+function pct(v?: number): string {
+  return `${Math.round(v ?? 0)}%`
+}
+
+/** 网速：字节/秒 → B / K / M / G，折叠条里只留数值，单位靠 ↑↓ 区分方向 */
+function rate(v?: number): string {
+  const n = v ?? 0
+  if (n < 1024) return String(Math.round(n))
+  if (n < 1048576) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)}K`
+  if (n < 1073741824) return `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)}M`
+  return `${(n / 1073741824).toFixed(1)}G`
 }
 
 /* ---------------- 消息（QQ 通知 + 微信提醒） ---------------- */
@@ -529,6 +569,7 @@ const stageStyle = computed(() => ({
   '--island-scale': String(cfg.value.scale),
   '--island-alpha': String(cfg.value.opacity / 100),
   '--island-offset': `${cfg.value.topOffset}px`,
+  '--collapsed-w': cfg.value.showSysmon ? '620px' : '380px',
 }))
 
 /* ---------------- 生命周期 ---------------- */
@@ -537,7 +578,7 @@ const unlisteners: Array<() => void> = []
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
   document.addEventListener('contextmenu', (e) => e.preventDefault())
-  await Promise.all([loadTodos(), loadClips(), loadMessenger(), pollMedia()])
+  await Promise.all([loadTodos(), loadClips(), loadMessenger(), pollMedia(), loadSysmon()])
   try {
     cfg.value = await invoke<IslandSettings>('load_island_settings')
     hidden.value = await invoke<boolean>('island_hidden')
@@ -554,6 +595,11 @@ onMounted(async () => {
     )
     unlisteners.push(
       await winListen<MessengerState>('messenger-changed', (e) => applyMessenger(e.payload)),
+    )
+    unlisteners.push(
+      await winListen<SysSnapshot>('sysmon', (e) => {
+        if (e.payload) sysmon.value = e.payload
+      }),
     )
     unlisteners.push(await winListen('island-mode', (e) => applyMode(String(e.payload))))
     unlisteners.push(
@@ -594,6 +640,7 @@ onUnmounted(() => {
       :class="{
         expanded,
         'is-banner': !!banner,
+        'has-mon': cfg.showSysmon,
         light: cfg.glass === 'light',
         hidden: hidden && !expanded,
         preload: !ready,
@@ -629,6 +676,14 @@ onUnmounted(() => {
           <span class="bar-title">{{ collapsedTitle }}</span>
         </span>
         <span class="bar-side">
+          <span v-if="cfg.showSysmon && sysmon" class="mon" aria-label="系统监控">
+            <span class="mon-item"><i>CPU</i><span class="v">{{ pct(sysmon.cpu) }}</span></span>
+            <span class="mon-item"><i>内存</i><span class="v">{{ pct(sysmon.memPercent) }}</span></span>
+            <span class="mon-item"><i>磁盘</i><span class="v">{{ pct(sysmon.diskPercent) }}</span></span>
+            <span class="mon-item"><i>GPU</i><span class="v">{{ pct(sysmon.gpu) }}</span></span>
+            <span class="mon-item"><i>↓</i><span class="v">{{ rate(sysmon.netIn) }}</span></span>
+            <span class="mon-item"><i>↑</i><span class="v">{{ rate(sysmon.netOut) }}</span></span>
+          </span>
           <span v-if="media.playing" class="eq" aria-hidden="true"><i /><i /><i /></span>
           <span v-if="msgUnread" class="chip msg" title="未读消息">{{ msgUnread }}</span>
           <span class="chevron" aria-hidden="true">

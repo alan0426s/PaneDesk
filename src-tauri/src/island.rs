@@ -22,6 +22,8 @@ const STAGE_H: f64 = 560.0;
 const PAD: f64 = 24.0;
 /// 折叠条 / 展开面板（逻辑 px，scale = 1 时）
 const COLLAPSED_W: f64 = 380.0;
+/// 折叠条右侧显示系统监控时加宽（与 island.css 的 `--collapsed-w` 对应）
+const COLLAPSED_W_MON: f64 = 620.0;
 const COLLAPSED_H: f64 = 46.0;
 const EXPANDED_W: f64 = 700.0;
 /// 通知横幅（收到消息时短暂展开成「图标 + 内容」）
@@ -47,9 +49,16 @@ pub struct IslandSettings {
     /// 默认收起在屏幕顶部：鼠标划到顶部或来消息时滑下来
     #[serde(default = "default_auto_hide")]
     pub auto_hide: bool,
+    /// 折叠条右侧显示系统监控（CPU / 内存 / 磁盘 / GPU / 网速）
+    #[serde(default = "default_true")]
+    pub show_sysmon: bool,
 }
 
 fn default_auto_hide() -> bool {
+    true
+}
+
+fn default_true() -> bool {
     true
 }
 
@@ -63,6 +72,7 @@ impl Default for IslandSettings {
             opacity: 92.0,
             glass: "dark".into(),
             auto_hide: true,
+            show_sysmon: true,
         }
     }
 }
@@ -189,7 +199,10 @@ fn island_size(s: &IslandSettings) -> (f64, f64) {
     let (w, h) = match mode_now() {
         Mode::Expanded => (EXPANDED_W, EXPANDED_H),
         Mode::Banner => (BANNER_W, BANNER_H),
-        Mode::Collapsed => (COLLAPSED_W, COLLAPSED_H),
+        Mode::Collapsed => (
+            if s.show_sysmon { COLLAPSED_W_MON } else { COLLAPSED_W },
+            COLLAPSED_H,
+        ),
     };
     (w * s.scale, h * s.scale)
 }
@@ -298,7 +311,8 @@ fn start_watch(app: AppHandle) {
             let (wa_x, wa_y, _wa_w, _wa_h) = work_area(&app);
             let _ = wa_x;
             let island_center = pos.x as f64 + STAGE_W * scale / 2.0;
-            let half_hot = (COLLAPSED_W / 2.0 + 60.0) * scale;
+            let collapsed_w = if s.show_sysmon { COLLAPSED_W_MON } else { COLLAPSED_W };
+            let half_hot = (collapsed_w / 2.0 + 60.0) * scale;
             let hot_bottom = (wa_y + 8.0) * scale;
             let in_hot = (cy as f64) <= hot_bottom
                 && (cx as f64) >= island_center - half_hot
@@ -427,6 +441,19 @@ pub fn island_save_appearance(
     } else if mode_now() == Mode::Collapsed {
         set_hidden(&app, true);
     }
+    let _ = app.emit_to(LABEL, "island-config", &s);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn island_set_sysmon(app: AppHandle, show: bool) -> Result<(), String> {
+    let mut s = load(&app);
+    s.show_sysmon = show;
+    save(&app, &s)?;
+    if let Ok(mut c) = SETTINGS.lock() {
+        *c = s.clone();
+    }
+    // 前端按配置切换折叠条宽度；光标看守的命中测试也立刻用新宽度
     let _ = app.emit_to(LABEL, "island-config", &s);
     Ok(())
 }

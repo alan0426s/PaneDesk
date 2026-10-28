@@ -36,7 +36,7 @@ body,
   --accent-soft: rgba(232, 181, 109, 0.16);
 
   position: relative;
-  width: 380px;
+  width: var(--collapsed-w, 380px);
   height: 46px;
   border-radius: 23px;
   overflow: hidden;
@@ -141,6 +141,47 @@ body,
   align-items: center;
   gap: 8px;
   flex: none;
+}
+
+/* ---- 折叠条右侧系统监控 ---- */
+.mon {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-left: 12px;
+  margin-right: 2px;
+  border-left: 1px solid var(--line);
+  color: var(--fg-2);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* 数值预留最大宽度（5 字符），短数值的空白藏在末尾：
+   组布局不随 9% / 100% / 1K / 1023K 变化，但视觉仍是「标签 + 数字」紧挨着 */
+.mon-item {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.mon-item .v {
+  width: 34px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.mon-item i {
+  font-style: normal;
+  font-size: 9.5px;
+  color: var(--fg-3);
+  letter-spacing: 0.02em;
+}
+
+/* 加宽后标题让位给监控数据，避免和右侧挤在一起 */
+.island.has-mon .bar-title {
+  max-width: 190px;
 }
 
 .chip {

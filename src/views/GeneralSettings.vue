@@ -13,7 +13,7 @@ const { message } = App.useApp()
 
 /* ---------------- 外观：主设置主题（亮 / 暗） ----------------
  * 单一事实来源是 Rust 的 app.settings.json；这里只负责切换主设置界面。
- * 桌面挂件（Dock / 桌面整理 / 格子 / 监控 / 随记 / 时钟）各自固定样式，
+ * 桌面挂件（Dock / 桌面整理 / 格子 / 随记 / 时钟）各自固定样式，
  * 不再监听 theme-changed。 */
 const themeMode = ref<ThemeMode>(cachedTheme())
 
@@ -160,80 +160,6 @@ function saveClock(patch: Partial<ClockSettings>) {
   }, 250)
 }
 
-/* ---------------- 系统监控挂件 ----------------
- * 功能对标 LiteMonitor（该仓库无开源许可，指标由 Rust 用 Win32 标准 API 自行采集）。 */
-interface SysMonSettings {
-  enabled: boolean
-  x: number
-  y: number
-  size: number
-  showCpu: boolean
-  showMem: boolean
-  showDisk: boolean
-  showNet: boolean
-  showGpu: boolean
-  /** 'pinned' 常驻桌面 / 'hidden' 收起到屏幕顶部之外 */
-  mode: string
-}
-
-const mon = ref<SysMonSettings>({
-  enabled: false,
-  x: -1,
-  y: -1,
-  size: 15,
-  showCpu: true,
-  showMem: true,
-  showDisk: true,
-  showNet: true,
-  showGpu: true,
-  mode: 'pinned',
-})
-const monBusy = ref(false)
-
-async function loadMon() {
-  try {
-    mon.value = await invoke<SysMonSettings>('load_sysmon_settings')
-  } catch (e) {
-    console.error('[settings] load sysmon failed', e)
-  }
-}
-
-async function onMonEnabled(v: boolean) {
-  monBusy.value = true
-  try {
-    await invoke('set_sysmon_enabled', { enabled: v })
-    mon.value.enabled = v
-    message.success(v ? '系统监控已显示' : '系统监控已关闭')
-  } catch (e) {
-    message.error(String(e))
-    mon.value.enabled = !v
-  } finally {
-    monBusy.value = false
-  }
-}
-
-/** 常驻 ⇄ 收起到屏幕顶部之外（由 Rust 挪窗口，落盘也归它管） */
-async function onMonMode(hidden: boolean) {
-  try {
-    await invoke('sysmon_set_mode', { mode: hidden ? 'hidden' : 'pinned' })
-    mon.value.mode = hidden ? 'hidden' : 'pinned'
-    message.success(hidden ? '已收起（鼠标碰屏幕顶部那一段唤出）' : '已固定到桌面')
-  } catch (e) {
-    message.error(String(e))
-  }
-}
-
-let monSaveTimer: number | undefined
-function saveMon(patch: Partial<SysMonSettings>) {
-  mon.value = { ...mon.value, ...patch }
-  window.clearTimeout(monSaveTimer)
-  monSaveTimer = window.setTimeout(() => {
-    void invoke('save_sysmon_settings', { settings: mon.value }).catch((e) =>
-      message.error(String(e)),
-    )
-  }, 250)
-}
-
 /* ---------------- 开机自启动 ----------------
  * Rust 侧写 HKCU\...\Run 键（值 = 当前 exe 路径），不用插件。
  * 查询/设置分开：开关要反映真实状态，不能只信前端记忆。 */
@@ -341,7 +267,7 @@ async function onIconsRecording(rec: boolean) {
 }
 
 /* ---------------- 配置导出 / 导入 ----------------
- * 全部配置（Dock / 桌面整理 / 随记 / 时钟 / 系统监控）打包成单个备份文件，
+ * 全部配置（Dock / 桌面整理 / 随记 / 时钟）打包成单个备份文件，
  * 误删磁贴或分类后导入即可恢复。导入按白名单原子写回并广播热更新事件。 */
 
 const backupInput = ref<HTMLInputElement>()
@@ -459,7 +385,6 @@ onMounted(async () => {
     loadIconsShortcut(),
     checkIconsShortcut(),
     loadClock(),
-    loadMon(),
     loadTaskbar(),
     loadTrash(),
   ])
@@ -477,7 +402,7 @@ onUnmounted(() => {
   <div>
     <SettingsSection
       title="外观"
-      desc="只影响设置窗与主界面；Dock / 桌面整理 / 格子 / 监控 / 随记 / 时钟保持各自固定样式。"
+      desc="只影响设置窗与主界面；Dock / 桌面整理 / 格子 / 随记 / 时钟保持各自固定样式。"
       anchor="外观"
     >
       <SettingsRow
@@ -623,14 +548,14 @@ onUnmounted(() => {
 
     <SettingsSection
       title="配置备份"
-      desc="Dock、桌面整理、随记、时钟、系统监控的全部设置可打包导出；误删磁贴或分类后，导入备份即可恢复。导入会覆盖当前所有配置。"
+      desc="Dock、桌面整理、随记、时钟的全部设置可打包导出；误删磁贴或分类后，导入备份即可恢复。导入会覆盖当前所有配置。"
     >
       <SettingsRow title="导出配置" subtitle="点击后选择保存位置（原生另存为对话框），建议定期保存一份">
         <a-button type="primary" @click="onExport">导出备份</a-button>
       </SettingsRow>
       <SettingsRow
         title="导入配置"
-        subtitle="选择备份文件恢复全部配置（Dock / 整理 / 时钟 / 监控即时热更新；随记内容即时热更新）"
+        subtitle="选择备份文件恢复全部配置（Dock / 整理 / 时钟即时热更新；随记内容即时热更新）"
       >
         <a-popconfirm
           title="导入将覆盖当前所有配置，确定继续？"
@@ -698,67 +623,6 @@ onUnmounted(() => {
       </SettingsRow>
     </SettingsSection>
 
-    <SettingsSection
-      title="系统监控"
-      desc="桌面挂件：CPU / 内存 / 磁盘 / 网速，每秒刷新，和时钟一样贴在桌面层。"
-      anchor="系统监控"
-    >
-      <SettingsRow title="显示系统监控" subtitle="关闭后窗口销毁，设置保留">
-        <a-switch
-          :checked="mon.enabled"
-          :loading="monBusy"
-          @change="(v: unknown) => onMonEnabled(Boolean(v))"
-        />
-      </SettingsRow>
-      <SettingsRow
-        title="收起方式"
-        subtitle="收起到屏幕顶部之外：屏幕上完全看不见，鼠标碰到屏幕顶部那一段才滑下来"
-      >
-        <a-switch
-          :checked="mon.mode === 'hidden'"
-          @change="(v: unknown) => onMonMode(Boolean(v))"
-        />
-      </SettingsRow>
-      <SettingsRow title="字号" subtitle="整块挂件按此字号缩放">
-        <ValueSlider
-          :value="mon.size"
-          :min="10"
-          :max="30"
-          unit=" px"
-          @update:value="(v: number) => saveMon({ size: v })"
-        />
-      </SettingsRow>
-      <SettingsRow title="显示项" subtitle="勾掉的不采集也不显示">
-        <div class="mon-flags">
-          <a-checkbox
-            :checked="mon.showCpu"
-            @change="(e: any) => saveMon({ showCpu: Boolean(e.target.checked) })"
-            >CPU</a-checkbox
-          >
-          <a-checkbox
-            :checked="mon.showMem"
-            @change="(e: any) => saveMon({ showMem: Boolean(e.target.checked) })"
-            >内存</a-checkbox
-          >
-          <a-checkbox
-            :checked="mon.showDisk"
-            @change="(e: any) => saveMon({ showDisk: Boolean(e.target.checked) })"
-            >磁盘</a-checkbox
-          >
-          <a-checkbox
-            :checked="mon.showNet"
-            @change="(e: any) => saveMon({ showNet: Boolean(e.target.checked) })"
-            >网速</a-checkbox
-          >
-          <a-checkbox
-            :checked="mon.showGpu"
-            @change="(e: any) => saveMon({ showGpu: Boolean(e.target.checked) })"
-            >GPU</a-checkbox
-          >
-        </div>
-      </SettingsRow>
-    </SettingsSection>
-
     <SettingsSection title="关于" desc="版本与项目信息。">
       <SettingsRow title="PaneDesk" subtitle="Tauri 2 + Vue 3 · 桌面 Dock 与桌面整理">
         <a-tag color="purple">0.1.0</a-tag>
@@ -771,12 +635,5 @@ onUnmounted(() => {
 .g-lead {
   font-size: 18px;
   line-height: 1;
-}
-
-/* 系统监控显示项 */
-.mon-flags {
-  display: flex;
-  gap: 14px;
-  align-items: center;
 }
 </style>

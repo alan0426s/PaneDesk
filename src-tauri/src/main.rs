@@ -95,8 +95,6 @@ fn main() {
         .on_menu_event(|app, event| {
             if event.id().as_ref() == "clock-close" {
                 clock::set_clock_enabled(app.clone(), false);
-            } else if event.id().as_ref() == "sysmon-close" {
-                sysmon::set_sysmon_enabled(app.clone(), false);
             } else if event.id().as_ref() == "workbench-open" {
                 workbench::open(app);
             }
@@ -172,7 +170,7 @@ fn main() {
             clock::init(app.handle());
             // 桌面格子：按 cells.json 恢复所有可见格子（每格一个窗口）
             cells::init(app.handle());
-            // 系统监控挂件（CPU/内存/磁盘/网速）：按 sysmon.json 决定是否创建
+            // 系统监控采样（灵动岛折叠条 / 工作台 / 监控格子共用）
             sysmon::init(app.handle());
             // 桌面回收站（默认关闭；设置里打开后建窗）
             trashcan::init(app.handle());
@@ -226,6 +224,7 @@ fn main() {
             island::island_hidden,
             island::island_set_enabled,
             island::island_save_appearance,
+            island::island_set_sysmon,
             island::island_set_mode,
             island::island_save_position,
             island::island_open_settings,
@@ -334,16 +333,6 @@ fn main() {
             cells::cell_rename,
             cells::cell_set_visible,
             cells::cell_set_expanded,
-            sysmon::load_sysmon_settings,
-            sysmon::save_sysmon_settings,
-            sysmon::set_sysmon_enabled,
-            sysmon::sysmon_context_menu,
-            sysmon::sysmon_resize,
-            sysmon::sysmon_begin_resize,
-            sysmon::sysmon_save_size,
-            sysmon::sysmon_save_pos,
-            sysmon::sysmon_drag_move,
-            sysmon::sysmon_set_mode,
             sysmon::sysmon_snapshot,
             toolbox::toolbox_resolve_page,
             toolbox::toolbox_resolve_github,

@@ -235,39 +235,6 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     subtitle: '输入城市名筛选，点选结果生效',
     keywords: ['city', 'weather', '城市', '天气', '地区'],
   },
-  // ---------------- 设置 · 系统监控 ----------------
-  {
-    page: 'settings',
-    pageLabel: '设置',
-    section: '系统监控',
-    title: '显示系统监控',
-    subtitle: 'CPU / 内存 / 磁盘 / 网速挂件开关',
-    keywords: ['sysmon', 'monitor', '监控', '挂件', '显示'],
-  },
-  {
-    page: 'settings',
-    pageLabel: '设置',
-    section: '系统监控',
-    title: '收起方式',
-    subtitle: '收起到屏幕顶部之外，鼠标碰到才滑下来',
-    keywords: ['collapse', 'hide', '收起', '隐藏', '滑出', '自动隐藏'],
-  },
-  {
-    page: 'settings',
-    pageLabel: '设置',
-    section: '系统监控',
-    title: '字号',
-    subtitle: '监控挂件按此字号缩放',
-    keywords: ['font', 'size', '字号', '大小', '缩放', '监控'],
-  },
-  {
-    page: 'settings',
-    pageLabel: '设置',
-    section: '系统监控',
-    title: '显示项',
-    subtitle: 'CPU / 内存 / 磁盘 / 网速 / GPU 勾选',
-    keywords: ['cpu', 'gpu', 'memory', 'disk', 'network', '内存', '磁盘', '网速', '显存'],
-  },
   // ---------------- 设置 · 关于 ----------------
   {
     page: 'settings',
@@ -515,6 +482,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     title: '主题',
     subtitle: '深色 / 浅色玻璃',
     keywords: ['island', 'theme', 'glass', '灵动岛', '主题', '深色', '浅色'],
+  },
+  {
+    page: 'island',
+    pageLabel: '灵动岛',
+    section: '灵动岛系统监控',
+    title: '折叠条显示系统监控',
+    subtitle: 'CPU / 内存 / 磁盘 / GPU / 网速，每秒刷新',
+    keywords: ['island', 'sysmon', 'monitor', '灵动岛', '系统监控', 'cpu', '内存', '磁盘', 'gpu', '网速'],
   },
   {
     page: 'island',

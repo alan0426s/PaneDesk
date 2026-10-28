@@ -12,16 +12,18 @@ use tauri_plugin_global_shortcut::Shortcut;
  */
 
 /// 允许进备份的配置文件白名单（同时充当导入时的防路径逃逸名单）
-const BACKUP_FILE_NAMES: [&str; 8] = [
+const BACKUP_FILE_NAMES: [&str; 7] = [
     "dock.config.json",
     "launcher.config.json",
     "memos.json",
     "memo.settings.json",
     "clock.json",
-    "sysmon.json",
     "cells.json",
     "app.settings.json",
 ];
+
+/// 旧备份可能带着已下线功能的配置：导入时接受并写回，但不再广播热更新
+const LEGACY_FILE_NAMES: [&str; 1] = ["sysmon.json"];
 
 /* ---------------- 全局主题（亮色 / 暗色） ---------------- */
 
@@ -102,7 +104,9 @@ pub fn import_configs(app: AppHandle, payload: String) -> Result<Vec<String>, St
     let mut written: Vec<String> = Vec::new();
     for (name, content) in files {
         // 白名单校验：只接受裸文件名，挡掉 ../ 之类
-        if !BACKUP_FILE_NAMES.contains(&name.as_str()) {
+        if !BACKUP_FILE_NAMES.contains(&name.as_str())
+            && !LEGACY_FILE_NAMES.contains(&name.as_str())
+        {
             return Err(format!("备份中包含未知配置文件：{name}"));
         }
         let text = content
@@ -128,9 +132,6 @@ pub fn import_configs(app: AppHandle, payload: String) -> Result<Vec<String>, St
             }
             "clock.json" => {
                 let _ = app.emit_to("clock", "clock-settings", ());
-            }
-            "sysmon.json" => {
-                let _ = app.emit_to("sysmon", "sysmon-settings", ());
             }
             "memo.settings.json" => {
                 for (label, w) in app.webview_windows() {

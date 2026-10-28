@@ -1,6 +1,6 @@
 //! 桌面挂件拖动对齐（吸附）。
 //!
-//! 备忘录 / 时钟 / 系统监控共用：拖动时吸附到**工作区边缘**和**其他挂件的边缘**
+//! 备忘录 / 时钟共用：拖动时吸附到**工作区边缘**和**其他挂件的边缘**
 //! （左缘 / 右缘 / 贴目标左右侧 ±SPACING），三者互相之间也能对齐。
 //! 思路与 DeskBox 的 WidgetSnapCalculator 一致。
 //!
@@ -21,7 +21,6 @@ fn alignable(label: &str) -> bool {
     label.starts_with("memo-")
         || label.starts_with("cell-")
         || label == "clock"
-        || label == "sysmon"
 }
 
 /// 窗口比可见卡片大的一圈留白（投影空间）。桌面格子的窗口含 `cells::GUTTER`，
@@ -31,8 +30,6 @@ fn gutter_of(label: &str) -> f64 {
         crate::cells::GUTTER
     } else if label.starts_with("memo-") {
         crate::memo::PAD
-    } else if label == "sysmon" {
-        crate::sysmon::PAD
     } else {
         0.0
     }

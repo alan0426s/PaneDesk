@@ -169,7 +169,7 @@ pub fn open(app: &AppHandle) {
         return;
     }
     let app2 = app.clone();
-    // 建窗必须换线程：Windows 上在同步命令里 build 会死锁（见 sysmon.rs 的说明）
+    // 建窗必须换线程：Windows 上在同步命令里 build 会死锁（见 clock.rs 的说明）
     std::thread::spawn(move || {
         if let Err(e) = spawn(&app2) {
             eprintln!("[workbench] spawn failed: {e}");
