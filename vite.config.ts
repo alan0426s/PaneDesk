@@ -25,6 +25,7 @@ export default defineConfig({
         controlCenter: 'control-center.html',
         translate: 'translate.html',
         workbench: 'workbench.html',
+        trash: 'trash.html',
       },
     },
   },

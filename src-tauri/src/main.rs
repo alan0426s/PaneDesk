@@ -13,6 +13,7 @@ mod videodl;
 mod memo;
 mod sys;
 mod sysmon;
+mod trashcan;
 mod taskbar;
 mod toolbox;
 mod snap;
@@ -169,6 +170,8 @@ fn main() {
             cells::init(app.handle());
             // 系统监控挂件（CPU/内存/磁盘/网速）：按 sysmon.json 决定是否创建
             sysmon::init(app.handle());
+            // 桌面回收站（默认关闭；设置里打开后建窗）
+            trashcan::init(app.handle());
 
             // 全局快捷键：桌面整理 + 桌面图标（注册失败只记日志，不让应用起不来）
             let launcher_shortcut = match config::load_launcher(app.handle()) {
@@ -202,6 +205,15 @@ fn main() {
             commands::save_dock_config,
             commands::dock_resize,
             commands::dock_save_position,
+            trashcan::load_trash_settings,
+            trashcan::trash_revealed,
+            trashcan::trash_set_enabled,
+            trashcan::trash_save_position,
+            trashcan::trash_reset_position,
+            trashcan::trash_preview,
+            trashcan::trash_set_size,
+            trashcan::trash_open_bin,
+            trashcan::trash_delete,
             commands::open_target,
             commands::reveal_path,
             commands::desktop_dir,

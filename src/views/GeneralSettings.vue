@@ -384,6 +384,65 @@ async function onFilePick(e: Event) {
 
 let unlistenIcons: (() => void) | undefined
 
+/* ---------------- 桌面回收站 ----------------
+ * 默认关闭。打开后 Rust 在桌面左下角建一个透明小窗（平时鼠标穿透），
+ * 光标靠近或拖文件经过时浮现，松手即移入系统回收站。 */
+const trashEnabled = ref(false)
+const trashBusy = ref(false)
+const trashSize = ref(64)
+let trashSizeTimer: number | undefined
+
+async function loadTrash() {
+  try {
+    const s = await invoke<{ enabled: boolean; size?: number }>('load_trash_settings')
+    trashEnabled.value = !!s?.enabled
+    if (s?.size) trashSize.value = s.size
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+
+/** 拖滑杆：先本地更新，180ms 防抖落盘（Rust 会同步窗口大小并广播给控件） */
+function onTrashSize(v: number) {
+  trashSize.value = v
+  window.clearTimeout(trashSizeTimer)
+  trashSizeTimer = window.setTimeout(() => {
+    void invoke('trash_set_size', { size: v }).catch((e) => message.error(String(e)))
+  }, 180)
+}
+
+/** 让控件在左下角显示约 3 秒，方便确认位置 */
+async function previewTrash() {
+  try {
+    await invoke('trash_preview')
+    message.success('已显示，约 3 秒后自动收起')
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
+async function onTrash(v: boolean) {
+  trashBusy.value = true
+  try {
+    await invoke('trash_set_enabled', { enabled: v })
+    trashEnabled.value = v
+    message.success(v ? '桌面回收站已打开：左下角，鼠标靠近浮现' : '桌面回收站已关闭')
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    trashBusy.value = false
+  }
+}
+
+async function resetTrashPos() {
+  try {
+    await invoke('trash_reset_position')
+    message.success('回收站已回到左下角')
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
 onMounted(async () => {
   // 快捷键改了桌面图标的显隐，设置页的开关要跟着同步
   try {
@@ -402,12 +461,16 @@ onMounted(async () => {
     loadClock(),
     loadMon(),
     loadTaskbar(),
+    loadTrash(),
   ])
   // 预填城市候选，点开下拉就能选
   searchCities('')
 })
 
-onUnmounted(() => unlistenIcons?.())
+onUnmounted(() => {
+  unlistenIcons?.()
+  window.clearTimeout(trashSizeTimer)
+})
 </script>
 
 <template>
@@ -515,6 +578,46 @@ onUnmounted(() => unlistenIcons?.())
           @update:value="onIconsShortcut"
           @recording="onIconsRecording"
         />
+      </SettingsRow>
+
+      <SettingsRow
+        title="桌面回收站"
+        subtitle="左下角的小回收站：鼠标靠近或拖文件过去时浮现，松手即移入系统回收站；可拖动摆放"
+      >
+        <template #lead>
+          <span class="g-lead">🗑️</span>
+        </template>
+        <a-button v-if="trashEnabled" size="small" @click="resetTrashPos">复位位置</a-button>
+        <a-switch
+          :checked="trashEnabled"
+          :loading="trashBusy"
+          @change="(v: boolean) => onTrash(v as boolean)"
+        />
+      </SettingsRow>
+
+      <SettingsRow
+        v-if="trashEnabled"
+        title="回收站大小"
+        subtitle="圆球直径，44–88 px；改完控件立刻跟着变"
+      >
+        <template #lead>
+          <span class="g-lead">🔵</span>
+        </template>
+        <ValueSlider
+          :value="trashSize"
+          :min="44"
+          :max="88"
+          :step="2"
+          unit="px"
+          @update:value="onTrashSize"
+        />
+      </SettingsRow>
+
+      <SettingsRow v-if="trashEnabled" title="显示回收站" subtitle="在左下角显示约 3 秒，方便确认位置">
+        <template #lead>
+          <span class="g-lead">👁️</span>
+        </template>
+        <a-button size="small" @click="previewTrash">显示一下</a-button>
       </SettingsRow>
     </SettingsSection>
 

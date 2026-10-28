@@ -16,7 +16,8 @@
     "control-center",
     "translate",
     "video-downloader",
-    "workbench"
+    "workbench",
+    "trash"
   ],
   "permissions": [
     "core:default",

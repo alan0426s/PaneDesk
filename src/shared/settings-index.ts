@@ -153,6 +153,30 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     subtitle: '全局快捷键，一键隐藏 / 显示桌面图标',
     keywords: ['shortcut', 'hotkey', 'desktop icons', '快捷键', '热键', '桌面图标', '隐藏', '显示', '图标'],
   },
+  {
+    page: 'settings',
+    pageLabel: '设置',
+    section: '系统',
+    title: '桌面回收站',
+    subtitle: '左下角小控件，拖文件过去即移入回收站',
+    keywords: ['trash', 'recycle', '回收站', '删除', '垃圾桶', '拖拽', '文件', '左下角'],
+  },
+  {
+    page: 'settings',
+    pageLabel: '设置',
+    section: '系统',
+    title: '回收站大小',
+    subtitle: '圆球直径，44–88 px',
+    keywords: ['trash', 'size', '回收站', '大小', '圆球', '直径', '尺寸'],
+  },
+  {
+    page: 'settings',
+    pageLabel: '设置',
+    section: '系统',
+    title: '显示回收站',
+    subtitle: '在左下角显示约 3 秒，确认位置',
+    keywords: ['trash', 'show', 'preview', '回收站', '显示', '预览', '位置'],
+  },
   // ---------------- 设置 · 配置备份 ----------------
   {
     page: 'settings',

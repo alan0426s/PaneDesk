@@ -1,0 +1,187 @@
+/* 桌面回收站：深色玻璃圆钮（窗口 136×136 = 卡片 64 + 四周 36 留白给投影） */
+
+html,
+body,
+#trash-app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  user-select: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.trash-wrap {
+  position: relative;
+  height: 100%;
+  display: grid;
+  place-items: center;
+}
+
+/* ---- 顶部拖动把手 ---- */
+.trash-grip {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  width: 56px;
+  height: 18px;
+  transform: translateX(-50%);
+  cursor: grab;
+  z-index: 3;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.trash-grip:active {
+  cursor: grabbing;
+}
+
+.trash-grip::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  width: 28px;
+  height: 3px;
+  margin-left: -14px;
+  /* 把手落在透明区域（壁纸）上，用深色胶囊 + 浅描边保证任何壁纸都看得见 */
+  border-radius: 2px;
+  background: rgba(18, 18, 24, 0.72);
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.trash-wrap:hover .trash-grip {
+  opacity: 0.9;
+}
+
+/* ---- 圆形卡片 ---- */
+.trash-card {
+  width: var(--trash-size, 64px);
+  height: var(--trash-size, 64px);
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--dlg-border-strong);
+  background: var(--dlg-surface-solid);
+  color: var(--dlg-fg);
+  cursor: pointer;
+  opacity: 0;
+  transform: scale(0.82) translateY(6px);
+  pointer-events: none;
+  /* 阴影最大外延约 28px，小于 36px 留白（不然会被窗口边界裁成硬边） */
+  box-shadow:
+    0 8px 24px -4px rgba(0, 0, 0, 0.55),
+    0 2px 8px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.trash-card.is-in {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+.trash-card:hover {
+  background: #22222b;
+  color: #fff;
+}
+
+/* 有文件拖到控件上：金色描边 + 放大，示意「松手即删除」 */
+.trash-card.over {
+  transform: scale(1.1);
+  border-color: var(--dlg-accent);
+  background: rgba(232, 181, 109, 0.16);
+  color: var(--dlg-accent-strong);
+  box-shadow:
+    0 0 0 3px var(--dlg-accent-soft),
+    0 10px 28px -4px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.trash-card.busy {
+  animation: trash-pulse 0.9s ease-in-out infinite;
+}
+
+.trash-card.ok {
+  border-color: var(--dlg-ok);
+  color: var(--dlg-ok);
+}
+
+.trash-card.err {
+  border-color: var(--dlg-danger);
+  color: var(--dlg-danger);
+  animation: trash-shake 0.32s ease;
+}
+
+.trash-icon {
+  width: 47%;
+  height: 47%;
+}
+
+@keyframes trash-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@keyframes trash-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-3px);
+  }
+  75% {
+    transform: translateX(3px);
+  }
+}
+
+/* ---- 结果提示（窗口底部留白里，不挤占卡片） ----
+ * 跟随球的显隐淡入淡出：球收起时提示不能独自留在桌面上 */
+.trash-note {
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 120px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 4;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+
+.trash-note.in {
+  opacity: 1;
+}
+
+.trash-note.err {
+  background: rgba(120, 24, 24, 0.82);
+}
