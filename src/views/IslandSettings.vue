@@ -50,6 +50,13 @@ interface MessengerState {
   wechat: WechatState
 }
 
+interface NotifyApp {
+  aumid: string
+  name: string
+  banner: boolean
+  lastUsed: number
+}
+
 const { message } = App.useApp()
 
 const island = ref<IslandSettings>({
@@ -152,6 +159,49 @@ async function clearQqMessages() {
     message.success('已清空岛内通知（系统通知中心不受影响）')
   } catch (e) {
     message.error(String(e))
+  }
+}
+
+/* ---------------- 应用通知横幅 ----------------
+ * 扫描 HKCU 下已注册通知的应用，用户逐个关闭右下角横幅。
+ * 只写 ShowBanner，通知仍进通知中心；永久生效，退出 PaneDesk 不恢复。 */
+const notifyApps = ref<NotifyApp[]>([])
+const appQuery = ref('')
+const scanning = ref(false)
+const appBusy = ref('')
+
+const filteredApps = computed(() => {
+  const q = appQuery.value.trim().toLowerCase()
+  if (!q) return notifyApps.value
+  return notifyApps.value.filter(
+    (a) => a.name.toLowerCase().includes(q) || a.aumid.toLowerCase().includes(q),
+  )
+})
+
+const bannerOffCount = computed(() => notifyApps.value.filter((a) => !a.banner).length)
+
+async function scanApps() {
+  scanning.value = true
+  try {
+    notifyApps.value = await invoke<NotifyApp[]>('scan_notification_apps')
+    if (!notifyApps.value.length) message.info('没有找到可管理的应用')
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    scanning.value = false
+  }
+}
+
+async function onAppBanner(app: NotifyApp, banner: boolean) {
+  appBusy.value = app.aumid
+  try {
+    await invoke('set_notification_app_banner', { aumid: app.aumid, banner })
+    app.banner = banner
+    message.success(banner ? `${app.name} 的横幅已打开` : `${app.name} 的横幅已永久关闭`)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    appBusy.value = ''
   }
 }
 
@@ -469,6 +519,55 @@ onUnmounted(() => {
   </SettingsSection>
 
   <SettingsSection
+    title="通知横幅"
+    desc="扫描 Windows 里发过通知的应用，单独关闭它们的右下角横幅。关闭后通知仍进入系统通知中心，灵动岛照常接收；设置永久保存，退出 PaneDesk 也不会恢复。新应用发过通知后重新扫描即可出现。"
+    anchor="灵动岛通知横幅"
+  >
+    <SettingsRow
+      title="应用通知横幅"
+      subtitle="扫描后按应用开关；已关闭全部通知的应用不会列出"
+    >
+      <template #lead>
+        <span class="is-lead">🔕</span>
+      </template>
+      <a-button size="small" :loading="scanning" @click="scanApps">
+        {{ notifyApps.length ? '重新扫描' : '扫描应用' }}
+      </a-button>
+    </SettingsRow>
+
+    <div v-if="notifyApps.length" class="napp-panel">
+      <div class="napp-tools">
+        <a-input
+          v-model:value="appQuery"
+          size="small"
+          allow-clear
+          placeholder="搜索应用或 AUMID"
+        />
+        <span class="napp-count">
+          共 {{ notifyApps.length }} 个 · 已关 {{ bannerOffCount }} 个
+        </span>
+      </div>
+      <div class="napp-list">
+        <div class="napp-head">
+          <span>应用</span>
+          <span>右下角横幅</span>
+        </div>
+        <div v-for="app in filteredApps" :key="app.aumid" class="napp-row" :title="app.aumid">
+          <span class="napp-name">{{ app.name }}</span>
+          <a-switch
+            size="small"
+            :checked="app.banner"
+            :loading="appBusy === app.aumid"
+            title="关闭后不再弹右下角横幅"
+            @change="(v: boolean) => onAppBanner(app, Boolean(v))"
+          />
+        </div>
+        <p v-if="!filteredApps.length" class="napp-empty">没有匹配的应用</p>
+      </div>
+    </div>
+  </SettingsSection>
+
+  <SettingsSection
     title="快捷翻译"
     desc="灵动岛右上角的「译」会把当前剪贴板文本填进翻译窗口（仍使用工具箱里那套在线翻译），然后打开窗口。"
     anchor="灵动岛翻译"
@@ -494,5 +593,83 @@ onUnmounted(() => {
 .is-unit {
   font-size: 12px;
   color: var(--fg-2);
+}
+
+/* ---- 应用通知横幅列表 ---- */
+.napp-panel {
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--bg-row);
+  overflow: hidden;
+}
+
+.napp-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.napp-tools :deep(.ant-input-affix-wrapper) {
+  max-width: 240px;
+}
+
+.napp-count {
+  margin-left: auto;
+  flex: none;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.napp-list {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.napp-head {
+  display: flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--fg-3);
+}
+
+.napp-head span:last-child {
+  margin-left: auto;
+}
+
+.napp-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 42px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.napp-row:last-child {
+  border-bottom: 0;
+}
+
+.napp-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.napp-empty {
+  margin: 0;
+  padding: 20px 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--fg-3);
 }
 </style>

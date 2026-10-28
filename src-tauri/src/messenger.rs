@@ -247,6 +247,14 @@ fn qq_access() -> Result<UserNotificationListenerAccessStatus, String> {
 static ICONS: LazyLock<Mutex<HashMap<String, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// 应用显示名缓存：通知里拿到的名字给「通知横幅」设置页复用
+static APP_NAMES: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn cached_app_name(aumid: &str) -> Option<String> {
+    APP_NAMES.lock().ok().and_then(|m| m.get(aumid).cloned())
+}
+
 fn app_icon(info: &AppInfo, aumid: &str) -> String {
     if let Ok(cache) = ICONS.lock() {
         if let Some(icon) = cache.get(aumid) {
@@ -319,6 +327,11 @@ fn parse_notification(n: &UserNotification) -> Option<NotifyItem> {
         .map(|s| s.to_string())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| aumid.clone());
+    if app != aumid {
+        if let Ok(mut cache) = APP_NAMES.lock() {
+            cache.insert(aumid.clone(), app.clone());
+        }
+    }
     let icon = app_icon(&info, &aumid);
     let id = n.Id().ok()?;
     let ticks = n.CreationTime().ok()?.UniversalTime;

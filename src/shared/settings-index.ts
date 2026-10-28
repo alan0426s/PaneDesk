@@ -494,6 +494,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   {
     page: 'island',
     pageLabel: '灵动岛',
+    section: '灵动岛通知横幅',
+    title: '应用通知横幅',
+    subtitle: '扫描应用并单独关闭右下角横幅',
+    keywords: ['island', 'banner', 'toast', 'notification', '灵动岛', '通知', '横幅', '右下角', '扫描', '关闭'],
+  },
+  {
+    page: 'island',
+    pageLabel: '灵动岛',
     section: '灵动岛剪贴板',
     title: '记录剪贴板',
     subtitle: '记录复制过的文字和图片',

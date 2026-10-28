@@ -18,6 +18,7 @@ mod island;
 mod clipboard;
 mod media;
 mod messenger;
+mod notify_apps;
 mod taskbar;
 mod toolbox;
 mod snap;
@@ -246,6 +247,8 @@ fn main() {
             messenger::open_notification,
             messenger::open_qq,
             messenger::open_wechat,
+            notify_apps::scan_notification_apps,
+            notify_apps::set_notification_app_banner,
             translate::translate_take_pending,
             commands::open_target,
             commands::reveal_path,
