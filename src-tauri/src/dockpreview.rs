@@ -17,12 +17,18 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const LABEL: &str = "dock-preview";
 
-const PREVIEW_W: f64 = 660.0;
-const PREVIEW_H: f64 = 372.0;
-/// 卡片四周的透明留白，给投影留地方（页面 CSS 的 padding 要一致）
-const PAD: f64 = 12.0;
-/// 卡片底边到 Dock 面板上沿的距离
-const GAP: f64 = 10.0;
+/// 卡片可视尺寸（逻辑 px）
+const CARD_W: f64 = 636.0;
+const CARD_H: f64 = 348.0;
+/// 卡片四周的透明留白，给投影留地方（页面 CSS 的 padding 要一致）。
+/// 必须大于阴影的最大外延（向下约 40px），否则窗口边界会把投影切成硬边。
+const PAD: f64 = 44.0;
+/// 窗口 = 卡片 + 四周留白
+const PREVIEW_W: f64 = CARD_W + PAD * 2.0;
+const PREVIEW_H: f64 = CARD_H + PAD * 2.0;
+/// 卡片底边到 Dock 面板上沿的距离。留白比它大 10px，窗口底边只压住面板最上面
+/// 10px（图标放大后的最高点），既给投影留足空间，又不会挡住图标可点区域。
+const GAP: f64 = 34.0;
 /// 光标离开「Dock ∪ 预览」多久后收起
 const LEAVE_GRACE: Duration = Duration::from_millis(450);
 

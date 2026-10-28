@@ -18,7 +18,7 @@ body,
 
 .pv-wrap {
   height: 100%;
-  padding: 12px; /* 与 Rust dockpreview.rs 的 PAD 一致 */
+  padding: 44px; /* 与 Rust dockpreview.rs 的 PAD 一致：给投影留出空间，避免被窗口边界裁切 */
 }
 
 .pv-card {
@@ -29,9 +29,10 @@ body,
   overflow: hidden;
   background: linear-gradient(180deg, rgba(32, 32, 40, 0.97), rgba(14, 14, 18, 0.97));
   border: 1px solid var(--dlg-border-strong);
+  /* 最大外延：向下 10+34-4=40px、左右 30px，均在 44px 留白内 */
   box-shadow:
-    0 18px 48px rgba(0, 0, 0, 0.55),
-    0 4px 14px rgba(0, 0, 0, 0.35),
+    0 10px 34px -4px rgba(0, 0, 0, 0.55),
+    0 3px 10px rgba(0, 0, 0, 0.35),
     inset 0 1px 0 rgba(255, 255, 255, 0.1);
   animation: pv-in 0.16s ease-out both;
 }
