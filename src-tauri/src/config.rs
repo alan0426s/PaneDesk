@@ -40,6 +40,12 @@ pub struct DockSettings {
     /// 未固定的运行中应用也显示在 Dock 右侧（macOS 逻辑，默认开）
     #[serde(default = "default_true")]
     pub show_running_apps: bool,
+    /// 用户拖动后的锚点（逻辑 px，屏幕绝对坐标）：水平中心 + 顶边。
+    /// None = 底部居中。宽度变化时围绕中心向两侧生长。
+    #[serde(default)]
+    pub anchor_x: Option<f64>,
+    #[serde(default)]
+    pub anchor_y: Option<f64>,
 }
 
 fn default_true() -> bool {
@@ -54,6 +60,8 @@ impl Default for DockSettings {
             spacing: 12.0,
             glass_transparency: default_transparency(),
             show_running_apps: true,
+            anchor_x: None,
+            anchor_y: None,
         }
     }
 }

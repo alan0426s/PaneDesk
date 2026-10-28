@@ -201,6 +201,7 @@ fn main() {
             commands::load_dock_config,
             commands::save_dock_config,
             commands::dock_resize,
+            commands::dock_save_position,
             commands::open_target,
             commands::reveal_path,
             commands::desktop_dir,
@@ -386,12 +387,24 @@ fn position_dock(app: &tauri::AppHandle) {
     };
     let w = 800.0 * area.scale;
     let h = 144.0 * area.scale;
-    let x = area.x as f64 + (area.width as f64 - w) / 2.0;
-    // 窗口底边贴工作区底边；面板下方由 .dock-panel 的 18px 下边距留出阴影空间
-    let y = area.y as f64 + area.height as f64 - h;
+    // 用户拖动过就回到他放的位置（水平中心 + 顶边）；没拖过则底部居中
+    let (x, y) = if let Ok(cfg) = config::load(app) {
+        match (cfg.settings.anchor_x, cfg.settings.anchor_y) {
+            (Some(cx), Some(ty)) => (cx * area.scale - w / 2.0, ty * area.scale),
+            _ => (
+                area.x as f64 + (area.width as f64 - w) / 2.0,
+                area.y as f64 + area.height as f64 - h,
+            ),
+        }
+    } else {
+        (
+            area.x as f64 + (area.width as f64 - w) / 2.0,
+            area.y as f64 + area.height as f64 - h,
+        )
+    };
     let _ = dock.set_position(tauri::PhysicalPosition {
-        x: x as i32,
-        y: y as i32,
+        x: x.round() as i32,
+        y: y.round() as i32,
     });
 }
 

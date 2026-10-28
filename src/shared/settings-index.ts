@@ -417,6 +417,24 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     keywords: ['download', '下载目录', '保存位置', '文件夹', '路径'],
   },
 
+  // ---------------- 待办 ----------------
+  {
+    page: 'todo',
+    pageLabel: '待办',
+    section: '待办',
+    title: '新增待办',
+    subtitle: '输入内容回车添加，工作台待办卡片实时同步',
+    keywords: ['todo', 'task', '待办', '任务', '添加', '工作台', '同步'],
+  },
+  {
+    page: 'todo',
+    pageLabel: '待办',
+    section: '待办',
+    title: '待办列表',
+    subtitle: '勾选完成 / 删除，与工作台共用同一份列表',
+    keywords: ['todo', 'task', '待办', '列表', '完成', '删除', '同步', '工作台'],
+  },
+
   // ---------------- Dock 设置 ----------------
   {
     page: 'dock',

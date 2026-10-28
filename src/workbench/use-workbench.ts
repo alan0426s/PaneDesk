@@ -557,6 +557,12 @@ export function useWorkbench() {
           settings.value = { ...DEFAULT_SETTINGS, ...e.payload, todos: e.payload.todos ?? [] }
         }),
       )
+      // 设置页「待办」改写列表后广播过来（与工作台卡片共用同一份数据）
+      unlisteners.push(
+        await winListen<WbTodo[]>('workbench-todos', (e) => {
+          settings.value = { ...settings.value, todos: e.payload ?? [] }
+        }),
+      )
       unlisteners.push(await winListen('memo-notes-changed', () => void loadNotes()))
     } catch {
       /* 非 Tauri 环境 */

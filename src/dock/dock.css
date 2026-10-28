@@ -56,6 +56,8 @@ body,
 }
 
 .dock-panel {
+  /* 顶部拖拽带用绝对定位锚在面板上沿 */
+  position: relative;
   padding: 6px 10px 4px;
   /* 固定浅色玻璃：暗色主题的浅金在奶白面上对比太弱，这里固定用亮色主题的暖金 */
   --dlg-accent: #b7791f;
@@ -68,6 +70,41 @@ body,
   transition: outline-color 0.15s ease;
 }
 
+
+/* ---- 顶部拖拽带 ----
+ * 只占面板最上面 8px：按住这里拖动整个 Dock（data-tauri-drag-region 由 Tauri
+ * 接管原生拖动）；悬停时露出一条小横条作为可抓取的提示。 */
+.dock-grab {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 8px;
+  z-index: 50;
+  cursor: grab;
+}
+
+.dock-grab:active {
+  cursor: grabbing;
+}
+
+.dock-grab::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  width: 30px;
+  height: 3px;
+  margin-left: -15px;
+  border-radius: 2px;
+  background: rgba(92, 70, 28, 0.3);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.dock-panel:hover .dock-grab::after {
+  opacity: 1;
+}
 
 /* 有文件被拖到 Dock 上：描一圈强调色，提示「松手就加进来」 */
 .dock-panel.drag-active {

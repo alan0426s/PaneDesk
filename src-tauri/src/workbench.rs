@@ -220,5 +220,9 @@ pub fn save_workbench_todos(app: AppHandle, todos: Vec<WorkbenchTodo>) {
     s.todos = todos;
     if let Err(e) = save(&app, &s) {
         eprintln!("[workbench] save todos failed: {e}");
+        return;
     }
+    // 设置页的「待办」与工作台卡片共用这份列表：任何一侧改动都广播，
+    // 另一侧（若开着）立即刷新，避免两边各自持有旧副本。
+    let _ = app.emit("workbench-todos", &s.todos);
 }

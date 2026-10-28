@@ -13,6 +13,7 @@ import GeneralSettings from './views/GeneralSettings.vue'
 import MemoSettings from './views/MemoSettings.vue'
 import ToolboxSettings from './views/ToolboxSettings.vue'
 import WorkbenchSettings from './views/WorkbenchSettings.vue'
+import TodoSettings from './views/TodoSettings.vue'
 import DownloadCenter from './views/DownloadCenter.vue'
 
 const selected = ref(['dock'])
@@ -95,6 +96,7 @@ const pageMap: Record<string, Component> = {
   memo: MemoSettings,
   download: DownloadCenter,
   toolbox: ToolboxSettings,
+  todo: TodoSettings,
   settings: GeneralSettings,
 }
 const pageComp = computed(() => pageMap[selected.value[0]] ?? null)

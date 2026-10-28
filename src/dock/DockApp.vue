@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import LiquidGlass from '@/components/LiquidGlass.vue'
 import type { DockConfig, Tile } from '@/shared/dock-config'
 import { DEFAULT_DOCK_CONFIG, glassAlpha } from '@/shared/dock-config'
@@ -940,6 +941,44 @@ watch([stripLength, stripThickness], () => void reportSize())
 // 运行区图标数量变化（应用启动/退出）时重排几何，否则新出现的图标会拿到默认槽位叠在左边
 watch(dockCount, () => recompute(null))
 
+/* ---------------- 拖动 Dock ----------------
+ * 面板顶部一条 8px 的透明拖拽带（data-tauri-drag-region）：按住它拖动整个 Dock。
+ * 拖动结束后把窗口位置写进 dock.config.json，之后 dock_resize 不再拉回底部居中。
+ */
+let moveOff: (() => void) | undefined
+let posTimer = 0
+
+async function persistDockPosition() {
+  try {
+    const win = getCurrentWindow()
+    const [pos, size, scale] = await Promise.all([
+      win.outerPosition(),
+      win.outerSize(),
+      win.scaleFactor(),
+    ])
+    // 存「水平中心 + 顶边」：Dock 宽度随运行中应用增减时围绕中心生长
+    await invoke('dock_save_position', {
+      x: (pos.x + size.width / 2) / scale,
+      y: pos.y / scale,
+    })
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+
+/** 第一次按住拖拽带时才挂 onMoved，避免启动阶段的程序化定位被当成用户拖动 */
+async function onGrabPointerDown() {
+  if (moveOff) return
+  try {
+    moveOff = await getCurrentWindow().onMoved(() => {
+      window.clearTimeout(posTimer)
+      posTimer = window.setTimeout(() => void persistDockPosition(), 350)
+    })
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+
 onMounted(async () => {
   await load()
   // 配置读完再报一次：load() 是异步的，首帧时 tiles 还是空的
@@ -993,6 +1032,8 @@ onUnmounted(() => {
   unlistenMenuClosed?.()
   menuOpen.value = false
   window.clearInterval(runTimer)
+  window.clearTimeout(posTimer)
+  moveOff?.()
   hideTip()
   hidePreview()
   void invoke('dock_menu_hide').catch(() => {})
@@ -1021,6 +1062,13 @@ onUnmounted(() => {
       :tint="glassTint"
       variant="tabbar"
     >
+      <!-- 顶部拖拽带：按住它可以把整个 Dock 拖到桌面任意位置 -->
+      <div
+        class="dock-grab"
+        data-tauri-drag-region
+        title="按住拖动 Dock"
+        @pointerdown="onGrabPointerDown"
+      />
       <div
         ref="stripRef"
         class="strip"

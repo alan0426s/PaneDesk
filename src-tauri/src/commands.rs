@@ -835,7 +835,22 @@ pub fn primary_work_area(app: &tauri::AppHandle) -> Option<WorkArea> {
 /// 最近一次由前端上报的 Dock 内容尺寸（逻辑 px），尺寸变化时据此重排
 static DOCK_BASE_SIZE: LazyLock<Mutex<(f64, f64)>> = LazyLock::new(|| Mutex::new((0.0, 0.0)));
 
-/// 按「底边固定」重新摆放 Dock。
+/// 用户拖动后保存的 Dock 锚点（逻辑 px，屏幕绝对坐标）：水平中心 + 顶边。
+fn dock_saved_anchor(app: &AppHandle) -> Option<(f64, f64)> {
+    let cfg = crate::config::load(app).ok()?;
+    Some((cfg.settings.anchor_x?, cfg.settings.anchor_y?))
+}
+
+/// 保存 Dock 锚点（前端在拖动结束后调用）。只改锚点字段，顺带落盘。
+#[tauri::command]
+pub fn dock_save_position(app: AppHandle, x: f64, y: f64) -> Result<(), String> {
+    let mut cfg = crate::config::load(&app)?;
+    cfg.settings.anchor_x = Some(x);
+    cfg.settings.anchor_y = Some(y);
+    crate::config::save(&app, &cfg)
+}
+
+/// 按「底边固定」重新摆放 Dock；用户拖过之后改用保存的位置，不再拉回底部居中。
 ///
 /// 前端上报的宽高已经包含面板四周的阴影留白（窗口比可视面板大一圈），
 /// 窗口底边直接贴工作区底边，面板本身的视觉位置由内边距决定。
@@ -850,14 +865,27 @@ fn apply_dock_window(app: &tauri::AppHandle) -> Option<(f64, f64)> {
     let scale = area.scale;
     let wpx = (w * scale).round() as i32;
     let hpx = (base_h * scale).round() as i32;
-    let xpx = area.x + ((area.width as f64 - w * scale) / 2.0).round() as i32;
-    let ypx = area.y + (area.height as f64 - base_h * scale).round() as i32;
+    let (mut xpx, mut ypx) = match dock_saved_anchor(app) {
+        Some((cx, ty)) => (
+            (cx * scale).round() as i32 - wpx / 2,
+            (ty * scale).round() as i32,
+        ),
+        None => (
+            area.x + ((area.width as f64 - w * scale) / 2.0).round() as i32,
+            area.y + (area.height as f64 - base_h * scale).round() as i32,
+        ),
+    };
+    // 分辨率变化 / 拖到边外时兜底：保证窗口完整落在工作区内
+    let max_x = (area.x + area.width as i32 - wpx).max(area.x);
+    let max_y = (area.y + area.height as i32 - hpx).max(area.y);
+    xpx = xpx.clamp(area.x, max_x);
+    ypx = ypx.clamp(area.y, max_y);
     if let Ok(h) = dock.hwnd() {
         crate::sys::set_window_rect(h.0 as isize, xpx, ypx, wpx, hpx);
     } else {
         // 拿不到 HWND 时退回 Tauri 的两步设置（极少发生）
-        let lx = area.x as f64 / scale + (area.width as f64 / scale - w) / 2.0;
-        let ly = area.y as f64 / scale + (area.height as f64 / scale) - base_h;
+        let lx = xpx as f64 / scale;
+        let ly = ypx as f64 / scale;
         let _ = dock.set_size(tauri::LogicalSize::new(w, base_h));
         let _ = dock.set_position(tauri::LogicalPosition::new(lx, ly));
     }

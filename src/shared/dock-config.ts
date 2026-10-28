@@ -45,6 +45,9 @@ export interface DockSettings {
   glassTransparency: number
   /** 未固定的运行中应用也显示在 Dock 右侧（macOS 逻辑） */
   showRunningApps: boolean
+  /** 拖动后的锚点（逻辑 px，屏幕绝对坐标）：水平中心 + 顶边；缺省 = 底部居中 */
+  anchorX?: number | null
+  anchorY?: number | null
 }
 
 export interface DockConfig {
