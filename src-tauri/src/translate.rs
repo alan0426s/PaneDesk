@@ -6,6 +6,7 @@
 //!
 //! 长文本按 ~420 字符切块（优先在标点/换行处切），逐块请求，避免单次 q 过大。
 
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -188,6 +189,32 @@ fn show(app: &AppHandle) {
             let _ = w.emit("translate-focus", ());
         }
     });
+}
+
+/// 灵动岛「翻译」按钮带过来的待填文本：窗口还没建好时先存着，页面挂载后取走
+static PENDING_TEXT: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+
+/// 打开翻译窗口并把文本填进原文框（空文本 = 只打开）
+pub fn open_with_text(app: &AppHandle, text: Option<String>) {
+    let text = text.filter(|t| !t.trim().is_empty());
+    if let Ok(mut p) = PENDING_TEXT.lock() {
+        *p = text.clone();
+    }
+    let existed = app.get_webview_window(WINDOW).is_some();
+    show(app);
+    if existed {
+        if let Some(t) = &text {
+            let _ = app.emit_to(WINDOW, "translate-fill", t);
+        }
+        if let Ok(mut p) = PENDING_TEXT.lock() {
+            *p = None;
+        }
+    }
+}
+
+#[tauri::command]
+pub fn translate_take_pending() -> Option<String> {
+    PENDING_TEXT.lock().ok().and_then(|mut p| p.take())
 }
 
 /// 全局快捷键：开着就藏，关着就打开

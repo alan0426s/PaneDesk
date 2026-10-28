@@ -16,6 +16,7 @@ const copied = ref(false)
 const inputEl = ref<HTMLTextAreaElement>()
 
 let unFocus: (() => void) | undefined
+let unFill: (() => void) | undefined
 let copyTimer = 0
 
 const detectedLabel = computed(() =>
@@ -75,6 +76,14 @@ function onKey(e: KeyboardEvent) {
   }
 }
 
+function fill(text: string) {
+  input.value = text
+  output.value = ''
+  detected.value = ''
+  error.value = ''
+  void nextTick(() => inputEl.value?.focus())
+}
+
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
   try {
@@ -82,8 +91,17 @@ onMounted(async () => {
     unFocus = await winListen('translate-focus', () => {
       void nextTick(() => inputEl.value?.focus())
     })
+    // 灵动岛「译」：带过来的文本直接填进原文
+    unFill = await winListen<string>('translate-fill', (e) => fill(String(e.payload ?? '')))
   } catch {
     /* 浏览器预览 */
+  }
+  try {
+    // 窗口还没建好时文本先存在 Rust 侧，这里取走
+    const pending = await invoke<string | null>('translate_take_pending')
+    if (pending) fill(pending)
+  } catch {
+    /* 非 Tauri 环境 */
   }
   void nextTick(() => inputEl.value?.focus())
 })
@@ -92,6 +110,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
   window.clearTimeout(copyTimer)
   unFocus?.()
+  unFill?.()
 })
 </script>
 

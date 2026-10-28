@@ -14,6 +14,10 @@ mod memo;
 mod sys;
 mod sysmon;
 mod trashcan;
+mod island;
+mod clipboard;
+mod media;
+mod messenger;
 mod taskbar;
 mod toolbox;
 mod snap;
@@ -172,6 +176,10 @@ fn main() {
             sysmon::init(app.handle());
             // 桌面回收站（默认关闭；设置里打开后建窗）
             trashcan::init(app.handle());
+            // 顶部灵动岛（含剪贴板监听）；默认开启
+            island::init(app.handle());
+            // QQ / 微信消息提醒（系统通知 + 任务栏提醒）
+            messenger::init(app.handle());
 
             // 全局快捷键：桌面整理 + 桌面图标（注册失败只记日志，不让应用起不来）
             let launcher_shortcut = match config::load_launcher(app.handle()) {
@@ -214,6 +222,32 @@ fn main() {
             trashcan::trash_set_size,
             trashcan::trash_open_bin,
             trashcan::trash_delete,
+            island::load_island_settings,
+            island::island_hidden,
+            island::island_set_enabled,
+            island::island_save_appearance,
+            island::island_set_mode,
+            island::island_save_position,
+            island::island_open_settings,
+            island::island_translate,
+            clipboard::clipboard_snapshot,
+            clipboard::clipboard_copy,
+            clipboard::clipboard_delete,
+            clipboard::clipboard_toggle_favorite,
+            clipboard::clipboard_clear,
+            clipboard::clipboard_save_settings,
+            media::media_snapshot,
+            media::media_action,
+            messenger::messenger_state,
+            messenger::set_notifications_enabled,
+            messenger::set_wechat_enabled,
+            messenger::clear_notifications,
+            messenger::request_notification_access,
+            messenger::open_notification_settings,
+            messenger::open_notification,
+            messenger::open_qq,
+            messenger::open_wechat,
+            translate::translate_take_pending,
             commands::open_target,
             commands::reveal_path,
             commands::desktop_dir,

@@ -26,6 +26,7 @@ export default defineConfig({
         translate: 'translate.html',
         workbench: 'workbench.html',
         trash: 'trash.html',
+        island: 'island.html',
       },
     },
   },

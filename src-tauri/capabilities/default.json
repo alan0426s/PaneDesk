@@ -17,7 +17,8 @@
     "translate",
     "video-downloader",
     "workbench",
-    "trash"
+    "trash",
+    "island"
   ],
   "permissions": [
     "core:default",

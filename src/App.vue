@@ -13,6 +13,7 @@ import GeneralSettings from './views/GeneralSettings.vue'
 import MemoSettings from './views/MemoSettings.vue'
 import ToolboxSettings from './views/ToolboxSettings.vue'
 import WorkbenchSettings from './views/WorkbenchSettings.vue'
+import IslandSettings from './views/IslandSettings.vue'
 import TodoSettings from './views/TodoSettings.vue'
 import DownloadCenter from './views/DownloadCenter.vue'
 
@@ -25,6 +26,7 @@ const query = ref('')
  */
 const navItems = [
   { key: 'workbench', label: '工作台', icon: '🌌' },
+  { key: 'island', label: '灵动岛', icon: '🏝️' },
   { key: 'dock', label: 'Dock 设置', icon: '🧩' },
   { key: 'launcher', label: '桌面整理', icon: '🗂️' },
   { key: 'cells', label: '桌面格子', icon: '🧱' },
@@ -90,6 +92,7 @@ const currentLabel = computed(
  */
 const pageMap: Record<string, Component> = {
   workbench: WorkbenchSettings,
+  island: IslandSettings,
   dock: DockSettings,
   launcher: LauncherSettings,
   cells: CellSettings,

@@ -1,0 +1,493 @@
+//! 顶部灵动岛：折叠时是一条窄条，点击展开成面板。
+//!
+//! 窗口是一个固定大小的透明「舞台」（880×560），岛体居中靠上；鼠标在岛体
+//! 圆角矩形之外时整窗穿透（16ms 光标看守），不会挡住其他窗口。
+//! 展开时窗口获得焦点，点到别处 / Esc 就收起。
+//!
+//! 内容：待办（与工作台同一份数据）、剪贴板历史、媒体控制、翻译入口。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+pub const LABEL: &str = "island";
+
+/// 固定舞台（逻辑 px，留给阴影与展开动画）
+const STAGE_W: f64 = 880.0;
+const STAGE_H: f64 = 560.0;
+/// 舞台四周的透明留白（阴影）
+const PAD: f64 = 24.0;
+/// 折叠条 / 展开面板（逻辑 px，scale = 1 时）
+const COLLAPSED_W: f64 = 380.0;
+const COLLAPSED_H: f64 = 46.0;
+const EXPANDED_W: f64 = 700.0;
+/// 通知横幅（收到消息时短暂展开成「图标 + 内容」）
+const BANNER_W: f64 = 520.0;
+const BANNER_H: f64 = 64.0;
+const EXPANDED_H: f64 = 420.0;
+const RADIUS: f64 = 23.0;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandSettings {
+    pub enabled: bool,
+    /// 相对工作区中心的水平偏移（逻辑 px）
+    pub offset_x: f64,
+    /// 岛体上沿距工作区顶部（逻辑 px）
+    pub top_offset: f64,
+    /// 0.85 – 1.15
+    pub scale: f64,
+    /// 玻璃不透明度 60 – 100
+    pub opacity: f64,
+    /// dark | light
+    pub glass: String,
+    /// 默认收起在屏幕顶部：鼠标划到顶部或来消息时滑下来
+    #[serde(default = "default_auto_hide")]
+    pub auto_hide: bool,
+}
+
+fn default_auto_hide() -> bool {
+    true
+}
+
+impl Default for IslandSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            offset_x: 0.0,
+            top_offset: 10.0,
+            scale: 1.0,
+            opacity: 92.0,
+            glass: "dark".into(),
+            auto_hide: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Collapsed,
+    Banner,
+    Expanded,
+}
+
+/// 看守线程每 16ms 读一次，缓存在内存里，别每次读文件
+static SETTINGS: LazyLock<Mutex<IslandSettings>> =
+    LazyLock::new(|| Mutex::new(IslandSettings::default()));
+static MODE: LazyLock<Mutex<Mode>> = LazyLock::new(|| Mutex::new(Mode::Collapsed));
+/// 是否收起在屏幕顶部之外（自动隐藏模式）
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+fn settings_now() -> IslandSettings {
+    SETTINGS
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default()
+}
+
+fn mode_now() -> Mode {
+    MODE.lock().map(|m| *m).unwrap_or(Mode::Collapsed)
+}
+
+fn set_hidden(app: &AppHandle, hidden: bool) {
+    HIDDEN.store(hidden, Ordering::Relaxed);
+    let _ = app.emit_to(LABEL, "island-visibility", if hidden { "hidden" } else { "shown" });
+    if hidden {
+        if let Some(w) = app.get_webview_window(LABEL) {
+            let _ = w.set_ignore_cursor_events(true);
+        }
+    }
+}
+
+fn ensure_shown(app: &AppHandle) {
+    if HIDDEN.load(Ordering::Relaxed) {
+        set_hidden(app, false);
+    }
+}
+
+fn set_mode(app: &AppHandle, mode: Mode) {
+    if let Ok(mut m) = MODE.lock() {
+        *m = mode;
+    }
+    let _ = app.emit_to(
+        LABEL,
+        "island-mode",
+        match mode {
+            Mode::Expanded => "expanded",
+            Mode::Banner => "banner",
+            Mode::Collapsed => "collapsed",
+        },
+    );
+    if mode != Mode::Collapsed {
+        // 横幅 / 展开面板都要先滑下来
+        ensure_shown(app);
+    }
+    if mode == Mode::Expanded {
+        if let Some(w) = app.get_webview_window(LABEL) {
+            let _ = w.set_focus();
+        }
+    }
+}
+
+fn path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("island.json"))
+}
+
+pub fn load(app: &AppHandle) -> IslandSettings {
+    let Ok(p) = path(app) else {
+        return IslandSettings::default();
+    };
+    let mut s = std::fs::read_to_string(&p)
+        .ok()
+        .and_then(|t| serde_json::from_str::<IslandSettings>(&t).ok())
+        .unwrap_or_default();
+    normalize(&mut s);
+    s
+}
+
+fn normalize(s: &mut IslandSettings) {
+    s.scale = s.scale.clamp(0.85, 1.15);
+    s.opacity = s.opacity.clamp(60.0, 100.0);
+    s.top_offset = s.top_offset.clamp(0.0, 200.0);
+    s.offset_x = s.offset_x.clamp(-800.0, 800.0);
+    if s.glass != "light" {
+        s.glass = "dark".into();
+    }
+}
+
+fn save(app: &AppHandle, s: &IslandSettings) -> Result<(), String> {
+    let p = path(app)?;
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(
+        &tmp,
+        serde_json::to_string_pretty(s).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+}
+
+fn work_area(app: &AppHandle) -> (f64, f64, f64, f64) {
+    if let Ok(Some(m)) = app.primary_monitor() {
+        let s = m.scale_factor();
+        let a = m.work_area();
+        (
+            a.position.x as f64 / s,
+            a.position.y as f64 / s,
+            a.size.width as f64 / s,
+            a.size.height as f64 / s,
+        )
+    } else {
+        (0.0, 0.0, 1920.0, 1040.0)
+    }
+}
+
+fn island_size(s: &IslandSettings) -> (f64, f64) {
+    let (w, h) = match mode_now() {
+        Mode::Expanded => (EXPANDED_W, EXPANDED_H),
+        Mode::Banner => (BANNER_W, BANNER_H),
+        Mode::Collapsed => (COLLAPSED_W, COLLAPSED_H),
+    };
+    (w * s.scale, h * s.scale)
+}
+
+/// 窗口位置（逻辑 px）：岛体顶部 = 工作区顶 + top_offset，水平按 offset 偏移
+fn target_position(app: &AppHandle, s: &IslandSettings) -> (f64, f64) {
+    let (wa_x, wa_y, wa_w, _wa_h) = work_area(app);
+    (
+        wa_x + wa_w / 2.0 - STAGE_W / 2.0 + s.offset_x,
+        wa_y + s.top_offset - PAD,
+    )
+}
+
+fn apply_position(app: &AppHandle) {
+    let Some(w) = app.get_webview_window(LABEL) else {
+        return;
+    };
+    let s = settings_now();
+    let (x, y) = target_position(app, &s);
+    let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+    let _ = w.set_size(tauri::LogicalSize::new(STAGE_W, STAGE_H));
+}
+
+fn spawn(app: &AppHandle) -> Result<(), String> {
+    if app.get_webview_window(LABEL).is_some() {
+        return Ok(());
+    }
+    let s = load(app);
+    if let Ok(mut c) = SETTINGS.lock() {
+        *c = s.clone();
+    }
+    let win = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("island.html".into()))
+        .title("灵动岛")
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .always_on_top(true)
+        .inner_size(STAGE_W, STAGE_H)
+        .build()
+        .map_err(|e| e.to_string())?;
+    if let Ok(h) = win.hwnd() {
+        crate::sys::make_tool_window(h.0 as isize);
+    }
+    let hidden = s.auto_hide;
+    HIDDEN.store(hidden, Ordering::Relaxed);
+    let _ = win.set_ignore_cursor_events(hidden);
+    let handle = app.clone();
+    win.on_window_event(move |event| {
+        if let tauri::WindowEvent::Focused(false) = event {
+            // 展开时点到别处 = 收起（和 Spotlight 一致）
+            if mode_now() == Mode::Expanded {
+                set_mode(&handle, Mode::Collapsed);
+            }
+        }
+    });
+    apply_position(app);
+    start_watch(app.clone());
+    Ok(())
+}
+
+/// 光标看守：只在岛体圆角矩形内接收鼠标，其余部分整窗穿透；
+/// 自动隐藏模式下，鼠标划到工作区顶部热区时滑下来，离开 700ms 后收起。
+fn start_watch(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut ignoring = true;
+        let mut outside_since: Option<Instant> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(16));
+            let Some(win) = app.get_webview_window(LABEL) else {
+                return;
+            };
+            if !matches!(win.is_visible(), Ok(true)) {
+                continue;
+            }
+            // 扛 Win+D：被最小化/隐藏就无激活拉回
+            if let Ok(h) = win.hwnd() {
+                let raw = h.0 as isize;
+                if crate::sys::is_minimized(raw) {
+                    crate::sys::restore_if_minimized(raw);
+                }
+            }
+            let Ok(pos) = win.outer_position() else {
+                continue;
+            };
+            let scale = win.scale_factor().unwrap_or(1.0);
+            let s = settings_now();
+            let (w, h) = island_size(&s);
+            let left = (STAGE_W - w) / 2.0;
+            let top = PAD;
+            let (cx, cy) = crate::sys::cursor_pos();
+            let lx = (cx as f64 - pos.x as f64) / scale;
+            let ly = (cy as f64 - pos.y as f64) / scale;
+            let r = RADIUS * s.scale;
+            let rx = lx.clamp(left + r, left + w - r);
+            let ry = ly.clamp(top + r, top + h - r);
+            let inside = lx >= left
+                && lx <= left + w
+                && ly >= top
+                && ly <= top + h
+                && (lx - rx).powi(2) + (ly - ry).powi(2) <= r * r;
+
+            // 顶部热区：工作区最上面 8px，横向围绕岛体中心
+            let (wa_x, wa_y, _wa_w, _wa_h) = work_area(&app);
+            let _ = wa_x;
+            let island_center = pos.x as f64 + STAGE_W * scale / 2.0;
+            let half_hot = (COLLAPSED_W / 2.0 + 60.0) * scale;
+            let hot_bottom = (wa_y + 8.0) * scale;
+            let in_hot = (cy as f64) <= hot_bottom
+                && (cx as f64) >= island_center - half_hot
+                && (cx as f64) <= island_center + half_hot;
+
+            // 收起状态：鼠标碰到顶部热区才滑下来
+            if s.auto_hide && HIDDEN.load(Ordering::Relaxed) {
+                if in_hot {
+                    set_hidden(&app, false);
+                } else {
+                    if !ignoring {
+                        let _ = win.set_ignore_cursor_events(true);
+                        ignoring = true;
+                    }
+                    continue;
+                }
+            }
+
+            let keep = inside || (s.auto_hide && in_hot);
+            let ignore = !inside;
+            if ignore != ignoring {
+                if win.set_ignore_cursor_events(ignore).is_ok() {
+                    ignoring = ignore;
+                }
+            }
+
+            if keep {
+                outside_since = None;
+            } else if s.auto_hide && mode_now() == Mode::Collapsed {
+                let since = *outside_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_millis(700) {
+                    outside_since = None;
+                    set_hidden(&app, true);
+                    if !ignoring {
+                        let _ = win.set_ignore_cursor_events(true);
+                        ignoring = true;
+                    }
+                }
+            } else {
+                outside_since = None;
+            }
+        }
+    });
+}
+
+/// setup：启用时建窗 + 启动剪贴板监听
+pub fn init(app: &AppHandle) {
+    let s = load(app);
+    if let Ok(mut c) = SETTINGS.lock() {
+        *c = s.clone();
+    }
+    if s.enabled {
+        if let Err(e) = spawn(app) {
+            eprintln!("[island] spawn failed: {e}");
+        }
+    }
+    crate::clipboard::start(app.clone());
+}
+
+// ---------------------------------------------------------------------------
+// commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn load_island_settings(app: AppHandle) -> IslandSettings {
+    load(&app)
+}
+
+#[tauri::command]
+pub fn island_hidden() -> bool {
+    HIDDEN.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+pub fn island_set_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mut s = load(&app);
+    s.enabled = enabled;
+    save(&app, &s)?;
+    if let Ok(mut c) = SETTINGS.lock() {
+        *c = s.clone();
+    }
+    if enabled {
+        let app2 = app.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = spawn(&app2) {
+                eprintln!("[island] spawn failed: {e}");
+            }
+            if let Some(w) = app2.get_webview_window(LABEL) {
+                let _ = w.show();
+                apply_position(&app2);
+            }
+        });
+    } else {
+        set_mode(&app, Mode::Collapsed);
+        if let Some(w) = app.get_webview_window(LABEL) {
+            let _ = w.hide();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn island_save_appearance(
+    app: AppHandle,
+    top_offset: f64,
+    scale: f64,
+    opacity: f64,
+    glass: String,
+    auto_hide: bool,
+) -> Result<(), String> {
+    let mut s = load(&app);
+    s.top_offset = top_offset;
+    s.scale = scale;
+    s.opacity = opacity;
+    s.glass = glass;
+    s.auto_hide = auto_hide;
+    normalize(&mut s);
+    save(&app, &s)?;
+    if let Ok(mut c) = SETTINGS.lock() {
+        *c = s.clone();
+    }
+    apply_position(&app);
+    // 关掉自动隐藏立刻滑下来；开启且当前是折叠态就先收起
+    if !s.auto_hide {
+        set_hidden(&app, false);
+    } else if mode_now() == Mode::Collapsed {
+        set_hidden(&app, true);
+    }
+    let _ = app.emit_to(LABEL, "island-config", &s);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn island_set_mode(app: AppHandle, mode: String) {
+    set_mode(
+        &app,
+        match mode.as_str() {
+            "expanded" => Mode::Expanded,
+            "banner" => Mode::Banner,
+            _ => Mode::Collapsed,
+        },
+    );
+}
+
+/// 拖动结束：把窗口位置换算回 offsetX / topOffset 并落盘
+#[tauri::command]
+pub fn island_save_position(app: AppHandle) {
+    let Some(w) = app.get_webview_window(LABEL) else {
+        return;
+    };
+    let Ok(pos) = w.outer_position() else {
+        return;
+    };
+    let Ok(osz) = w.outer_size() else {
+        return;
+    };
+    let scale = w.scale_factor().unwrap_or(1.0);
+    let (wa_x, wa_y, wa_w, _) = work_area(&app);
+    let center_x = (pos.x as f64 + osz.width as f64 / 2.0) / scale;
+    let top = pos.y as f64 / scale + PAD;
+    let mut s = load(&app);
+    s.offset_x = (center_x - (wa_x + wa_w / 2.0)).clamp(-800.0, 800.0);
+    s.top_offset = (top - wa_y).clamp(0.0, 200.0);
+    if let Err(e) = save(&app, &s) {
+        eprintln!("[island] save pos failed: {e}");
+    }
+    if let Ok(mut c) = SETTINGS.lock() {
+        *c = s.clone();
+    }
+    let _ = app.emit_to(LABEL, "island-config", &s);
+}
+
+/// 打开设置页并切到「灵动岛」
+#[tauri::command]
+pub fn island_open_settings(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        if let Ok(hwnd) = w.hwnd() {
+            crate::sys::restore_if_minimized(hwnd.0 as isize);
+        }
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    let _ = app.emit("app-open-settings", "island");
+    set_mode(&app, Mode::Collapsed);
+}
+
+/// 岛内「翻译」：把剪贴板文本填进翻译窗口（没有文本就只打开窗口）
+#[tauri::command]
+pub fn island_translate(app: AppHandle) {
+    let text = crate::clipboard::read_text_now();
+    crate::translate::open_with_text(&app, text);
+}
