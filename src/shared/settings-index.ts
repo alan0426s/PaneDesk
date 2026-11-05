@@ -33,6 +33,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   {
     page: 'workbench',
     pageLabel: '工作台',
+    section: '工作台',
+    title: '工作台快捷键',
+    subtitle: '全局快捷键，随时叫出工作台（默认 Ctrl+Alt+W）',
+    keywords: ['workbench', 'shortcut', 'hotkey', '工作台', '快捷键', '热键', 'Ctrl+Alt+W'],
+  },
+  {
+    page: 'workbench',
+    pageLabel: '工作台',
     section: '工作节奏',
     title: '上班时间',
     subtitle: '决定距下班倒计时与工时进度',

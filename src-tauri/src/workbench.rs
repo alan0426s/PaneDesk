@@ -239,6 +239,22 @@ pub fn open(app: &AppHandle) {
     });
 }
 
+/// 快捷键用：开着就**带退场动画**收起，没开就打开。
+///
+/// 收起不能直接 `hide()` —— 退场动画在前端（`closing` 类跑 200ms 再调
+/// `close_workbench`），Rust 侧硬隐藏会把动画截断、面板会「啪」地消失。
+pub fn toggle(app: &AppHandle) {
+    let visible = app
+        .get_webview_window(LABEL)
+        .map(|w| matches!(w.is_visible(), Ok(true)))
+        .unwrap_or(false);
+    if visible {
+        let _ = app.emit_to(LABEL, "workbench-close-request", ());
+    } else {
+        open(app);
+    }
+}
+
 #[tauri::command]
 pub fn open_workbench(app: AppHandle) {
     open(&app);

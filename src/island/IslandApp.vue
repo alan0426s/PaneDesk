@@ -543,6 +543,12 @@ function openSettings() {
   collapse()
 }
 
+/** 岛内直开工作台：先收起岛（它是置顶窗，留着会盖住工作台顶部） */
+function openWorkbench() {
+  collapse()
+  void invoke('open_workbench').catch(() => {})
+}
+
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && expanded.value) {
     e.preventDefault()
@@ -722,6 +728,7 @@ onUnmounted(() => {
             </button>
           </nav>
           <div class="head-actions">
+            <button type="button" title="打开工作台" @click="openWorkbench">台</button>
             <button type="button" title="翻译剪贴板" @click="translate">译</button>
             <button type="button" title="灵动岛设置" @click="openSettings">⚙</button>
             <button type="button" title="收起（Esc）" @click="collapse">⌃</button>

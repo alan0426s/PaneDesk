@@ -348,11 +348,19 @@ pub struct AppSettings {
     /// 翻译窗口的全局快捷键（空串 = 未设置）
     #[serde(default = "default_translate_shortcut")]
     pub translate_shortcut: String,
+    /// 打开工作台的全局快捷键（空串 = 未设置）
+    #[serde(default = "default_workbench_shortcut")]
+    pub workbench_shortcut: String,
 }
 
 fn default_translate_shortcut() -> String {
     // Ctrl+Alt+T 在本机常被输入法/其他工具占用，默认换成更少冲突的 Ctrl+Alt+D
     "Ctrl+Alt+D".into()
+}
+
+fn default_workbench_shortcut() -> String {
+    // 与桌面整理（Ctrl+Alt+Space）、翻译（Ctrl+Alt+D）错开，且 Ctrl+Alt+W 很少被占用
+    "Ctrl+Alt+W".into()
 }
 
 fn default_taskbar_opacity() -> f64 {
@@ -368,6 +376,7 @@ impl Default for AppSettings {
             taskbar_opacity: default_taskbar_opacity(),
             desktop_icons_shortcut: String::new(),
             translate_shortcut: default_translate_shortcut(),
+            workbench_shortcut: default_workbench_shortcut(),
         }
     }
 }

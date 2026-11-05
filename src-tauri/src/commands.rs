@@ -507,12 +507,14 @@ pub enum HotkeyAction {
     Launcher,
     DesktopIcons,
     Translate,
+    Workbench,
 }
 
-/// 三个槽位：桌面整理、桌面图标、翻译。`Shortcut` 是 Copy 的解析结果，
+/// 四个槽位：桌面整理、桌面图标、翻译、工作台。`Shortcut` 是 Copy 的解析结果，
 /// 事件回调里直接按值比对（id 由 mods + key 决定，同一组合键解析结果相等）。
-static HOTKEYS: LazyLock<Mutex<(Option<Shortcut>, Option<Shortcut>, Option<Shortcut>)>> =
-    LazyLock::new(|| Mutex::new((None, None, None)));
+static HOTKEYS: LazyLock<
+    Mutex<(Option<Shortcut>, Option<Shortcut>, Option<Shortcut>, Option<Shortcut>)>,
+> = LazyLock::new(|| Mutex::new((None, None, None, None)));
 
 fn parse_accel(accel: &str) -> Result<Option<Shortcut>, String> {
     let s = accel.trim();
@@ -524,101 +526,104 @@ fn parse_accel(accel: &str) -> Result<Option<Shortcut>, String> {
         .map_err(|e| format!("快捷键「{s}」格式不正确：{e}"))
 }
 
-/// 全量重注册三个槽位。
+/// 全量重注册四个槽位。
 ///
 /// Windows 的 `RegisterHotKey` 没有「换一个键但保留其他键」的批量接口，
 /// 插件这边省事的做法是 `unregister_all` 再逐个注册 —— 所以一次变更必须
-/// 把三个槽位都带上，否则其他键会被静默注销。
-/// 返回 (桌面整理错误, 桌面图标错误, 翻译错误)，`None` = 该槽位正常。
+/// 把四个槽位都带上，否则其他键会被静默注销。
+/// 返回 [桌面整理, 桌面图标, 翻译, 工作台] 的错误，`None` = 该槽位正常。
 fn apply_all(
     app: &AppHandle,
     launcher: &str,
     icons: &str,
     translate: &str,
-) -> (Option<String>, Option<String>, Option<String>) {
+    workbench: &str,
+) -> [Option<String>; 4] {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let gs = app.global_shortcut();
     if let Err(e) = gs.unregister_all() {
         eprintln!("[shortcut] unregister_all failed: {e}");
     }
 
-    let names = ["开关桌面整理", "显示 / 隐藏桌面图标", "翻译"];
-    let mut errors: (Option<String>, Option<String>, Option<String>) = (None, None, None);
-    let mut parsed: [Option<Shortcut>; 3] = [None, None, None];
+    let names = ["开关桌面整理", "显示 / 隐藏桌面图标", "翻译", "打开工作台"];
+    let accels = [launcher, icons, translate, workbench];
+    let mut errors: [Option<String>; 4] = [None, None, None, None];
+    let mut parsed: [Option<Shortcut>; 4] = [None, None, None, None];
 
-    for (idx, accel) in [launcher, icons, translate].iter().enumerate() {
+    for (idx, accel) in accels.iter().enumerate() {
         match parse_accel(accel) {
             Ok(v) => parsed[idx] = v,
-            Err(e) => match idx {
-                0 => errors.0 = Some(e),
-                1 => errors.1 = Some(e),
-                _ => errors.2 = Some(e),
-            },
+            Err(e) => errors[idx] = Some(e),
         }
     }
 
     let mut registered: Vec<(usize, Shortcut)> = Vec::new();
-    for idx in 0..3 {
+    for idx in 0..4 {
         let Some(hk) = parsed[idx] else { continue };
         if let Some((other, _)) = registered.iter().find(|(_, k)| *k == hk) {
-            let msg = format!("这个组合键已被「{}」占用，请换一个", names[*other]);
-            match idx {
-                0 => errors.0 = Some(msg),
-                1 => errors.1 = Some(msg),
-                _ => errors.2 = Some(msg),
-            }
+            errors[idx] = Some(format!("这个组合键已被「{}」占用，请换一个", names[*other]));
             parsed[idx] = None;
             continue;
         }
         if let Err(e) = gs.register(hk) {
-            let msg = format!("快捷键「{hk}」注册失败，可能已被系统或其他程序占用：{e}");
-            match idx {
-                0 => errors.0 = Some(msg),
-                1 => errors.1 = Some(msg),
-                _ => errors.2 = Some(msg),
-            }
+            errors[idx] = Some(format!(
+                "快捷键「{hk}」注册失败，可能已被系统或其他程序占用：{e}"
+            ));
+            // 没注册上的键不能留在映射表里，否则按下时会被误判成这个动作
+            parsed[idx] = None;
             continue;
         }
         registered.push((idx, hk));
     }
 
     if let Ok(mut guard) = HOTKEYS.lock() {
-        *guard = (parsed[0], parsed[1], parsed[2]);
+        *guard = (parsed[0], parsed[1], parsed[2], parsed[3]);
     }
     errors
 }
 
-/// 注册桌面整理快捷键（桌面图标 / 翻译槽位按当前配置一起重注册，不丢）。
+/// 把除「要改的那个」以外的槽位日志出来（改键时其余槽位失败不该阻塞本次保存）。
+fn log_other_slots(errs: &[Option<String>; 4], skip: usize) {
+    let names = ["launcher", "desktop icons", "translate", "workbench"];
+    for (i, name) in names.iter().enumerate() {
+        if i == skip {
+            continue;
+        }
+        if let Some(e) = &errs[i] {
+            eprintln!("[shortcut] {name} re-register failed: {e}");
+        }
+    }
+}
+
+/// 注册桌面整理快捷键（其余三个槽位按当前配置一起重注册，不丢）。
 ///
 /// global-hotkey 的解析规则：**修饰符在前、主键在后**；修饰符认
 /// Ctrl/Control、Alt/Option、Shift、Cmd/Command/Super，主键认 `KeyboardEvent.code`
 /// 那种写法（KeyA / Digit1 / Space / F1）。
 pub fn apply_launcher_shortcut(app: &AppHandle, accelerator: &str) -> Result<(), String> {
     let settings = crate::config::load_app_settings(app);
-    let (launcher_err, icons_err, translate_err) = apply_all(
+    let errs = apply_all(
         app,
         accelerator,
         &settings.desktop_icons_shortcut,
         &settings.translate_shortcut,
+        &settings.workbench_shortcut,
     );
-    if let Some(e) = icons_err {
-        eprintln!("[shortcut] desktop icons: {e}");
-    }
-    if let Some(e) = translate_err {
-        eprintln!("[shortcut] translate: {e}");
-    }
-    launcher_err.map_or(Ok(()), Err)
+    log_other_slots(&errs, 0);
+    errs[0].clone().map_or(Ok(()), Err)
 }
 
 /// 事件回调分流：这个组合键对应哪个动作。
 pub fn hotkey_action(shortcut: &Shortcut) -> Option<HotkeyAction> {
-    let (launcher, icons, translate) = *HOTKEYS.lock().ok()?;
+    let (launcher, icons, translate, workbench) = *HOTKEYS.lock().ok()?;
     if launcher.as_ref() == Some(shortcut) {
         Some(HotkeyAction::Launcher)
     } else if icons.as_ref() == Some(shortcut) {
         Some(HotkeyAction::DesktopIcons)
     } else if translate.as_ref() == Some(shortcut) {
         Some(HotkeyAction::Translate)
+    } else if workbench.as_ref() == Some(shortcut) {
+        Some(HotkeyAction::Workbench)
     } else {
         None
     }
@@ -636,21 +641,16 @@ pub fn set_desktop_icons_shortcut(app: AppHandle, shortcut: String) -> Result<()
         .map(|c| c.shortcut)
         .unwrap_or_default();
     let translate = settings.translate_shortcut.clone();
-    let (launcher_err, icons_err, translate_err) =
-        apply_all(&app, &launcher, &shortcut, &translate);
-    if let Some(e) = launcher_err {
-        eprintln!("[shortcut] launcher re-register failed: {e}");
-    }
-    if let Some(e) = translate_err {
-        eprintln!("[shortcut] translate re-register failed: {e}");
-    }
-    if let Some(e) = icons_err {
-        let _ = apply_all(&app, &launcher, &previous, &translate);
+    let workbench = settings.workbench_shortcut.clone();
+    let errs = apply_all(&app, &launcher, &shortcut, &translate, &workbench);
+    log_other_slots(&errs, 1);
+    if let Some(e) = errs[1].clone() {
+        let _ = apply_all(&app, &launcher, &previous, &translate, &workbench);
         return Err(e);
     }
     settings.desktop_icons_shortcut = shortcut.trim().to_string();
     if let Err(e) = crate::config::save_app_settings(&app, &settings) {
-        let _ = apply_all(&app, &launcher, &previous, &translate);
+        let _ = apply_all(&app, &launcher, &previous, &translate, &workbench);
         return Err(e);
     }
     Ok(())
@@ -665,21 +665,40 @@ pub fn set_translate_shortcut(app: AppHandle, shortcut: String) -> Result<(), St
         .map(|c| c.shortcut)
         .unwrap_or_default();
     let icons = settings.desktop_icons_shortcut.clone();
-    let (launcher_err, icons_err, translate_err) =
-        apply_all(&app, &launcher, &icons, &shortcut);
-    if let Some(e) = launcher_err {
-        eprintln!("[shortcut] launcher re-register failed: {e}");
-    }
-    if let Some(e) = icons_err {
-        eprintln!("[shortcut] desktop icons re-register failed: {e}");
-    }
-    if let Some(e) = translate_err {
-        let _ = apply_all(&app, &launcher, &icons, &previous);
+    let workbench = settings.workbench_shortcut.clone();
+    let errs = apply_all(&app, &launcher, &icons, &shortcut, &workbench);
+    log_other_slots(&errs, 2);
+    if let Some(e) = errs[2].clone() {
+        let _ = apply_all(&app, &launcher, &icons, &previous, &workbench);
         return Err(e);
     }
     settings.translate_shortcut = shortcut.trim().to_string();
     if let Err(e) = crate::config::save_app_settings(&app, &settings) {
-        let _ = apply_all(&app, &launcher, &icons, &previous);
+        let _ = apply_all(&app, &launcher, &icons, &previous, &workbench);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// 保存「打开工作台」的全局快捷键。空串 = 清除。
+#[tauri::command]
+pub fn set_workbench_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+    let mut settings = crate::config::load_app_settings(&app);
+    let previous = settings.workbench_shortcut.clone();
+    let launcher = crate::config::load_launcher(&app)
+        .map(|c| c.shortcut)
+        .unwrap_or_default();
+    let icons = settings.desktop_icons_shortcut.clone();
+    let translate = settings.translate_shortcut.clone();
+    let errs = apply_all(&app, &launcher, &icons, &translate, &shortcut);
+    log_other_slots(&errs, 3);
+    if let Some(e) = errs[3].clone() {
+        let _ = apply_all(&app, &launcher, &icons, &translate, &previous);
+        return Err(e);
+    }
+    settings.workbench_shortcut = shortcut.trim().to_string();
+    if let Err(e) = crate::config::save_app_settings(&app, &settings) {
+        let _ = apply_all(&app, &launcher, &icons, &translate, &previous);
         return Err(e);
     }
     Ok(())
@@ -709,6 +728,25 @@ pub fn desktop_icons_shortcut_active(app: AppHandle) -> Result<bool, String> {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let accel = crate::config::load_app_settings(&app)
         .desktop_icons_shortcut
+        .trim()
+        .to_string();
+    if accel.is_empty() {
+        return Ok(true);
+    }
+    Ok(app.global_shortcut().is_registered(accel.as_str()))
+}
+
+#[tauri::command]
+pub fn load_workbench_shortcut(app: AppHandle) -> String {
+    crate::config::load_app_settings(&app).workbench_shortcut
+}
+
+/// 工作台快捷键是否真的注册上了（未配置视为正常）。
+#[tauri::command]
+pub fn workbench_shortcut_active(app: AppHandle) -> Result<bool, String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let accel = crate::config::load_app_settings(&app)
+        .workbench_shortcut
         .trim()
         .to_string();
     if accel.is_empty() {

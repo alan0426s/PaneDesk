@@ -223,8 +223,19 @@ fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// 是否已设置开机自启动（Run 键里有没有我们那一项）。
-pub fn autostart_enabled() -> bool {
+/// 开机自启时附加的命令行参数。
+///
+/// 主窗据此判定「这是开机自启拉起的，不要弹设置窗」：开机只挂托盘 + 桌面挂件，
+/// 用户真要看设置时双击托盘 / 桌面图标（单实例回调）再显示。
+pub const AUTOSTART_ARG: &str = "--autostart";
+
+/// 自启项应该写的值：`"<exe 完整路径>" --autostart`（路径含空格必须加引号）。
+fn autostart_command(exe: &str) -> String {
+    format!("\"{exe}\" {AUTOSTART_ARG}")
+}
+
+/// 读 Run 键里我们那一项的值（没有就 None）。
+fn read_autostart_value() -> Option<String> {
     unsafe {
         let mut hkey: isize = 0;
         if RegOpenKeyExW(
@@ -235,15 +246,61 @@ pub fn autostart_enabled() -> bool {
             &mut hkey,
         ) != ERROR_SUCCESS
         {
-            return false;
+            return None;
         }
-        let name = wide(AUTOSTART_VALUE);
-        // 先查长度：值为空/类型不符都算未启用
-        let mut len: u32 = 0;
+        // 一次给足 buffer 直接读（两次调用在本机不可靠，见 app_path_exe 的注释）
+        let mut buf = vec![0u8; 4096];
+        let mut len: u32 = buf.len() as u32;
         let mut ty: u32 = 0;
-        let rc = RegQueryValueExW(hkey, name.as_ptr(), ptr::null_mut(), &mut ty, ptr::null_mut(), &mut len);
+        let rc = RegQueryValueExW(
+            hkey,
+            wide(AUTOSTART_VALUE).as_ptr(),
+            ptr::null_mut(),
+            &mut ty,
+            buf.as_mut_ptr(),
+            &mut len,
+        );
         RegCloseKey(hkey);
-        rc == ERROR_SUCCESS && ty == REG_SZ && len > 0
+        if rc != ERROR_SUCCESS || ty != REG_SZ || len < 4 {
+            return None;
+        }
+        let chars = (len as usize / 2).min(buf.len() / 2);
+        let u16s: Vec<u16> = buf[..chars * 2]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&c| c != 0)
+            .collect();
+        let s = String::from_utf16_lossy(&u16s);
+        if s.is_empty() { None } else { Some(s) }
+    }
+}
+
+/// 是否已设置开机自启动（Run 键里有没有我们那一项）。
+pub fn autostart_enabled() -> bool {
+    read_autostart_value().is_some()
+}
+
+/// 旧版自启项写的是裸 exe 路径（没有 `--autostart`），那个进程启动后照样会
+/// 弹出设置窗。启动时顺手改写成带参数的形式 —— 只在「值确实指向当前 exe」
+/// 时才动，用户自己改过的启动项不碰。
+pub fn migrate_autostart() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let exe_str = exe.to_string_lossy().to_string();
+    let Some(cur) = read_autostart_value() else {
+        return;
+    };
+    if cur.contains(AUTOSTART_ARG) {
+        return;
+    }
+    // 去掉包裹引号后取第一段，与当前 exe 比对（不区分大小写）
+    let first = cur.trim().trim_matches('"').split('"').next().unwrap_or("").trim();
+    if !first.eq_ignore_ascii_case(&exe_str) {
+        return;
+    }
+    if let Err(e) = set_autostart(true) {
+        eprintln!("[autostart] migrate failed: {e}");
     }
 }
 
@@ -265,8 +322,8 @@ pub fn set_autostart(enable: bool) -> Result<bool, String> {
         }
         let name = wide(AUTOSTART_VALUE);
         let rc = if enable {
-            // 按字节算长度（含结尾的 \0），UTF-16 每个字符 2 字节
-            let data = wide(&exe_str);
+            // 带 `--autostart`：主窗据此保持隐藏（开机只挂托盘 + 桌面挂件）
+            let data = wide(&autostart_command(&exe_str));
             let bytes = std::slice::from_raw_parts(data.as_ptr() as *const u8, data.len() * 2);
             RegSetValueExW(hkey, name.as_ptr(), 0, REG_SZ, bytes.as_ptr(), bytes.len() as u32)
         } else {

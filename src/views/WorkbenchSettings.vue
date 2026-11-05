@@ -8,6 +8,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { App } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
+import ShortcutRecorder from '@/components/settings/ShortcutRecorder.vue'
 import { DEFAULT_SETTINGS, type WbSettings } from '@/workbench/use-workbench'
 
 const { message } = App.useApp()
@@ -15,6 +16,50 @@ const { message } = App.useApp()
 const s = ref<WbSettings>({ ...DEFAULT_SETTINGS })
 const busy = ref(false)
 let saveTimer: number | undefined
+
+/* ---------------- 全局快捷键（打开工作台） ---------------- */
+const shortcut = ref('')
+const shortcutOk = ref(true)
+
+async function checkShortcut() {
+  try {
+    shortcutOk.value = await invoke<boolean>('workbench_shortcut_active')
+  } catch {
+    shortcutOk.value = true
+  }
+}
+
+async function initShortcut() {
+  try {
+    shortcut.value = await invoke<string>('load_workbench_shortcut')
+  } catch {
+    /* 浏览器预览 */
+  }
+  await checkShortcut()
+}
+
+async function onShortcut(accel: string) {
+  const previous = shortcut.value
+  if (accel === previous) return
+  shortcut.value = accel
+  try {
+    await invoke('set_workbench_shortcut', { shortcut: accel })
+    message.success(accel ? `快捷键已更新：${accel}` : '已清除快捷键')
+  } catch (e) {
+    shortcut.value = previous
+    message.error(String(e))
+  }
+  await checkShortcut()
+}
+
+/** 录制期间临时停用全局快捷键，免得按到旧键把工作台弹出来抢焦点 */
+async function onRecording(rec: boolean) {
+  try {
+    await invoke('suspend_launcher_shortcut', { suspended: rec })
+  } catch {
+    /* 非 Tauri 环境忽略 */
+  }
+}
 
 function clamp(v: number, a: number, b: number) {
   return Math.min(b, Math.max(a, v))
@@ -53,7 +98,10 @@ async function openWorkbench() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void initShortcut()
+})
 onUnmounted(() => window.clearTimeout(saveTimer))
 </script>
 
@@ -61,6 +109,17 @@ onUnmounted(() => window.clearTimeout(saveTimer))
   <SettingsSection title="工作台" desc="桌面上的大尺寸玻璃弹窗：时间 / 天气 / 待办 / 系统状态 / 打卡薪资 / 随记。按 Esc、点面板外侧或点到别的窗口都会收起。">
     <SettingsRow title="打开工作台" subtitle="居中浮在桌面上的大弹窗；工作台里的齿轮也能改下面这些配置">
       <a-button type="primary" size="small" :loading="busy" @click="openWorkbench">打开</a-button>
+    </SettingsRow>
+    <SettingsRow
+      title="工作台快捷键"
+      :subtitle="
+        shortcutOk
+          ? '全局生效：按一下打开，再按一下收起。点方框录制，Backspace 清除。'
+          : '未生效：这个组合键已被系统或其他程序占用，请换一个'
+      "
+    >
+      <a-tag v-if="!shortcutOk" color="warning" style="margin: 0">未生效</a-tag>
+      <ShortcutRecorder :value="shortcut" @update:value="onShortcut" @recording="onRecording" />
     </SettingsRow>
   </SettingsSection>
 

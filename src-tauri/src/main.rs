@@ -89,6 +89,9 @@ fn main() {
                         Some(commands::HotkeyAction::Translate) => {
                             translate::toggle(app);
                         }
+                        Some(commands::HotkeyAction::Workbench) => {
+                            workbench::toggle(app);
+                        }
                         Some(commands::HotkeyAction::DesktopIcons) => {
                             match sys::toggle_desktop_icons() {
                                 Ok(visible) => {
@@ -214,6 +217,17 @@ fn main() {
                     sys::round_corners(hwnd.0 as isize);
                 }
             }
+
+            // 旧版自启项是裸 exe 路径（没带 --autostart），那种进程仍会弹设置窗；
+            // 启动时顺手改写，用户不用手动去关一次再打开。
+            sys::migrate_autostart();
+
+            // 主窗在 tauri.conf 里是 visible:false，由这里决定要不要露脸：
+            // 开机自启（Run 键带 --autostart）只挂托盘 + 桌面挂件，不弹设置窗；
+            // 用户双击图标 / 托盘双击 / 单实例回调再打开时才显示。
+            // 放在 setup 末尾是为了等 Rust 侧初始化（圆角、挂件）都就绪再显示，
+            // 避免先看到一帧未圆角的白框。
+            show_main_unless_autostart(app.handle());
 
             #[cfg(debug_assertions)]
             if let Some(w) = app.get_webview_window("main") {
@@ -399,6 +413,9 @@ fn main() {
             commands::set_translate_shortcut,
             commands::load_translate_shortcut,
             commands::translate_shortcut_active,
+            commands::set_workbench_shortcut,
+            commands::load_workbench_shortcut,
+            commands::workbench_shortcut_active,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -407,6 +424,23 @@ fn main() {
                 videodl::stop_server();
             }
         });
+}
+
+/// 是否由开机自启拉起（Run 键里写的是 `"...\PaneDesk.exe" --autostart`）。
+fn launched_by_autostart() -> bool {
+    std::env::args().skip(1).any(|a| a == sys::AUTOSTART_ARG)
+}
+
+/// 启动时按「是不是开机自启」决定主窗露不露脸：
+/// 开机自启只挂托盘 + 桌面挂件；手动启动（双击图标）才把设置窗亮出来。
+fn show_main_unless_autostart(app: &tauri::AppHandle) {
+    if launched_by_autostart() {
+        return;
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
 }
 
 fn open_settings(app: &tauri::AppHandle) {

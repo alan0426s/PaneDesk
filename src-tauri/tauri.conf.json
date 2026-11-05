@@ -18,7 +18,8 @@
         "height": 720,
         "minWidth": 960,
         "minHeight": 600,
-        "decorations": false
+        "decorations": false,
+        "visible": false
       },
       {
         "label": "dock",

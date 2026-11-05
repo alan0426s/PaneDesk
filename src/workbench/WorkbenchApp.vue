@@ -17,6 +17,7 @@ let closeTimer = 0
 let enterTimer = 0
 let unlistenShown: (() => void) | undefined
 let unlistenBlur: (() => void) | undefined
+let unlistenClose: (() => void) | undefined
 /** 刚亮出来的一瞬间可能收到一次假失焦，先忽略，免得窗口自己关掉 */
 let shownAt = Date.now()
 
@@ -97,6 +98,8 @@ onMounted(async () => {
       if (Date.now() - shownAt < 700) return
       requestClose()
     })
+    // 快捷键再按一下：走和 Esc 相同的退场动画，而不是被 Rust 硬隐藏
+    unlistenClose = await winListen('workbench-close-request', () => requestClose())
   } catch {
     /* 非 Tauri 环境 */
   }
@@ -108,6 +111,7 @@ onUnmounted(() => {
   window.clearTimeout(enterTimer)
   unlistenShown?.()
   unlistenBlur?.()
+  unlistenClose?.()
 })
 </script>
 
