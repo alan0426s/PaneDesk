@@ -7,6 +7,8 @@
 //! - 窗口双状态：常驻（pinned，贴桌面层扛 Win+D、头部拖动 + 吸附）/ 隐藏（hidden，
 //!   **整个窗口挪到屏幕上方之外，屏幕上一点边都不留**（老版 QQ 的贴边隐藏）；
 //!   鼠标撞到屏幕顶部、横坐标落在面板那一段时向下滑出整块面板，指针离开再滑回去）。
+//!   隐藏态的层级与灵动岛一致：窗口始终置顶，收起时整窗鼠标穿透，
+//!   所以有别的窗口在前也能弹出来，顶部透明留白也不会挡住其他窗口。
 //!
 //! 持久化：`memos.json` = `{ panel, notes }`（camelCase）。
 //! **旧版是「一条备忘录一个窗口」的 `Vec<MemoCfg>`，load_store 里自动迁移**：
@@ -417,6 +419,7 @@ fn spawn_window(app: &AppHandle, panel: &MemoPanel) -> Result<(), String> {
         docked_rect(panel, wa_x, wa_y, wa_w, wa_h)
     };
     let (x, y, w, h) = win_rect(cx, cy, cw, ch);
+    let hidden = panel.mode == "hidden";
     WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("memo.html".into()))
         .title("随记")
         .decorations(false)
@@ -425,6 +428,9 @@ fn spawn_window(app: &AppHandle, panel: &MemoPanel) -> Result<(), String> {
         .skip_taskbar(true)
         .resizable(true)
         .focused(false)
+        // 与灵动岛一致：hidden 态窗口始终置顶，靠点击穿透处理收起时
+        // 顶部那圈透明留白；pinned 态仍挂在桌面层。
+        .always_on_top(hidden)
         // 最小尺寸放到横条大小，否则收起时系统不让窗口缩这么矮
         .min_inner_size(TAB_MIN_W + PAD * 2.0, TAB_H + PAD * 2.0)
         .inner_size(w, h)
@@ -432,7 +438,9 @@ fn spawn_window(app: &AppHandle, panel: &MemoPanel) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     if let Some(win) = app.get_webview_window(LABEL) {
-        if let Ok(hwnd) = win.hwnd() {
+        if hidden {
+            let _ = win.set_ignore_cursor_events(true);
+        } else if let Ok(hwnd) = win.hwnd() {
             let dv = sys::find_desktop_icon_view();
             if dv != 0 {
                 sys::attach_to_desktop_layer(hwnd.0 as isize, dv);
@@ -514,6 +522,17 @@ fn watch_loop(app: AppHandle) {
         let Some(win) = app.get_webview_window(LABEL) else { continue };
         let (Ok(p), Ok(sz)) = (win.outer_position(), win.outer_size()) else { continue };
         let scale = win.scale_factor().unwrap_or(1.0);
+        // 状态以窗口实际高度为准：万一某次收起/展开被外部打断导致 WATCH 的
+        // expanded 卡住，这里会自动纠正，不会出现「看着收回了却再也弹不出来」。
+        let actual_expanded = sz.height as f64 / scale > TAB_H + 40.0;
+        let expanded = if actual_expanded != expanded {
+            if let Ok(mut w) = WATCH.lock() {
+                w.expanded = actual_expanded;
+            }
+            actual_expanded
+        } else {
+            expanded
+        };
         // 命中判定按**可见卡片**算（窗口含四周 PAD 的投影留白）
         let pad = PAD * scale;
         let x0 = p.x as f64 + pad;
@@ -722,6 +741,25 @@ fn slide_impl(app: AppHandle, action: String) {
     // 缓动在**窗口**坐标里做（卡片矩形加上留白）
     let (fx, fy, fw, fh) = win_rect(fx, fy, fw, fh);
     let (tx, ty, tw, th) = win_rect(tx, ty, tw, th);
+
+    // 层级完全照灵动岛：hidden 态窗口始终 topmost，收起时鼠标穿透；
+    // pinned 态仍挂桌面 owner、不置顶。
+    if store.panel.mode == "hidden" {
+        if let Ok(h) = win.hwnd() {
+            crate::sys::detach_from_desktop_layer(h.0 as isize);
+        }
+        let _ = win.set_always_on_top(true);
+        let _ = win.set_ignore_cursor_events(action != "expand");
+    } else {
+        let _ = win.set_always_on_top(false);
+        if let Ok(h) = win.hwnd() {
+            let dv = crate::sys::find_desktop_icon_view();
+            if dv != 0 {
+                crate::sys::attach_to_desktop_layer(h.0 as isize, dv);
+            }
+        }
+        let _ = win.set_ignore_cursor_events(false);
+    }
 
     let steps = 16u32;
     let app2 = app.clone();

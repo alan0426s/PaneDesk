@@ -54,7 +54,20 @@ impl Default for LauncherPlacement {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    // 单实例：**必须第一个注册**。第二个进程在这里被拦下（把 argv 转给第一个
+    // 进程后自己退出），回调跑在**第一个**进程里 —— 于是「再双击一次」等价于
+    // 「把设置窗叫到前台」，不会再多一份 dock / 挂件 / 托盘。
+    //
+    // 只在 release 启用：dev 与打包版共用 identifier `com.desk.app`，若 dev 也
+    // 走单实例，`pnpm tauri dev` 会被开机自启的正式版直接顶掉（起了就退）。
+    #[cfg(not(debug_assertions))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        open_settings(app);
+    }));
+
+    builder
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -179,6 +192,8 @@ fn main() {
             island::init(app.handle());
             // QQ / 微信消息提醒（系统通知 + 任务栏提醒）
             messenger::init(app.handle());
+            // 工作台：启动 2.5s 后在后台把窗口建好（隐藏），首次点击才不用现建
+            workbench::prewarm(app.handle());
 
             // 全局快捷键：桌面整理 + 桌面图标（注册失败只记日志，不让应用起不来）
             let launcher_shortcut = match config::load_launcher(app.handle()) {
@@ -351,6 +366,7 @@ fn main() {
             videodl::video_downloader_status,
             videodl::stop_video_downloader,
             workbench::open_workbench,
+            workbench::workbench_ready,
             workbench::close_workbench,
             workbench::load_workbench_settings,
             workbench::save_workbench_settings,

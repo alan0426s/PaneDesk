@@ -1,5 +1,9 @@
 //! 桌面回收站：桌面左下角的一个小控件（可拖动）。
 //!
+//! 层级与 Dock 一致：**桌面层**（把 `SHELLDLL_DefView` 设为窗口 owner + HWND_BOTTOM，
+//! 见 `sys::attach_to_desktop_layer`），不是置顶窗。所以有窗口盖住桌面左下角时，
+//! 光标扫过去也不会浮到那个窗口上面；桌面露出来时才会被唤醒显示。
+//!
 //! 交互：平时窗口完全透明且**鼠标穿透**，不挡任何点击；光标靠近卡片（或拖着
 //! 文件经过）时，光标看守线程把窗口唤醒（取消穿透 + 广播 `trash-reveal`），
 //! 卡片淡入；光标离开 0.5s 后收起。文件松手 → `SHFileOperationW(FOF_ALLOWUNDO)`
@@ -157,14 +161,22 @@ fn spawn(app: &AppHandle, s: &TrashSettings) -> Result<(), String> {
         .skip_taskbar(true)
         .resizable(false)
         .focused(false)
-        // 要能接住「拖到桌面角落」的文件，必须浮在普通窗口之上
-        .always_on_top(true)
+        // 与 Dock **同一层级**：常驻桌面层（DefView 的 owned window + HWND_BOTTOM）。
+        // 绝不能 topmost —— 那会让「桌面上的控件」浮到前台窗口之上，光标扫过
+        // 左下角就在别人的窗口上冒出一颗球（这就是当时的 bug）。
+        // 拖放靠的也是这一层：桌面露出来时才可能接住文件，被窗口盖住时本就该让位。
+        .always_on_bottom(true)
         .inner_size(size, size)
         .position(x, y)
         .build()
         .map_err(|e| e.to_string())?;
     if let Ok(h) = win.hwnd() {
-        crate::sys::make_tool_window(h.0 as isize);
+        let raw = h.0 as isize;
+        crate::sys::make_tool_window(raw);
+        let dv = crate::sys::find_desktop_icon_view();
+        if dv != 0 {
+            crate::sys::attach_to_desktop_layer(raw, dv);
+        }
     }
     // 空闲态鼠标穿透：窗口存在但不挡任何点击
     let _ = win.set_ignore_cursor_events(true);
@@ -177,6 +189,9 @@ fn spawn(app: &AppHandle, s: &TrashSettings) -> Result<(), String> {
 fn start_watch(app: AppHandle) {
     std::thread::spawn(move || {
         let mut outside_since: Option<Instant> = None;
+        // 桌面层保活状态（同 Dock 的 keeper）：Explorer 重启后 DefView 句柄会失效
+        let mut def_view: isize = 0;
+        let mut placed = false;
         loop {
             std::thread::sleep(Duration::from_millis(60));
             let Some(win) = app.get_webview_window(LABEL) else {
@@ -185,6 +200,18 @@ fn start_watch(app: AppHandle) {
             };
             if let Ok(h) = win.hwnd() {
                 let raw = h.0 as isize;
+                // 保持「和 Dock 同级」：DefView 句柄失效就重找，owner 被抹掉就重挂。
+                // 只在需要时 attach（内部会发 HWND_BOTTOM，重发会在覆盖应用下闪）。
+                if def_view == 0 || !crate::sys::is_window(def_view) {
+                    def_view = crate::sys::find_desktop_icon_view();
+                    placed = false;
+                }
+                if def_view != 0 && (!placed || crate::sys::owner_of(raw) != def_view) {
+                    placed = crate::sys::attach_to_desktop_layer(raw, def_view);
+                }
+                // tao 会用绝对赋值重写 GWL_EXSTYLE，TOOLWINDOW 会被抹掉；
+                // 这里只做 OR（不动 WS_EX_TRANSPARENT，穿透态不会被破坏）
+                crate::sys::ensure_tool_window(raw);
                 if crate::sys::is_minimized(raw) {
                     crate::sys::restore_if_minimized(raw);
                 }

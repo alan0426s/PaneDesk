@@ -82,6 +82,10 @@ onMounted(async () => {
   shownAt = Date.now()
   playEntrance()
   window.addEventListener('keydown', onKey)
+  // 就绪信号：窗口是**隐藏**建起来的，Chromium 不会绘制隐藏窗口（rAF 根本不触发），
+  // 所以这里同步发 —— 此时 DOM 已挂载、workbench.css 已在 main.ts 里先行导入，
+  // Rust 收到就 show，显示后的第一帧就是完整界面，不会先闪一个透明空框。
+  void invoke('workbench_ready')
   try {
     unlistenShown = await winListen('workbench-shown', () => {
       shownAt = Date.now()

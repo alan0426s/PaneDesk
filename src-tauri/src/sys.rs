@@ -925,6 +925,15 @@ fn encode_png(rgba: &[u8], w: i32, h: i32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// 解除桌面层 owner（收回 topmost / 需要盖住普通窗口时用）。
+/// 有桌面 owner 的窗口在 Windows 上无法真正置顶（SetWindowPos 会被忽略），
+/// 所以要先断开 owner，再设 topmost。
+pub fn detach_from_desktop_layer(hwnd: isize) {
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+    }
+}
+
 /// 附加到桌面图标层（DeskBox 的 DesktopPinned 方案）。
 ///
 /// 把桌面图标宿主设为窗口 **owner**（GWLP_HWNDPARENT，不是 SetParent）：

@@ -37,6 +37,8 @@ interface MemoStore {
 }
 
 const win = getCurrentWindow()
+/** 与 Rust memo.rs 的 PAD / memo.css 的 --memo-gutter 一致 */
+const MEMO_GUTTER = 12
 
 const mode = ref<'pinned' | 'hidden'>('pinned')
 const edge = ref('top')
@@ -386,9 +388,17 @@ async function savePosition() {
     if (mode.value === 'pinned') {
       void invoke('memo_drag_end')
     } else if (expanded.value) {
-      // 隐藏态展开中缩放：只存尺寸（位置归吸附逻辑管）
+      // 隐藏态展开中缩放：只存尺寸（位置归吸附逻辑管）。
+      // 窗口比卡片四周各多一圈投影留白，落盘要用卡片坐标/尺寸。
       void invoke('save_memo_panel', {
-        panel: { x: l.x, y: l.y, w: z.width, h: z.height, mode: mode.value, edge: edge.value },
+        panel: {
+          x: l.x + MEMO_GUTTER,
+          y: l.y + MEMO_GUTTER,
+          w: z.width - MEMO_GUTTER * 2,
+          h: z.height - MEMO_GUTTER * 2,
+          mode: mode.value,
+          edge: edge.value,
+        },
       })
     }
   } catch {
@@ -415,7 +425,14 @@ async function toggleMode() {
     edge.value = 'top'
     flushContent()
     await invoke('save_memo_panel', {
-      panel: { x: p.x, y: p.y, w: z.width, h: z.height, mode: next, edge: edge.value },
+      panel: {
+        x: p.x + MEMO_GUTTER,
+        y: p.y + MEMO_GUTTER,
+        w: z.width - MEMO_GUTTER * 2,
+        h: z.height - MEMO_GUTTER * 2,
+        mode: next,
+        edge: edge.value,
+      },
     })
     await invoke('slide_memo', { action: next === 'hidden' ? 'collapse' : 'expand' })
   } catch (e) {
