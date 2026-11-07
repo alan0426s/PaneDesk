@@ -26,6 +26,7 @@ export default defineConfig({
         workbench: 'workbench.html',
         trash: 'trash.html',
         island: 'island.html',
+        payWidget: 'pay-widget.html',
       },
     },
   },

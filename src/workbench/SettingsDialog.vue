@@ -1,6 +1,9 @@
 <script setup lang="ts">
 /** 工作节奏弹窗：与设置页共用一份 workbench.json，保存后工作台立即按新口径重算。 */
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { resolveShifts } from '@/shared/pay'
+import type { WbShift } from '@/shared/pay'
 import type { WbSettings } from './use-workbench'
 
 const props = defineProps<{ open: boolean; settings: WbSettings }>()
@@ -9,30 +12,40 @@ const emit = defineEmits<{
   (e: 'save', patch: Partial<WbSettings>): void
 }>()
 
-const inTime = ref('09:30')
-const outTime = ref('18:30')
-const lunch = ref(90)
+/* 工作时段：**只填一段 = 中间不休息**；填两段 = 两段之间的空档自动算休息。
+   所以这里不再有「午休多少分钟」—— 用户直接填自己真实的上下班区间。 */
+const s1Start = ref('09:30')
+const s1End = ref('12:00')
+const s2Start = ref('13:30')
+const s2End = ref('18:30')
 const payDay = ref(15)
 const payAhead = ref(1)
 const salary = ref(0)
+const workdays = ref(21.75)
 const terms = ref(true)
 const festivals = ref(true)
 const lunar = ref(true)
+/** 桌面收入组件：不走「保存」，开关一拨就生效（Rust 落盘 + 广播） */
+const payWidget = ref(false)
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v))
 const timeOk = (v: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v)
 
 function sync() {
   const s = props.settings
-  inTime.value = s.inTime
-  outTime.value = s.outTime
-  lunch.value = s.lunch
+  const list = s.shifts ?? []
+  s1Start.value = list[0]?.start ?? '09:30'
+  s1End.value = list[0]?.end ?? '12:00'
+  s2Start.value = list[1]?.start ?? ''
+  s2End.value = list[1]?.end ?? ''
   payDay.value = s.payDay
   payAhead.value = s.payAhead
   salary.value = s.salary
+  workdays.value = s.workdays ?? 21.75
   terms.value = s.showTerms
   festivals.value = s.showFestivals
   lunar.value = s.showLunar
+  payWidget.value = !!s.showPayWidget
 }
 
 watch(
@@ -43,14 +56,57 @@ watch(
   { immediate: true },
 )
 
-function save() {
+const hm = (minutes: number) => {
+  const m = Math.max(0, Math.round(minutes))
+  return m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`
+}
+
+/** 实时预览：每天计薪多久、中间休息多久（填错时直接显示原因） */
+const preview = computed(() => {
+  const half2 = (s2Start.value.trim() ? 1 : 0) + (s2End.value.trim() ? 1 : 0)
+  const r = resolveShifts([
+    { start: s1Start.value, end: s1End.value },
+    { start: s2Start.value, end: s2End.value },
+  ])
+  if (!r.ok) return { ok: false, text: r.error }
+  if (half2 === 1) {
+    return { ok: true, text: '第二段只填了一头，先按单段（中间不休息）算' }
+  }
+  const work = r.list.reduce((n, s) => n + (s.end - s.start), 0)
+  const span = r.list[r.list.length - 1].end - r.list[0].start
+  const brk = span - work
+  return {
+    ok: true,
+    text: `每天计薪 ${hm(work)}${brk > 0 ? ` · 中间休息 ${hm(brk)}` : ' · 中间不休息'}`,
+  }
+})
+
+/** 桌面收入组件开关：立即生效（Rust 落盘 + 广播），不占用下面的「保存」 */
+async function togglePayWidget() {
+  const next = !payWidget.value
+  payWidget.value = next
+  try {
+    await invoke('set_pay_widget_enabled', { enabled: next })
+  } catch (e) {
+    payWidget.value = !next
+    console.error('[workbench] toggle pay widget failed', e)
+  }
+}
+
+function save() {  const shifts: WbShift[] = []
+  if (timeOk(s1Start.value) && timeOk(s1End.value)) {
+    shifts.push({ start: s1Start.value, end: s1End.value })
+  }
+  if (timeOk(s2Start.value) && timeOk(s2End.value)) {
+    shifts.push({ start: s2Start.value, end: s2End.value })
+  }
+  if (!shifts.length) shifts.push({ start: '09:30', end: '18:30' })
   emit('save', {
-    inTime: timeOk(inTime.value) ? inTime.value : '09:30',
-    outTime: timeOk(outTime.value) ? outTime.value : '18:30',
-    lunch: clamp(Math.round(Number(lunch.value) || 0), 0, 240),
+    shifts,
     payDay: clamp(Math.round(Number(payDay.value) || 15), 1, 31),
     payAhead: clamp(Math.round(Number(payAhead.value) || 0), 0, 7),
     salary: Math.max(0, Math.round(Number(salary.value) || 0)),
+    workdays: clamp(Number(workdays.value) || 21.75, 1, 31),
     showTerms: terms.value,
     showFestivals: festivals.value,
     showLunar: lunar.value,
@@ -91,40 +147,36 @@ function save() {
 
       <section class="fieldset">
         <div class="fieldset__head">
-          <span class="fieldset__name"><i class="fieldset__dot" style="--dot: #7fd3ff"></i>工作时间</span>
-          <span class="fieldset__hint">决定下班倒计时与工时进度</span>
+          <span class="fieldset__name"><i class="fieldset__dot" style="--dot: #7fd3ff"></i>工作时段</span>
+          <span class="fieldset__hint">只填一段 = 中间不休息；填两段 = 中间空档自动算休息</span>
         </div>
         <div class="fieldset__row">
           <label class="field">
-            <span class="field__label">上班时间</span>
+            <span class="field__label">第一段</span>
             <span class="field__control">
-              <input v-model="inTime" type="time" />
-              <em style="color: #7fd3ff">上班</em>
+              <input v-model="s1Start" type="time" aria-label="第一段开始" />
+              <em style="color: #7fd3ff">至</em>
+              <input v-model="s1End" type="time" aria-label="第一段结束" />
             </span>
           </label>
           <label class="field">
-            <span class="field__label">下班时间</span>
+            <span class="field__label">第二段（可留空）</span>
             <span class="field__control">
-              <input v-model="outTime" type="time" />
-              <em style="color: #7fd3ff">下班</em>
-            </span>
-          </label>
-          <label class="field">
-            <span class="field__label">午休时长</span>
-            <span class="field__control">
-              <input v-model.number="lunch" type="number" min="0" max="240" step="15" />
-              <em style="color: #7fd3ff">分钟</em>
+              <input v-model="s2Start" type="time" aria-label="第二段开始" />
+              <em style="color: #7fd3ff">至</em>
+              <input v-model="s2End" type="time" aria-label="第二段结束" />
             </span>
           </label>
         </div>
+        <p class="fieldset__note" :class="{ 'is-bad': !preview.ok }">{{ preview.text }}</p>
       </section>
 
       <div class="dialog__rule"></div>
 
       <section class="fieldset">
         <div class="fieldset__head">
-          <span class="fieldset__name"><i class="fieldset__dot" style="--dot: #ffb774"></i>发薪日</span>
-          <span class="fieldset__hint">驱动发薪倒计时与提醒</span>
+          <span class="fieldset__name"><i class="fieldset__dot" style="--dot: #ffb774"></i>发薪与计薪</span>
+          <span class="fieldset__hint">月薪 ÷ 每月工作日 = 日薪，再按计薪分钟折成实时进账</span>
         </div>
         <div class="fieldset__row">
           <label class="field">
@@ -142,12 +194,43 @@ function save() {
             </span>
           </label>
           <label class="field">
-            <span class="field__label">月薪（选填）</span>
+            <span class="field__label">月薪</span>
             <span class="field__control">
               <input v-model.number="salary" type="number" min="0" step="500" placeholder="未设置" />
               <em style="color: #ffb774">元</em>
             </span>
           </label>
+          <label class="field">
+            <span class="field__label">每月工作日</span>
+            <span class="field__control">
+              <input v-model.number="workdays" type="number" min="1" max="31" step="0.25" />
+              <em style="color: #ffb774">天</em>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <div class="dialog__rule"></div>
+
+      <section class="fieldset">
+        <div class="fieldset__head">
+          <span class="fieldset__name"><i class="fieldset__dot" style="--dot: #a78bfa"></i>桌面组件</span>
+          <span class="fieldset__hint">常驻桌面的小玻璃卡，实时显示今日已挣；可拖动，右键关闭</span>
+        </div>
+        <div class="fieldset__row">
+          <div class="toggle-chip" :class="{ 'is-on': payWidget }">
+            <span>收入组件</span>
+            <button
+              class="switch"
+              :class="{ 'is-on': payWidget }"
+              type="button"
+              :aria-pressed="payWidget"
+              aria-label="桌面收入组件"
+              @click="togglePayWidget"
+            >
+              <i></i>
+            </button>
+          </div>
         </div>
       </section>
 

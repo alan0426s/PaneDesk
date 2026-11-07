@@ -32,6 +32,21 @@ const visibleGroups = computed(() =>
   activeTab.value === 'all' ? groups.value : groups.value.filter((g) => g.id === activeTab.value),
 )
 const visibleCount = computed(() => visibleGroups.value.reduce((n, g) => n + g.items.length, 0))
+/**
+ * 拍平成一层磁贴列表，供 TransitionGroup 直接渲染。
+ *
+ * **不能**用 `<template v-for>` 再套一层 div：那样 TransitionGroup 的直接子节点是
+ * fragment，Vue 的 FLIP move 过渡会静默失效 —— 拖拽换位时其他磁贴不让位，
+ * 观感就是「拖了个寂寞 / 落点对不上」。
+ */
+const flatTiles = computed(() =>
+  visibleGroups.value.flatMap((g) =>
+    g.items.map((t, i) => {
+      const k = tileKey(t, i)
+      return { key: `${g.id}\u0000${k}`, tileKey: k, groupId: g.id, groupName: g.name, index: i, t }
+    }),
+  ),
+)
 const currentGroupName = computed(
   () => groups.value.find((g) => g.id === activeTab.value)?.name ?? '',
 )
@@ -303,13 +318,6 @@ interface SlotSnap {
   right: number
   bottom: number
 }
-interface GridSnap {
-  groupId: string
-  left: number
-  top: number
-  right: number
-  bottom: number
-}
 interface PillSnap {
   groupId: string
   left: number
@@ -335,22 +343,29 @@ let lastVia: DragTarget['via'] = 'slot'
 /** 判定为拖拽所需的位移（防抖） */
 const DRAG_THRESHOLD = 14
 let slots: SlotSnap[] = []
-let grids: GridSnap[] = []
 let pills: PillSnap[] = []
 let orderChanged = false
 let suppressClick = false
 
 /**
  * 快照当前布局：磁贴槽位（读 DOM 上的 data-group / data-index，与当前视图无关）、
- * 网格空白区（仅单分类视图）、分类胶囊（拖拽投放目标）。
+ * 分类胶囊（拖拽投放目标）。
+ *
+ * **不收录"网格空白区"**。曾经把单分类视图的整个网格矩形也当成投放目标（命中就追加
+ * 到末尾），结果磁贴之间的 gap、最后一行的空白都会命中它 —— 手指一抖光标落进缝里，
+ * 磁贴就"自己飞到列表最后"。所以单分类视图和「全部」一样：只认磁贴槽位和胶囊，
+ * 落在空白处一律不动。
  */
 function snapshotLayout() {
   slots = []
-  grids = []
   pills = []
   bodyRef.value
     ?.querySelectorAll<HTMLElement>('.l-tile-wrap[data-group]')
     .forEach((el) => {
+      // 切分类的出场动画期间，上一屏的磁贴还留在 DOM 里（只做淡出）。
+      // 它们的坐标要是也进了快照，拖拽就会命中「看不见的那一屏」——
+      // 结果要么改错了别的分类、要么完全不生效，表现就是「这个分类拖不动」。
+      if (el.closest('.tab-leave-active')) return
       const b = el.getBoundingClientRect()
       slots.push({
         groupId: el.dataset.group ?? '',
@@ -361,14 +376,6 @@ function snapshotLayout() {
         bottom: b.bottom,
       })
     })
-  if (activeTab.value !== 'all') {
-    const grid = bodyRef.value?.querySelector<HTMLElement>('[data-grid="current"]')
-    const g = visibleGroups.value[0]
-    if (grid && g) {
-      const r = grid.getBoundingClientRect()
-      grids.push({ groupId: g.id, left: r.left, top: r.top, right: r.right, bottom: r.bottom })
-    }
-  }
   tabsRef.value?.querySelectorAll<HTMLElement>('.l-tab[data-group]').forEach((el) => {
     const b = el.getBoundingClientRect()
     pills.push({
@@ -384,15 +391,15 @@ function snapshotLayout() {
 interface DragTarget {
   groupId: string
   index: number
-  via: 'pill' | 'slot' | 'grid'
+  via: 'pill' | 'slot'
 }
 
 /**
  * 命中目标（按优先级）：
  * ① 分类胶囊 —— 拖到哪个胶囊就加入哪个分类（追加到末尾）；
- * ② 磁贴槽位 —— 插到该磁贴处；
- * ③ 单分类视图的网格空白区 —— 追加到末尾。
- * 不做"最近槽位"兜底 —— 跨分类时那会把磁贴吸到很远的地方，行为不可预期。
+ * ② 磁贴槽位 —— 插到该磁贴处。
+ * 落在空白处（磁贴缝隙、网格末尾）返回 null = 不动，所有视图行为一致。
+ * 不做"最近槽位"兜底 —— 那会把磁贴吸到很远的地方，行为不可预期。
  */
 function targetAt(x: number, y: number): DragTarget | null {
   for (const p of pills) {
@@ -403,11 +410,6 @@ function targetAt(x: number, y: number): DragTarget | null {
   for (const s of slots) {
     if (x >= s.left && x <= s.right && y >= s.top && y <= s.bottom) {
       return { groupId: s.groupId, index: s.index, via: 'slot' }
-    }
-  }
-  for (const g of grids) {
-    if (x >= g.left && x <= g.right && y >= g.top && y <= g.bottom) {
-      return { groupId: g.groupId, index: groupById(g.groupId)?.items.length ?? 0, via: 'grid' }
     }
   }
   return null
@@ -426,7 +428,17 @@ function moveTile(fromGroup: string, fromIndex: number, toGroup: string, toIndex
 }
 
 function onTilePointerDown(groupId: string, i: number, e: PointerEvent) {
-  if (e.button !== 0 || menu.value || groupMenu.value || catMenu.value) return
+  if (e.button !== 0) return
+  // 菜单开着时按下磁贴：先关菜单，但**继续走拖拽流程** —— 用户按在磁贴上
+  // 冒烟就是想操作它，不该被残留下拉吞掉（那会让整块分类看起来"拖不动"）。
+  // 只点不拖的话在 openItem 里靠 suppressClick 拦掉，不会误开应用。
+  if (menu.value || groupMenu.value || catMenu.value) {
+    closeMenus()
+    suppressClick = true
+    window.setTimeout(() => {
+      suppressClick = false
+    }, 180)
+  }
   const el = (e.currentTarget as HTMLElement | null) ?? null
   press.value = {
     groupId,
@@ -492,7 +504,6 @@ async function onDragUp() {
   overPillId.value = ''
   dragKey.value = ''
   slots = []
-  grids = []
   pills = []
   orderChanged = false
   lastVia = 'slot'
@@ -621,6 +632,9 @@ function closeMenus() {
   groupMenu.value = null
   catMenu.value = null
 }
+
+// 切分类时把残留的下拉一起收掉：否则它会在新分类里继续吞掉按下事件
+watch(activeTab, () => closeMenus())
 
 function onWindowPointerDown(e: PointerEvent) {
   const el = e.target as HTMLElement | null
@@ -1044,65 +1058,67 @@ onUnmounted(() => {
             }"
             data-grid="current"
           >
-            <template v-for="g in visibleGroups" :key="g.id">
+            <div
+              v-for="(it, n) in flatTiles"
+              :key="it.key"
+              class="l-tile-wrap"
+              :data-group="it.groupId"
+              :data-index="it.index"
+              :data-key="it.tileKey"
+              :style="{ '--d': Math.min(n * 18, 240) + 'ms' } as any"
+            >
               <div
-                v-for="(t, i) in g.items"
-                :key="tileKey(t, i)"
-                class="l-tile-wrap"
-                :data-group="g.id"
-                :data-index="i"
-                :data-key="tileKey(t, i)"
-                :style="{ '--d': i * 18 + 'ms' } as any"
+                class="l-tile"
+                :class="{
+                  dragging: dragging && it.tileKey === dragKey,
+                  'drag-over':
+                    dragging &&
+                    overGroupId === it.groupId &&
+                    overIndex === it.index &&
+                    !(dragGroupId === it.groupId && dragIndex === it.index),
+                }"
+                @pointerdown="onTilePointerDown(it.groupId, it.index, $event)"
+                @click="openItem(it.t)"
+                @contextmenu.prevent="onTileContext($event, it.groupId, it.index)"
               >
-                <div
-                  class="l-tile"
-                  :class="{
-                    dragging: dragging && tileKey(t, i) === dragKey,
-                    'drag-over':
-                      dragging &&
-                      overGroupId === g.id &&
-                      overIndex === i &&
-                      !(dragGroupId === g.id && dragIndex === i),
-                  }"
-                  @pointerdown="onTilePointerDown(g.id, i, $event)"
-                  @click="openItem(t)"
-                  @contextmenu.prevent="onTileContext($event, g.id, i)"
-                >
-                  <img
-                    v-if="icons[t.target]"
-                    class="l-tile-img"
-                    :src="icons[t.target]"
-                    :alt="t.name"
-                    draggable="false"
-                  />
-                  <div v-else class="l-tile-icon" :style="{ background: colorOf(t) }">
-                    <span v-if="t.kind === 'web'" class="l-tile-web">🌐</span>
-                    <template v-else>{{ t.kind === 'folder' ? 'DIR' : extOf(t.target) }}</template>
-                  </div>
-                  <input
-                    v-if="renaming?.groupId === g.id && renaming?.index === i"
-                    v-model="renameValue"
-                    class="l-rename-input"
-                    spellcheck="false"
-                    @click.stop
-                    @keydown.enter="commitRename"
-                    @keydown.esc="cancelRename"
-                    @blur="commitRename"
-                  />
-                  <div v-else class="l-tile-name" :title="t.name">{{ t.name }}</div>
-                  <!-- 所属分类标签：任何视图下都显示，点击弹下拉直接换分类 -->
-                  <div
-                    v-if="groups.length > 1"
-                    class="l-tile-cat"
-                    :title="`${t.name} · 点击切换分类`"
-                    @click.stop="openCatMenu($event, g.id, i)"
-                  >
-                    {{ g.name }}<span class="l-tile-cat-arrow">▾</span>
-                  </div>
+                <img
+                  v-if="icons[it.t.target]"
+                  class="l-tile-img"
+                  :src="icons[it.t.target]"
+                  :alt="it.t.name"
+                  draggable="false"
+                />
+                <div v-else class="l-tile-icon" :style="{ background: colorOf(it.t) }">
+                  <span v-if="it.t.kind === 'web'" class="l-tile-web">‍🌐</span>
+                  <template v-else>{{
+                    it.t.kind === 'folder' ? 'DIR' : extOf(it.t.target)
+                  }}</template>
                 </div>
-                <button class="l-tile-remove" title="移除" @click.stop="removeAt(g.id, i)">×</button>
+                <input
+                  v-if="renaming?.groupId === it.groupId && renaming?.index === it.index"
+                  v-model="renameValue"
+                  class="l-rename-input"
+                  spellcheck="false"
+                  @click.stop
+                  @keydown.enter="commitRename"
+                  @keydown.esc="cancelRename"
+                  @blur="commitRename"
+                />
+                <div v-else class="l-tile-name" :title="it.t.name">{{ it.t.name }}</div>
+                <!-- 所属分类标签：任何视图下都显示，点击弹下拉直接换分类 -->
+                <div
+                  v-if="groups.length > 1"
+                  class="l-tile-cat"
+                  :title="`${it.t.name} · 点击切换分类`"
+                  @click.stop="openCatMenu($event, it.groupId, it.index)"
+                >
+                  {{ it.groupName }}<span class="l-tile-cat-arrow">▾</span>
+                </div>
               </div>
-            </template>
+              <button class="l-tile-remove" title="移除" @click.stop="removeAt(it.groupId, it.index)">
+                ×
+              </button>
+            </div>
 
             <div
               v-if="!totalCount"

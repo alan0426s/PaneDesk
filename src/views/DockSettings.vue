@@ -149,7 +149,7 @@ async function load() {
   loading.value = true
   try {
     config.value = await invoke<DockConfig>('load_dock_config')
-    styleDraft.value = { ...config.value.settings }
+    styleDraft.value = { ...DEFAULT_DOCK_CONFIG.settings, ...config.value.settings }
   } finally {
     loading.value = false
   }
@@ -231,6 +231,13 @@ function removeTile(i: number) {
             unit=" ×"
           />
         </SettingsRow>
+        <SettingsRow
+          title="Dock 高度"
+          subtitle="0 = 自动（图标大小 × 放大峰值 + 8）。自动值要给划过时的放大留空间，所以图标上方会空一截；嫌空白大就调小，代价是放大时图标顶部会被裁一点"
+        >
+          <ValueSlider v-model:value="styleDraft.dockHeight" :min="0" :max="160" unit=" px" />
+        </SettingsRow>
+
         <SettingsRow title="图标间距" subtitle="相邻图标之间的空隙">
           <ValueSlider v-model:value="styleDraft.spacing" :min="4" :max="24" unit=" px" />
         </SettingsRow>

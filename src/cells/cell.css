@@ -29,12 +29,23 @@ body,
   padding: 10px 12px 12px;
   box-sizing: border-box;
   background:
-    radial-gradient(120% 90% at 50% -18%, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 58%),
-    radial-gradient(120% 55% at 12% 0%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 62%),
+    /* 所有白色都用 --cell-alpha 做整体倍率：0 = 一点底色都不留（完全透明），
+       100 = 原来的最实效果。旧写法是 `alpha * 0.55 + 0.18`，常数项让
+       滑到 0 时仍有 18% 的白，怎么调都"透不干净"。 */
+    radial-gradient(
+      120% 90% at 50% -18%,
+      rgba(255, 255, 255, calc(var(--cell-alpha, 0.85) * 0.21)),
+      rgba(255, 255, 255, 0) 58%
+    ),
+    radial-gradient(
+      120% 55% at 12% 0%,
+      rgba(255, 255, 255, calc(var(--cell-alpha, 0.85) * 0.19)),
+      rgba(255, 255, 255, 0) 62%
+    ),
     linear-gradient(
       180deg,
-      rgba(255, 255, 255, calc(var(--cell-alpha, 0.85) * 0.55 + 0.18)),
-      rgba(255, 255, 255, calc(var(--cell-alpha, 0.85) * 0.4 + 0.12))
+      rgba(255, 255, 255, calc(var(--cell-alpha, 0.85) * 0.73)),
+      rgba(255, 255, 255, calc(var(--cell-alpha, 0.85) * 0.46))
     );
   -webkit-backdrop-filter: blur(var(--cell-blur)) saturate(160%);
   backdrop-filter: blur(var(--cell-blur)) saturate(160%);
@@ -52,7 +63,88 @@ body,
   user-select: none;
 }
 
-/* ---- 头部（拖动区） ---- */
+/* ---- 完全透明（不透明度 0）----
+   底色已经被 --cell-alpha 归零了，这里再把描边、内高光、外投影、磨砂一并撤掉，
+   卡片只剩内容浮在桌面上。
+   文字同时翻成白色 + 深色描边：透明卡片背后是任意壁纸，浅色主题的深色字
+   在深色壁纸上会直接消失。弹层（格子菜单 / 磁贴菜单）要还原深色字 ——
+   它们的底板仍是浅色不透明，白字会糊成一片。 */
+.cell.clear {
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+
+  --dlg-fg: rgba(255, 255, 255, 0.96);
+  --dlg-fg-2: rgba(255, 255, 255, 0.72);
+  --dlg-fg-3: rgba(255, 255, 255, 0.5);
+  --dlg-row: rgba(255, 255, 255, 0.12);
+  --dlg-row-hover: rgba(255, 255, 255, 0.2);
+  --dlg-track: rgba(255, 255, 255, 0.24);
+  --dlg-inset-ring: rgba(255, 255, 255, 0.16);
+  --dlg-border: rgba(255, 255, 255, 0.18);
+  --dlg-border-strong: rgba(255, 255, 255, 0.28);
+  --dlg-field: rgba(18, 18, 24, 0.55);
+
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  cursor: default;
+}
+
+.cell.clear .cell-menu,
+.cell.clear .tile-menu {
+  --dlg-fg: rgba(20, 20, 26, 0.92);
+  --dlg-fg-2: rgba(20, 20, 26, 0.6);
+  --dlg-fg-3: rgba(20, 20, 26, 0.4);
+  --dlg-row: rgba(20, 20, 30, 0.05);
+  --dlg-row-hover: rgba(20, 20, 30, 0.08);
+  text-shadow: none;
+}
+
+/* 拖拽条在透明卡片上没有底色衬托，稍微压暗一点免得在浅色壁纸上消失 */
+.cell.clear .cell-drag i {
+  background: rgba(255, 255, 255, 0.75);
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.5);
+}
+
+/* ---- 顶部拖拽条：**唯一**能移动格子窗口的地方 ----
+   之前整张卡片都是拖动区，点磁贴/随记/列表都会把窗口拖走。现在收成一条
+   居中的小横杠：静止时很淡，指上去变亮变长，明确「抓这里」。 */
+.cell-drag {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 12px;
+  /* 往上吃掉一点内边距，几乎不占内容高度 */
+  margin: -6px 0 0;
+  cursor: grab;
+  touch-action: none;
+}
+
+.cell-drag i {
+  width: 34px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--dlg-fg-3);
+  opacity: 0.32;
+  transition: opacity 0.15s ease, width 0.15s ease;
+}
+
+.cell-drag:hover i {
+  width: 46px;
+  opacity: 0.75;
+}
+
+.cell-drag:active {
+  cursor: grabbing;
+}
+
+.cell-drag:active i {
+  width: 46px;
+  opacity: 1;
+}
+
+/* ---- 头部（标题行） ---- */
 .cell-head {
   display: flex;
   align-items: center;

@@ -127,7 +127,7 @@ fn save(app: &AppHandle, file: &CellsFile) -> Result<(), String> {
     Ok(())
 }
 
-fn work_area(app: &AppHandle) -> (f64, f64, f64, f64) {
+pub fn work_area(app: &AppHandle) -> (f64, f64, f64, f64) {
     if let Ok(Some(m)) = app.primary_monitor() {
         let s = m.scale_factor();
         let p = m.position();
@@ -398,7 +398,8 @@ pub fn set_cell_look(
     let mut settings = crate::config::load_app_settings(&app);
     settings.cell_look = crate::config::CellLook {
         radius: radius.clamp(0.0, 32.0),
-        alpha: alpha.clamp(30.0, 100.0),
+        // 0 = 完全透明（只留内容浮在桌面上），前端按 <= 0 切 .cell.clear
+        alpha: alpha.clamp(0.0, 100.0),
         blur: blur.clamp(0.0, 40.0),
     };
     if let Err(e) = crate::config::save_app_settings(&app, &settings) {

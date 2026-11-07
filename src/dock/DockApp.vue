@@ -69,9 +69,21 @@ const stripVisibleWidth = computed(() =>
 const stripLength = computed(() =>
   requiredLength(dockCount.value, s.value.iconSize, s.value.spacing, s.value.peak),
 )
-const stripThickness = computed(() =>
-  requiredThickness(s.value.iconSize, s.value.peak, VERTICAL_PADDING),
-)
+/** 图标静止占位 + 上下内边距 */
+const minThickness = computed(() => s.value.iconSize + VERTICAL_PADDING * 2)
+/**
+ * 磁条高度：0（缺省）= 自动。
+ *
+ * 自动值是 `图标 × 放大峰值 + 8` —— 必须预留「划过时图标放大」的空间，
+ * 所以静止状态下图标上方会空出一截（默认 48×1.6 里那 29px）。
+ * 手动调小时按 `dockHeight` 走，但不允许低于「图标 + 内边距」，否则静止图标都被裁。
+ */
+const stripThickness = computed(() => {
+  const auto = requiredThickness(s.value.iconSize, s.value.peak, VERTICAL_PADDING)
+  const manual = s.value.dockHeight ?? 0
+  if (manual <= 0) return auto
+  return Math.max(manual, minThickness.value)
+})
 
 const glassTint = computed(() => glassAlpha(s.value.glassTransparency))
 

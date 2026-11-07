@@ -1,0 +1,458 @@
+/* 桌面收入组件 · 新拟态（Neumorphism）× 日间 / 夜间
+   ============================================================================
+   新拟态的核心是「同色挤压」：卡片与背景融成一块软塑料，靠**两束反向柔影**
+   造出凸起 / 凹陷 —— 右下暗影（压下去）+ 左上亮影（提起来）。
+   所以这里**没有描边、没有玻璃模糊**，全部是渐变面 + 双向阴影。
+
+   内部控件反向用 `inset` 双影做凹槽（进度条轨道、行内细条），
+   只有主角（金额面板）和工具按钮是凸起 —— 凸凹分明，视线才落得住。
+
+   ⚠ 四周留白 `--pw-gutter` 必须 ≥ 最大阴影外延，否则阴影被窗口边界切出硬边：
+      实际可见范围接近 offset + blur（高斯尾迹），不是 blur/2。
+       现在 6 + 14 = 20px → 留白取 30px，余 10px。
+     该值三处强相关：这里的 `--pw-gutter`、pay_widget.rs 的 `GUTTER`、
+     PayWidget.vue 的 savePos（直接读这个变量，不再硬编码）。
+   ========================================================================== */
+
+:root {
+  --pw-gutter: 30px;
+}
+
+/* ---------- 夜间：深色新拟态 ---------- */
+.pwidget {
+  --pw-face-a: rgba(57, 57, 67, 0.97);
+  --pw-face-b: rgba(31, 31, 38, 0.97);
+  --pw-panel-a: rgba(64, 64, 75, 0.97);
+  --pw-panel-b: rgba(39, 39, 47, 0.97);
+
+  /* 影：暗侧压到近黑，亮侧抬成冷灰白 */
+  --pw-dark: rgba(5, 5, 9, 0.55);
+  --pw-dark-soft: rgba(5, 5, 9, 0.36);
+  --pw-light: rgba(102, 105, 126, 0.3);
+  --pw-raise: 6px 6px 14px var(--pw-dark), -6px -6px 14px var(--pw-light);
+  --pw-raise-sm: 2px 2px 7px var(--pw-dark-soft), -2px -2px 7px var(--pw-light);
+  --pw-raise-xs: 2px 2px 4px var(--pw-dark-soft), -2px -2px 4px var(--pw-light);
+  --pw-sink: inset 2px 2px 5px var(--pw-dark), inset -2px -2px 5px var(--pw-light);
+  --pw-sink-sm: inset 1px 1px 3px var(--pw-dark), inset -1px -1px 3px var(--pw-light);
+
+  --pw-fg: rgba(255, 251, 244, 0.96);
+  --pw-fg-2: rgba(255, 251, 244, 0.62);
+  --pw-fg-3: rgba(255, 251, 244, 0.36);
+  --pw-emboss: rgba(255, 255, 255, 0.07);
+  --pw-track: rgba(10, 10, 14, 0.6);
+  --pw-scrollbar: rgba(255, 251, 244, 0.13);
+  --pw-accent: #e8b56d;
+  --pw-accent-2: #f6d8a9;
+}
+
+/* ---------- 日间：浅色新拟态（暖米白） ---------- */
+:root[data-theme='light'] .pwidget {
+  --pw-face-a: rgba(253, 251, 245, 0.98);
+  --pw-face-b: rgba(230, 223, 209, 0.98);
+  --pw-panel-a: rgba(255, 254, 250, 0.98);
+  --pw-panel-b: rgba(239, 232, 218, 0.98);
+
+  --pw-dark: rgba(160, 144, 115, 0.34);
+  --pw-dark-soft: rgba(160, 144, 115, 0.22);
+  --pw-light: rgba(255, 255, 255, 0.62);
+
+  --pw-fg: rgba(35, 28, 18, 0.95);
+  --pw-fg-2: rgba(35, 28, 18, 0.62);
+  --pw-fg-3: rgba(35, 28, 18, 0.4);
+  --pw-emboss: rgba(255, 255, 255, 0.7);
+  --pw-track: rgba(120, 105, 80, 0.32);
+  --pw-scrollbar: rgba(35, 28, 18, 0.13);
+  --pw-accent: #b7791f;
+  --pw-accent-2: #e2ab52;
+}
+
+html,
+body,
+#pay-widget-app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+}
+
+/* ============================================================================
+   卡片本体
+   ========================================================================== */
+.pwidget {
+  position: fixed;
+  inset: var(--pw-gutter);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 6px 18px 16px;
+  border-radius: 26px;
+  /* 145° 对角渐变：左上受光、右下背光，配合双向影才立得起来 */
+  background: linear-gradient(145deg, var(--pw-face-a), var(--pw-face-b));
+  box-shadow:
+    var(--pw-raise),
+    /* 顶边一道极淡的受光，防止纯阴影在杂色壁纸上边界发虚 */
+    inset 0 1px 0 var(--pw-emboss);
+  color: var(--pw-fg);
+  font-family: 'Microsoft YaHei UI Light', 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
+  overflow: hidden;
+  cursor: default;
+}
+
+/* ---- 拖拽条：唯一能移动组件的区域（做成一道凹槽握把） ---- */
+.pwidget-drag {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 13px;
+  margin: -1px 0 1px;
+  cursor: grab;
+  touch-action: none;
+}
+
+.pwidget-drag:active {
+  cursor: grabbing;
+}
+
+.pwidget-drag i {
+  width: 32px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--pw-fg-3);
+  opacity: 0.34;
+  transition: opacity 0.15s ease, width 0.15s ease;
+}
+
+.pwidget-drag:hover i {
+  width: 44px;
+  opacity: 0.85;
+}
+
+/* ---- 页头：标题 + 倒计时 + 右侧三枚工具 ---- */
+.pw-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 1px;
+}
+
+.pw-cap {
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  color: var(--pw-fg-3);
+}
+
+.pw-badge {
+  margin-right: auto;
+  font-size: 10.5px;
+  color: var(--pw-fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 工具按钮：凸起小圆，按下变凹陷 ---- */
+.pw-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.pw-tool {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(145deg, var(--pw-panel-a), var(--pw-panel-b));
+  box-shadow: var(--pw-raise-xs);
+  color: var(--pw-fg-2);
+  opacity: 0.92;
+  opacity: 0.92;
+  cursor: pointer;
+  transition: box-shadow 0.14s ease, color 0.14s ease, transform 0.14s ease;
+}
+
+.pw-tool svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  overflow: visible;
+}
+
+.pw-tool:hover {
+  color: var(--pw-fg);
+  transform: translateY(-0.5px);
+}
+
+/* 按下：凹进去（新拟态的反向态） */
+.pw-tool:active {
+  box-shadow: var(--pw-sink-sm);
+  transform: none;
+}
+
+/* 打码生效中：图标点亮成金色 */
+.pw-tool.on {
+  color: var(--pw-accent);
+}
+
+.pw-tool--close:hover {
+  color: #f08b7a;
+}
+
+.pw-tool:focus-visible {
+  outline: none;
+  box-shadow: var(--pw-raise-xs), 0 0 0 2px var(--pw-accent);
+}
+
+/* ============================================================================
+   金额面板（凸起）
+   ========================================================================== */
+.pw-panel {
+  flex: none;
+  margin-top: 9px;
+  padding: 10px 14px 12px;
+  border-radius: 18px;
+  background: linear-gradient(145deg, var(--pw-panel-a), var(--pw-panel-b));
+  box-shadow: var(--pw-raise-sm);
+}
+
+.pw-amount {
+  display: flex;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+  font-size: 34px;
+  font-weight: 500;
+  line-height: 1.04;
+  letter-spacing: -1.1px;
+  color: var(--pw-fg);
+}
+
+.pw-amount em {
+  font-style: normal;
+  font-size: 15px;
+  font-weight: 400;
+  letter-spacing: 0;
+  margin-right: 3px;
+  color: var(--pw-fg-2);
+}
+
+/* 遮码串：圆点是字身几何中心，比星号（偏上标）稳；字号略收 + 拉开字距，
+   位数不可推测，宽度也稳定 */
+.pw-amount.is-masked {
+  font-size: 27px;
+  letter-spacing: 1.5px;
+}
+
+/* 遮码串：圆点是字身几何中心，比星号（偏上标）稳；字号略收 + 拉开字距，
+   位数不可推测，宽度也稳定 */
+.pw-amount.is-masked {
+  font-size: 27px;
+  letter-spacing: 1.5px;
+}
+
+.pw-amount.is-empty {
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.5;
+  padding-top: 10px;
+  color: var(--pw-fg-3);
+}
+
+.pw-sub {
+  margin-top: 3px;
+  font-size: 10px;
+  color: var(--pw-fg-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.pw-dot-sep {
+  color: var(--pw-fg-3);
+  margin: 0 1px;
+}
+
+/* 进度条 = 凹槽 + 凸起的金色填条 */
+.pw-track {
+  margin-top: 8px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--pw-face-b);
+  box-shadow: var(--pw-sink);
+}
+
+.pw-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--pw-accent-2), var(--pw-accent));
+  box-shadow: 0 1px 3px var(--pw-dark);
+  transition: width 0.6s ease;
+}
+
+/* ---- 分隔：新拟态不用实线，用「一条暗刻 + 一条亮边」的双线浮雕 ---- */
+.pw-rule {
+  flex: none;
+  height: 1px;
+  margin: 12px 0 4px;
+  background: var(--pw-dark);
+  box-shadow: 0 1px 0 var(--pw-emboss);
+  opacity: 0.55;
+}
+
+/* ============================================================================
+   一页滚动清单
+   ========================================================================== */
+.pw-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  margin-top: 8px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-right: 4px;
+  overscroll-behavior: contain;
+  /* 空间难免差个半行，最后一行会被切半截 —— 硬切口像渲染 bug，
+     底部 20px 渐隐掉，读起来是「还有更多」而不是「坏了」 */
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 20px), transparent 100%);
+}
+
+.pw-scroll.at-bottom {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+/* 只用 webkit 伪元素：一旦写了 scrollbar-width，Chromium 会改用系统滚动条，
+   小卡片里出现一条白色竖条非常抢眼 */
+.pw-scroll::-webkit-scrollbar {
+  width: 3px;
+}
+
+.pw-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.pw-scroll::-webkit-scrollbar-thumb {
+  border-radius: 2px;
+  background: var(--pw-scrollbar);
+}
+
+.pw-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--pw-fg-3);
+}
+
+/* ---- 段落标题（今日小目标 / 跨天大件） ---- */
+.pw-sec {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 1px;
+}
+
+.pw-sec__t {
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--pw-fg-3);
+}
+
+.pw-sec__n {
+  font-size: 9.5px;
+  color: var(--pw-fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 段落之间的细分隔（比主分隔轻） ---- */
+.pw-sep {
+  flex: none;
+  height: 1px;
+  margin: 3px 0 2px;
+  background: var(--pw-dark);
+  box-shadow: 0 1px 0 var(--pw-emboss);
+  opacity: 0.32;
+}
+
+/* ---- 目标行 ---- */
+.gitem {
+  position: relative;
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding-bottom: 5px;
+  font-size: 11px;
+  line-height: 1.24;
+}
+
+.gitem__emoji {
+  font-size: 11.5px;
+  line-height: 1;
+  filter: saturate(0.92);
+}
+
+.gitem__name {
+  color: var(--pw-fg-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gitem__tag {
+  color: var(--pw-fg-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.gitem.is-done .gitem__tag {
+  color: var(--pw-accent);
+}
+
+/* 每行底部一道极细的凹槽进度 */
+.gitem__bar {
+  position: absolute;
+  left: 22px;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--pw-face-b);
+  box-shadow: var(--pw-sink-sm);
+}
+
+.gitem__bar b {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--pw-accent-2), var(--pw-accent));
+  transition: width 0.45s ease;
+}
+
+/* 已完成的不再画满条：一排满格金线像条形码，信息量为零 */
+.gitem.is-done .gitem__bar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pw-track i,
+  .gitem__bar b,
+  .pw-tool {
+    transition: none;
+  }
+}

@@ -29,6 +29,8 @@ interface MemoPanel {
 interface MemoStore {
   panel: MemoPanel
   notes: MemoNote[]
+  /** 是否在桌面上显示随记（false = 用户主动关掉，笔记保留） */
+  enabled: boolean
 }
 
 /** 毛玻璃不透明度（0..100，越低越透） */
@@ -37,6 +39,8 @@ let glassTimer: number | undefined
 
 const notes = ref<MemoNote[]>([])
 const panel = ref<MemoPanel | null>(null)
+const enabled = ref(true)
+const toggling = ref(false)
 const loading = ref(false)
 
 function plain(html: string): string {
@@ -72,10 +76,28 @@ async function load() {
       return b.updatedAt - a.updatedAt
     })
     panel.value = s.panel
+    enabled.value = s.enabled !== false
   } catch (e) {
     message.error(String(e))
   } finally {
     loading.value = false
+  }
+}
+
+/** 总开关：关掉 = 销毁窗口、桌面不再出现；笔记内容全部保留 */
+async function onEnabled(v: boolean) {
+  const previous = enabled.value
+  enabled.value = v
+  toggling.value = true
+  try {
+    await invoke('memo_set_enabled', { enabled: v })
+    message.success(v ? '随记已显示在桌面' : '已关闭，桌面上不再显示随记')
+    await load()
+  } catch (e) {
+    enabled.value = previous
+    message.error(String(e))
+  } finally {
+    toggling.value = false
   }
 }
 
@@ -154,9 +176,19 @@ onMounted(() => {
     desc="桌面上的一块随记面板：可以放很多条，点一条展开看/改，顶部有返回、复制、删除。面板可常驻桌面，也可收起（完全隐藏到屏幕上方，鼠标碰到屏幕顶部才滑出来）。"
     anchor="随记"
   >
+    <SettingsRow
+      title="在桌面显示随记"
+      subtitle="关掉之后桌面上不再出现随记面板（笔记内容照旧保留，重新打开就回来）"
+    >
+      <template #lead>👁️</template>
+      <a-switch :checked="enabled" :loading="toggling" @change="(v: boolean) => onEnabled(v as boolean)" />
+    </SettingsRow>
+
     <div class="memo-actions">
-      <a-button type="primary" :loading="loading" @click="create">＋ 新建随记</a-button>
-      <a-button :loading="loading" @click="showPanel">显示面板</a-button>
+      <a-button type="primary" :loading="loading" :disabled="!enabled" @click="create">
+        ＋ 新建随记
+      </a-button>
+      <a-button :loading="loading" :disabled="!enabled" @click="showPanel">显示面板</a-button>
       <a-button :loading="loading" @click="load">刷新</a-button>
     </div>
 

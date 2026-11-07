@@ -40,6 +40,9 @@ pub struct DockSettings {
     /// 未固定的运行中应用也显示在 Dock 右侧（macOS 逻辑，默认开）
     #[serde(default = "default_true")]
     pub show_running_apps: bool,
+    /// Dock 面板高度（CSS px）。0 = 自动（图标大小 × 放大峰值 + 8）
+    #[serde(default)]
+    pub dock_height: f64,
     /// 用户拖动后的锚点（逻辑 px，屏幕绝对坐标）：水平中心 + 顶边。
     /// None = 底部居中。宽度变化时围绕中心向两侧生长。
     #[serde(default)]
@@ -60,6 +63,7 @@ impl Default for DockSettings {
             spacing: 12.0,
             glass_transparency: default_transparency(),
             show_running_apps: true,
+            dock_height: 0.0,
             anchor_x: None,
             anchor_y: None,
         }
@@ -351,6 +355,9 @@ pub struct AppSettings {
     /// 打开工作台的全局快捷键（空串 = 未设置）
     #[serde(default = "default_workbench_shortcut")]
     pub workbench_shortcut: String,
+    /// 打开 Windows 计算器的全局快捷键（空串 = 未设置）
+    #[serde(default = "default_calculator_shortcut")]
+    pub calculator_shortcut: String,
 }
 
 fn default_translate_shortcut() -> String {
@@ -361,6 +368,11 @@ fn default_translate_shortcut() -> String {
 fn default_workbench_shortcut() -> String {
     // 与桌面整理（Ctrl+Alt+Space）、翻译（Ctrl+Alt+D）错开，且 Ctrl+Alt+W 很少被占用
     "Ctrl+Alt+W".into()
+}
+
+fn default_calculator_shortcut() -> String {
+    // C = Calculator；仍与其余四个槽位错开（Space / D / W）
+    "Ctrl+Alt+C".into()
 }
 
 fn default_taskbar_opacity() -> f64 {
@@ -377,6 +389,7 @@ impl Default for AppSettings {
             desktop_icons_shortcut: String::new(),
             translate_shortcut: default_translate_shortcut(),
             workbench_shortcut: default_workbench_shortcut(),
+            calculator_shortcut: default_calculator_shortcut(),
         }
     }
 }

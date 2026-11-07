@@ -5,9 +5,19 @@ import { winListen } from '@/shared/events'
 import RingGauge from './RingGauge.vue'
 import MeterBar from './MeterBar.vue'
 import SettingsDialog from './SettingsDialog.vue'
+import { moneyText, shortSpan } from '@/shared/incentive'
 import { useWorkbench } from './use-workbench'
 
 const wb = useWorkbench()
+
+/** 今日已挣：两位小数 + 千分位（等宽数字，每秒跳动时宽度不抖） */
+const earnedText = computed(() =>
+  wb.earn.value.amount.toLocaleString('zh-CN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }),
+)
+const perHourText = computed(() => wb.earn.value.perHour.toFixed(1))
 
 const prefsOpen = ref(false)
 const entering = ref(true)
@@ -166,6 +176,29 @@ onUnmounted(() => {
             {{ wb.statusText.value }}
           </span>
           <span class="topbar__tz">{{ wb.tzText.value }}</span>
+          <button
+            class="icon-btn"
+            type="button"
+            :aria-label="wb.masked.value ? '显示金额' : '金额打码'"
+            :title="wb.masked.value ? '显示金额' : '金额打码（工位隐私）'"
+            @click="wb.toggleMask"
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M1.6 8s2.4-4 6.4-4 6.4 4 6.4 4-2.4 4-6.4 4-6.4-4-6.4-4Z"
+                stroke="#C6CAD9"
+                stroke-width="1.2"
+              />
+              <circle cx="8" cy="8" r="1.9" stroke="#C6CAD9" stroke-width="1.2" />
+              <path
+                v-if="wb.masked.value"
+                d="M3 13L13 3"
+                stroke="#C6CAD9"
+                stroke-width="1.4"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
           <button class="icon-btn" type="button" aria-label="工作节奏设置" @click="prefsOpen = true">
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
               <circle cx="7" cy="7" r="2.3" stroke="#C6CAD9" stroke-width="1.2" />
@@ -205,10 +238,10 @@ onUnmounted(() => {
           <div class="spacer"></div>
           <div class="sunbar">
             <div class="sunbar__item">
-              <span class="lbl">上班</span><span class="val">{{ wb.settings.value.inTime }}</span>
+              <span class="lbl">上班</span><span class="val">{{ wb.earn.value.startText }}</span>
             </div>
             <div class="sunbar__item">
-              <span class="lbl">下班</span><span class="val">{{ wb.settings.value.outTime }}</span>
+              <span class="lbl">下班</span><span class="val">{{ wb.earn.value.endText }}</span>
             </div>
             <div class="sunbar__item">
               <span class="lbl">工时</span><span class="val">{{ wb.work.value.spanText }}</span>
@@ -433,32 +466,121 @@ onUnmounted(() => {
         <article class="card card--pay" :style="{ '--i': 6 }">
           <div class="card__head">
             <span class="card__title">打卡与薪资</span>
-            <span class="card__hint">{{ wb.pay.value.ruleText }}</span>
+            <span class="card__hint">{{ wb.shiftText.value }}</span>
           </div>
 
-          <div class="pay">
-            <div class="pay__col">
-              <span class="pay__lbl">距下班</span>
-              <span class="pay__big">{{ wb.work.value.offText }}</span>
-              <span class="pay__sub">{{ wb.settings.value.inTime }} 上班 · {{ wb.settings.value.outTime }} 下班</span>
-              <MeterBar :value="wb.work.value.pct" color="#7FD3FF" thin :delay="260" />
+          <div class="earn">
+            <template v-if="wb.earn.value.ok">
+              <div class="earn__row">
+                <div class="earn__cell">
+                  <span class="earn__lbl">今日已挣</span>
+                  <span class="earn__amount" :class="{ 'is-empty': !wb.earn.value.hasSalary }">
+                    <template v-if="wb.earn.value.hasSalary">
+                      <em v-if="!wb.masked.value">¥</em>{{ wb.masked.value ? '¥****' : earnedText }}
+                    </template>
+                    <template v-else>设置月薪后开始跳表</template>
+                  </span>
+                  <span class="earn__sub">
+                    <template v-if="wb.earn.value.hasSalary">
+                      时薪 {{ wb.masked.value ? '¥****' : `¥${perHourText}` }} ·
+                    </template>
+                    已工作 {{ wb.earn.value.workedText }} · {{ Math.round(wb.earn.value.progress) }}%
+                  </span>
+                </div>
+
+                <div class="earn__cell earn__cell--end">
+                  <span class="earn__lbl">{{ wb.earn.value.nextText }}</span>
+                  <span class="earn__amount earn__amount--time">{{ wb.earn.value.nextCountdown }}</span>
+                  <span class="earn__sub">全天计薪 {{ wb.earn.value.workText }}</span>
+                </div>
+              </div>
+
+              <!-- 时间轴：实心 = 计薪段，斜纹 = 中间休息 -->
+              <div class="timeline">
+                <div class="timeline__track">
+                  <i
+                    v-for="(seg, i) in wb.earn.value.segments"
+                    :key="i"
+                    class="timeline__seg"
+                    :class="`is-${seg.kind}`"
+                    :style="{ left: `${seg.left}%`, width: `${seg.width}%` }"
+                  ></i>
+                  <span class="timeline__cursor" :style="{ left: `${wb.earn.value.cursor}%` }"></span>
+                </div>
+                <div class="timeline__meta">
+                  <span>{{ wb.earn.value.startText }}</span>
+                  <span class="timeline__pay">距发薪 {{ wb.pay.value.days }} 天</span>
+                  <span>{{ wb.earn.value.endText }}</span>
+                </div>
+              </div>
+            </template>
+
+            <p v-else class="earn__error">{{ wb.earn.value.error }}</p>
+          </div>
+        </article>
+
+        <!-- 工作激励：今日小目标 + 跨天大件心愿单 -->
+        <article class="card card--incentive" :style="{ '--i': 7 }">
+          <div class="card__head">
+            <span class="card__title">工作激励</span>
+            <span class="card__hint">
+              今日 {{ moneyText(wb.earn.value.earned, wb.masked.value) }} · 本月
+              {{ moneyText(wb.monthValue.value, wb.masked.value, 0) }}
+            </span>
+          </div>
+
+          <div class="inc">
+            <div class="inc__col">
+              <div class="inc__cap">今日小目标</div>
+              <div class="inc__list">
+                <div
+                  v-for="g in wb.rewardViews.value"
+                  :key="g.id"
+                  class="goal"
+                  :class="{ 'is-done': g.done }"
+                >
+                  <span class="goal__emoji">{{ g.emoji }}</span>
+                  <span class="goal__name">{{ g.label }}</span>
+                  <span class="goal__tag">
+                    <template v-if="g.done">已解锁</template>
+                    <template v-else-if="wb.earn.value.hasSalary">
+                      还差 {{ shortSpan(g.leftMinutes) }}
+                    </template>
+                    <template v-else>{{ moneyText(g.amount, wb.masked.value, 0) }}</template>
+                  </span>
+                  <i class="goal__bar"><b :style="{ width: `${g.pct * 100}%` }" /></i>
+                </div>
+              </div>
             </div>
 
-            <div class="pay__divider" aria-hidden="true"></div>
-
-            <div class="pay__col">
-              <span class="pay__lbl">距发薪日</span>
-              <span class="pay__big" :class="{ 'is-soon': wb.pay.value.soon }">
-                <span>{{ wb.pay.value.days }}</span><em>天</em>
-              </span>
-              <span class="pay__sub">{{ wb.pay.value.dateText }}</span>
-              <span class="pill pill--pay">{{ wb.pay.value.amountText }}</span>
+            <div class="inc__col">
+              <div class="inc__cap">跨天大件</div>
+              <div class="inc__list">
+                <div
+                  v-for="g in wb.bigGoalViews.value"
+                  :key="g.id"
+                  class="goal"
+                  :class="{ 'is-done': g.done }"
+                >
+                  <span class="goal__emoji">{{ g.emoji }}</span>
+                  <span class="goal__name">{{ g.label }}</span>
+                  <span class="goal__tag">
+                    <template v-if="g.done">已攒够</template>
+                    <template v-else>
+                      {{ Math.floor(g.pct * 100) }}%<template v-if="wb.earn.value.hasSalary">
+                        · 还 {{ g.leftDays }} 天</template
+                      >
+                    </template>
+                  </span>
+                  <i class="goal__bar"><b :style="{ width: `${g.pct * 100}%` }" /></i>
+                </div>
+              </div>
             </div>
           </div>
         </article>
 
         <!-- 随记 -->
-        <article class="card card--notes" :style="{ '--i': 7 }">
+        <article class="card card--notes" :style="{ '--i': 8 }">
           <div class="card__head">
             <span class="card__title">随记</span>
             <span class="card__hint">

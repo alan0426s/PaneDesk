@@ -14,6 +14,7 @@
 //! **旧版是「一条备忘录一个窗口」的 `Vec<MemoCfg>`，load_store 里自动迁移**：
 //! 取第一条的几何当面板几何，各条的正文变成列表里的一条条随记。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -121,13 +122,36 @@ impl Default for MemoPanel {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+/// 随记总开关：关掉之后窗口销毁、光标看守也不动作，桌面上不再出现随记。
+/// 存在 `memos.json` 里（跟 panel / notes 同一份配置），默认开。
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoStore {
     #[serde(default)]
     pub panel: MemoPanel,
     #[serde(default)]
     pub notes: Vec<MemoNote>,
+    /// 是否在桌面上显示随记（false = 用户主动关掉，笔记内容照旧保留）
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+impl Default for MemoStore {
+    fn default() -> Self {
+        // 不能 derive Default：那样 enabled 会变成 false，
+        // 首次运行（配置文件还不存在）随记就直接是关闭状态。
+        Self {
+            panel: MemoPanel::default(),
+            notes: Vec::new(),
+            enabled: true,
+        }
+    }
 }
 
 /// 旧格式（一窗一条）——只用于迁移，不参与写回
@@ -263,7 +287,7 @@ fn load_store(app: &AppHandle) -> MemoStore {
         if notes.is_empty() {
             notes.push(new_note(String::new()));
         }
-        return MemoStore { panel, notes };
+        return MemoStore { panel, notes, enabled: true };
     }
     MemoStore::default()
 }
@@ -395,6 +419,20 @@ fn set_expanded(v: bool) {
     w.last_action = Instant::now();
 }
 
+/// 重建窗口前把看守状态清干净。
+///
+/// `sync_watch` 在 hidden 态**故意**不碰 `expanded`（拖动保存时要保住展开态），
+/// 但「关掉再打开」必须重置：关闭时窗口正展开着，`expanded` 会一直停在 true，
+/// 重建后窗口落在屏幕外、看守却认为「已经展开」，光标撞顶再也不唤出 ——
+/// 表现就是「随记打开了但桌面上找不到」。
+fn reset_watch(panel: &MemoPanel) {
+    let mut w = WATCH.lock().unwrap();
+    w.mode = panel.mode.clone();
+    w.expanded = false;
+    w.grace = None;
+    w.last_action = Instant::now() - Duration::from_secs(5);
+}
+
 fn pause(ms: u64) {
     *PAUSE_UNTIL.lock().unwrap() = Some(Instant::now() + Duration::from_millis(ms));
 }
@@ -408,7 +446,7 @@ fn paused() -> bool {
 // 建窗 / 悬停监控
 // ---------------------------------------------------------------------------
 
-fn spawn_window(app: &AppHandle, panel: &MemoPanel) -> Result<(), String> {
+fn spawn_window(app: &AppHandle, panel: &MemoPanel, visible: bool) -> Result<(), String> {
     if app.get_webview_window(LABEL).is_some() {
         return Ok(());
     }
@@ -428,6 +466,8 @@ fn spawn_window(app: &AppHandle, panel: &MemoPanel) -> Result<(), String> {
         .skip_taskbar(true)
         .resizable(true)
         .focused(false)
+        // 随记被关掉时直接以不可见状态建出来，避免"建好再 hide"闪一下
+        .visible(visible)
         // 与灵动岛一致：hidden 态窗口始终置顶，靠点击穿透处理收起时
         // 顶部那圈透明留白；pinned 态仍挂在桌面层。
         .always_on_top(hidden)
@@ -476,25 +516,29 @@ pub fn init(app: &AppHandle) {
         }
     }
     sync_watch(&store.panel);
-    if let Err(e) = spawn_window(app, &store.panel) {
+    ENABLED.store(store.enabled, Ordering::Relaxed);
+
+    // 光标看守线程**常驻启动**（关掉随记时它自己会跳过），
+    // 这样开关来回切不需要管理线程生命周期。
+    let app_watch = app.clone();
+    std::thread::spawn(move || watch_loop(app_watch));
+
+    // 窗口**总是建好**：关掉开关时以不可见状态建出来，窗口对象留着。
+    // 这样「关 → 开」永远是 hide/show，不涉及重建，状态不会错位。
+    if let Err(e) = spawn_window(app, &store.panel, store.enabled) {
         eprintln!("[memo] spawn failed: {e}");
     }
-    let app2 = app.clone();
-    std::thread::spawn(move || watch_loop(app2));
+
+    if !store.enabled {
+        // 用户关掉了随记：窗口已经建好但不可见，桌面上什么都不出现
+        return;
+    }
     // 收起态启动：先整块滑出来亮相，告诉用户它收在屏幕顶部哪一段。
     // 不做这一步屏幕上完全是空的（一个像素都不露），用户根本不知道往哪碰。
     // 亮相期间（2.5s）watch_loop 不收回，指针一离开就照常自己缩回去。
     if store.panel.mode == "hidden" {
         let app3 = app.clone();
-        std::thread::spawn(move || {
-            {
-                let mut w = WATCH.lock().unwrap();
-                w.grace = Some(Instant::now() + Duration::from_millis(2500));
-            }
-            std::thread::sleep(Duration::from_millis(120));
-            slide_impl(app3.clone(), "expand".into());
-            let _ = app3.emit_to(LABEL, "memo-expanded", ());
-        });
+        std::thread::spawn(move || reveal_hidden(app3));
     }
 }
 
@@ -503,6 +547,10 @@ pub fn init(app: &AppHandle) {
 fn watch_loop(app: AppHandle) {
     loop {
         std::thread::sleep(Duration::from_millis(55));
+        // 随记被关掉：窗口已经销毁，别再算光标、别再滑动
+        if !ENABLED.load(Ordering::Relaxed) {
+            continue;
+        }
         // 编辑视图里光标在窗口内，不会误收；暂停期间整体跳过
         if paused() {
             continue;
@@ -669,6 +717,10 @@ pub fn save_memo_panel(app: AppHandle, panel: MemoPanel) -> Result<(), String> {
 #[tauri::command]
 pub fn show_memo_panel(app: AppHandle) {
     let store = load_store(&app);
+    // 用户关掉了随记：连「显示」都不该把它叫回来（要显示请先打开开关）
+    if !store.enabled {
+        return;
+    }
     if app.get_webview_window(LABEL).is_none() {
         // 建窗必须另起线程：Windows 上在同步命令里 build 会死锁，而
         // `run_on_main_thread` 在主线程调用时是内联执行的（tauri-runtime-wry
@@ -676,7 +728,7 @@ pub fn show_memo_panel(app: AppHandle) {
         let app2 = app.clone();
         let panel = store.panel.clone();
         std::thread::spawn(move || {
-            if let Err(e) = spawn_window(&app2, &panel) {
+            if let Err(e) = spawn_window(&app2, &panel, true) {
                 eprintln!("[memo] spawn failed: {e}");
             }
         });
@@ -690,6 +742,76 @@ pub fn show_memo_panel(app: AppHandle) {
         slide_impl(app.clone(), "expand".into());
         let _ = app.emit_to(LABEL, "memo-expanded", ());
     }
+}
+
+/// 随记总开关：关掉只**隐藏**窗口（不销毁），打开就是 show 回来。
+///
+/// 为什么不销毁重建：窗口位置、看守线程的 `expanded`、前端正在看的笔记
+/// 全都留在原处，开关来回切不会出现「重建后状态对不上、桌面上找不到」。
+#[tauri::command]
+pub fn memo_set_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let mut store = load_store(&app);
+    if store.enabled != enabled {
+        store.enabled = enabled;
+        save_store(&app, &store)?;
+    }
+    ENABLED.store(enabled, Ordering::Relaxed);
+
+    if !enabled {
+        if let Some(win) = app.get_webview_window(LABEL) {
+            let _ = win.hide();
+        }
+        return Ok(enabled);
+    }
+
+    // 正常路径：窗口一直都在，直接 show
+    let Some(win) = app.get_webview_window(LABEL) else {
+        // 兜底：窗口被外部销毁了（正常不会发生）→ 重建
+        reset_watch(&store.panel);
+        let app2 = app.clone();
+        let panel = store.panel.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = spawn_window(&app2, &panel, true) {
+                eprintln!("[memo] spawn failed: {e}");
+                return;
+            }
+            if let Some(w) = app2.get_webview_window(LABEL) {
+                let _ = w.show();
+            }
+            if panel.mode == "hidden" {
+                reveal_hidden(app2);
+            }
+        });
+        return Ok(enabled);
+    };
+
+    let _ = win.show();
+
+    // 收起态：窗口可能在屏幕上方外面。已经展开着就只给个 grace（别一出来就被收走），
+    // 还收着就滑出来亮相一次。
+    if store.panel.mode == "hidden" {
+        let expanded = WATCH.lock().map(|w| w.expanded).unwrap_or(false);
+        if expanded {
+            if let Ok(mut w) = WATCH.lock() {
+                w.grace = Some(Instant::now() + Duration::from_millis(2500));
+            }
+        } else {
+            let app2 = app.clone();
+            std::thread::spawn(move || reveal_hidden(app2));
+        }
+    }
+    Ok(enabled)
+}
+
+/// 收起态窗口滑出来亮相 2.5 秒（启动 / 重新打开随记共用）。
+fn reveal_hidden(app: AppHandle) {
+    {
+        let mut w = WATCH.lock().unwrap();
+        w.grace = Some(Instant::now() + Duration::from_millis(2500));
+    }
+    std::thread::sleep(Duration::from_millis(120));
+    slide_impl(app.clone(), "expand".into());
+    let _ = app.emit_to(LABEL, "memo-expanded", ());
 }
 
 #[tauri::command]

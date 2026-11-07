@@ -96,9 +96,8 @@ function onClockContext(e: MouseEvent) {
 }
 
 function onCardDown(e: PointerEvent) {
+  // 只有顶部拖拽条会调到这里：时钟本体（文字）不拖动，避免误碰
   if (e.button !== 0) return
-  const t = e.target as HTMLElement
-  if (t.closest('button, input, a, select')) return
   cardDragging = true
   grabDX = e.screenX - window.screenX
   grabDY = e.screenY - window.screenY
@@ -184,12 +183,19 @@ onBeforeUnmount(() => {
     ref="cardRef"
     class="clock-card"
     :style="cardStyle"
-    @pointerdown="onCardDown"
-    @pointermove="onCardMove"
-    @pointerup="onCardUp"
-    @pointercancel="onCardUp"
     @contextmenu.prevent="onClockContext"
   >
+    <!-- 拖拽条：时钟只有这里能拖动，点文字不会误拖 -->
+    <div
+      class="clock-drag"
+      title="拖动时钟"
+      @pointerdown="onCardDown"
+      @pointermove="onCardMove"
+      @pointerup="onCardUp"
+      @pointercancel="onCardUp"
+    >
+      <i />
+    </div>
     <div class="clock-time">
       <span class="t-main">{{ hhmm }}</span>
       <span v-if="showSeconds" class="t-sec">{{ ss }}</span>

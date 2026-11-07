@@ -50,36 +50,160 @@ pub struct WorkbenchTodo {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkShift {
+    /// "09:30"
+    pub start: String,
+    /// "12:00"
+    pub end: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkbenchSettings {
-    pub in_time: String,
-    pub out_time: String,
-    pub lunch: u32,
+    /// 工作时段：**1 段 = 中间不休息**；**2 段 = 两段之间的空档自动算休息**。
+    /// 不再有独立的「午休分钟数」—— 用户直接填自己真实的上下班区间。
+    #[serde(default = "default_shifts")]
+    pub shifts: Vec<WorkShift>,
+    #[serde(default = "default_pay_day")]
     pub pay_day: u32,
+    #[serde(default = "default_pay_ahead")]
     pub pay_ahead: u32,
     /// 月薪（0 = 未设置，卡片上不显示金额）
+    #[serde(default)]
     pub salary: f64,
+    /// 每月工作日（算日薪 / 时薪用；国内月均 21.75）
+    #[serde(default = "default_workdays")]
+    pub workdays: f64,
+    #[serde(default = "default_true")]
     pub show_terms: bool,
+    #[serde(default = "default_true")]
     pub show_festivals: bool,
+    #[serde(default = "default_true")]
     pub show_lunar: bool,
     #[serde(default)]
     pub todos: Vec<WorkbenchTodo>,
+    /// 桌面收入组件开关（pay_widget 窗口，默认关）
+    #[serde(default)]
+    pub show_pay_widget: bool,
+    /// 收入组件的摆放位置（None = 右上角默认位）
+    #[serde(default)]
+    pub pay_widget_pos: Option<PayWidgetPos>,
+}
+
+fn default_pay_day() -> u32 {
+    15
+}
+
+fn default_pay_ahead() -> u32 {
+    1
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// 桌面收入组件的摆放位置（逻辑 px，卡片左上角）
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PayWidgetPos {
+    pub x: f64,
+    pub y: f64,
+}
+
+fn default_shifts() -> Vec<WorkShift> {
+    vec![
+        WorkShift {
+            start: "09:30".into(),
+            end: "12:00".into(),
+        },
+        WorkShift {
+            start: "13:30".into(),
+            end: "18:30".into(),
+        },
+    ]
+}
+
+fn default_workdays() -> f64 {
+    21.75
 }
 
 impl Default for WorkbenchSettings {
     fn default() -> Self {
         Self {
-            in_time: "09:30".into(),
-            out_time: "18:30".into(),
-            lunch: 90,
+            shifts: default_shifts(),
             pay_day: 15,
             pay_ahead: 1,
             salary: 0.0,
+            workdays: default_workdays(),
             show_terms: true,
             show_festivals: true,
             show_lunar: true,
             todos: Vec::new(),
+            show_pay_widget: false,
+            pay_widget_pos: None,
         }
     }
+}
+
+/// 给 pay_widget 模块用的配置读写包装（workbench.json 的字段在两边共用）
+pub fn load_settings(app: &AppHandle) -> WorkbenchSettings {
+    load(app)
+}
+
+pub fn save_settings(app: &AppHandle, s: &WorkbenchSettings) -> Result<(), String> {
+    save(app, s)
+}
+
+/// "09:30" → 570。非法返回 None。
+fn parse_hm(text: &str) -> Option<i64> {
+    let mut it = text.trim().split(':');
+    let h: i64 = it.next()?.parse().ok()?;
+    let m: i64 = it.next()?.parse().ok()?;
+    if (0..24).contains(&h) && (0..60).contains(&m) {
+        Some(h * 60 + m)
+    } else {
+        None
+    }
+}
+
+fn fmt_hm(minutes: i64) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// 旧配置只有「上班 / 下班 / 午休分钟数」，午休按工作时段**居中**估算。
+/// 现在改成 1–2 段时间、中间空档即休息 —— 这里把旧值折算成两段。
+/// 只在 `shifts` 缺失（老用户第一次升级）时跑，迁移后旧字段直接从文件里删掉。
+fn migrate_legacy_shifts(v: &mut serde_json::Value) {
+    let Some(obj) = v.as_object_mut() else { return };
+    let already = obj
+        .get("shifts")
+        .and_then(|s| s.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if already {
+        return;
+    }
+    let start = obj.get("inTime").and_then(|x| x.as_str()).and_then(parse_hm);
+    let end = obj.get("outTime").and_then(|x| x.as_str()).and_then(parse_hm);
+    let lunch = obj.get("lunch").and_then(|x| x.as_u64()).unwrap_or(0) as i64;
+    let (Some(start), Some(end)) = (start, end) else { return };
+    if end <= start {
+        return;
+    }
+    let total = end - start;
+    let items = if lunch > 0 && lunch < total {
+        let pause_from = start + (total - lunch) / 2;
+        vec![
+            serde_json::json!({ "start": fmt_hm(start), "end": fmt_hm(pause_from) }),
+            serde_json::json!({ "start": fmt_hm(pause_from + lunch), "end": fmt_hm(end) }),
+        ]
+    } else {
+        vec![serde_json::json!({ "start": fmt_hm(start), "end": fmt_hm(end) })]
+    };
+    obj.insert("shifts".into(), serde_json::Value::Array(items));
+    obj.remove("inTime");
+    obj.remove("outTime");
+    obj.remove("lunch");
 }
 
 fn path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
@@ -92,10 +216,16 @@ fn load(app: &AppHandle) -> WorkbenchSettings {
     let Ok(p) = path(app) else {
         return WorkbenchSettings::default();
     };
-    std::fs::read_to_string(&p)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+    let Ok(text) = std::fs::read_to_string(&p) else {
+        return WorkbenchSettings::default();
+    };
+    // 先落到 Value 上做字段迁移（旧版的 inTime/outTime/lunch → shifts），
+    // 再反序列化成新结构 —— 旧字段反序列化时会被忽略，不会污染结构体。
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return WorkbenchSettings::default();
+    };
+    migrate_legacy_shifts(&mut v);
+    serde_json::from_value(v).unwrap_or_default()
 }
 
 fn save(app: &AppHandle, s: &WorkbenchSettings) -> Result<(), String> {
@@ -304,4 +434,55 @@ pub fn save_workbench_todos(app: AppHandle, todos: Vec<WorkbenchTodo>) {
     // 设置页的「待办」与工作台卡片共用这份列表：任何一侧改动都广播，
     // 另一侧（若开着）立即刷新，避免两边各自持有旧副本。
     let _ = app.emit("workbench-todos", &s.todos);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 旧配置（inTime/outTime/lunch）→ 折算成两段，午休按工作时段居中。
+    /// 9 小时班、午休 90 分钟 → 12:45 前后各一段。
+    #[test]
+    fn legacy_settings_become_two_shifts() {
+        let mut v = serde_json::json!({
+            "inTime": "09:30", "outTime": "18:30", "lunch": 90,
+            "payDay": 15, "payAhead": 1, "salary": 10000.0,
+            "showTerms": true, "showFestivals": true, "showLunar": true,
+        });
+        migrate_legacy_shifts(&mut v);
+        let s: WorkbenchSettings = serde_json::from_value(v).expect("反序列化失败");
+        assert_eq!(s.shifts.len(), 2, "应该拆成两段");
+        assert_eq!(s.shifts[0].start, "09:30");
+        assert_eq!(s.shifts[0].end, "13:15");
+        assert_eq!(s.shifts[1].start, "14:45");
+        assert_eq!(s.shifts[1].end, "18:30");
+    }
+
+    /// 午休 0 / 缺失 → 折算成单段（中间不休息）。
+    #[test]
+    fn legacy_without_lunch_becomes_one_shift() {
+        let mut v = serde_json::json!({
+            "inTime": "09:00", "outTime": "18:00", "lunch": 0,
+        });
+        migrate_legacy_shifts(&mut v);
+        let s: WorkbenchSettings = serde_json::from_value(v).expect("反序列化失败");
+        assert_eq!(s.shifts.len(), 1);
+        assert_eq!(s.shifts[0].start, "09:00");
+        assert_eq!(s.shifts[0].end, "18:00");
+        // 新字段没填时用默认值
+        assert!((s.workdays - 21.75).abs() < 1e-9);
+    }
+
+    /// 已有 shifts 的配置原样保留（幂等），旧字段不再出现。
+    #[test]
+    fn existing_shifts_are_untouched() {
+        let mut v = serde_json::json!({
+            "shifts": [{ "start": "08:00", "end": "16:00" }],
+            "inTime": "09:30", "outTime": "18:30", "lunch": 90,
+        });
+        migrate_legacy_shifts(&mut v);
+        let s: WorkbenchSettings = serde_json::from_value(v).expect("反序列化失败");
+        assert_eq!(s.shifts.len(), 1);
+        assert_eq!(s.shifts[0].start, "08:00");
+    }
 }

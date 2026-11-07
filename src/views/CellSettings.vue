@@ -304,9 +304,9 @@ onBeforeUnmount(() => {
     </SettingsSection>
 
     <SettingsSection
-      title="整理格子外观"
-      desc="全局生效：所有整理格子共用这一套外观，改完桌面上每个格子一起变（颜色仍跟随亮 / 暗主题）。"
-      anchor="整理格子外观"
+      title="格子外观"
+      desc="全局生效：桌面上所有格子（时钟 / 监控 / 随记 / 整理）共用这一套外观，改完每个格子一起变；不透明度调到 0 即完全透明，只剩内容浮在桌面上。"
+      anchor="格子外观"
     >
       <SettingsRow title="圆角" subtitle="0 为直角，32 最圆；展开时再 +4">
         <template #lead>
@@ -323,16 +323,19 @@ onBeforeUnmount(() => {
         />
       </SettingsRow>
 
-      <SettingsRow title="不透明度" subtitle="越大越实，越小越透（30% 时几乎只剩一层薄纱）">
+      <SettingsRow
+        title="不透明度"
+        subtitle="越大越实，越小越透；调到 0 完全透明，卡片只剩图标和文字浮在桌面上"
+      >
         <template #lead>
           <span class="lead">◍</span>
         </template>
         <ValueSlider
           :value="look.alpha"
-          :min="30"
+          :min="0"
           :max="100"
           unit="%"
-          :ends="['更透', '更实']"
+          :ends="['全透明', '更实']"
           @update:value="patchLook('alpha', $event)"
           @change="flushLook"
         />

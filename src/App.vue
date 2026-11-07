@@ -13,9 +13,11 @@ import GeneralSettings from './views/GeneralSettings.vue'
 import MemoSettings from './views/MemoSettings.vue'
 import ToolboxSettings from './views/ToolboxSettings.vue'
 import WorkbenchSettings from './views/WorkbenchSettings.vue'
+import IncentiveSettings from './views/IncentiveSettings.vue'
 import IslandSettings from './views/IslandSettings.vue'
 import TodoSettings from './views/TodoSettings.vue'
 import DownloadCenter from './views/DownloadCenter.vue'
+import NetworkSettings from './views/NetworkSettings.vue'
 
 const selected = ref(['dock'])
 const query = ref('')
@@ -26,12 +28,14 @@ const query = ref('')
  */
 const navItems = [
   { key: 'workbench', label: '工作台', icon: '🌌' },
+  { key: 'incentive', label: '工作激励', icon: '🎯' },
   { key: 'island', label: '灵动岛', icon: '🏝️' },
   { key: 'dock', label: 'Dock 设置', icon: '🧩' },
   { key: 'launcher', label: '桌面整理', icon: '🗂️' },
   { key: 'cells', label: '桌面格子', icon: '🧱' },
   { key: 'memo', label: '随记', icon: '📝' },
   { key: 'download', label: '下载中心', icon: '📥' },
+  { key: 'network', label: '异地联机', icon: '🌐' },
   { key: 'toolbox', label: '工具箱', icon: '🧰' },
   { key: 'todo', label: '待办', icon: '✅' },
   { key: 'capture', label: '快速捕获', icon: '⚡' },
@@ -92,12 +96,14 @@ const currentLabel = computed(
  */
 const pageMap: Record<string, Component> = {
   workbench: WorkbenchSettings,
+  incentive: IncentiveSettings,
   island: IslandSettings,
   dock: DockSettings,
   launcher: LauncherSettings,
   cells: CellSettings,
   memo: MemoSettings,
   download: DownloadCenter,
+  network: NetworkSettings,
   toolbox: ToolboxSettings,
   todo: TodoSettings,
   settings: GeneralSettings,

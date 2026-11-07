@@ -18,7 +18,8 @@
     "video-downloader",
     "workbench",
     "trash",
-    "island"
+    "island",
+    "pay-widget"
   ],
   "permissions": [
     "core:default",

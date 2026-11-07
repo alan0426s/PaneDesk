@@ -385,7 +385,8 @@ body {
 .row--3 {
   flex: 244 1 0;
   min-height: 170px;
-  grid-template-columns: 560fr 942fr;
+  /* 打卡薪资 / 工作激励 / 随记 */
+  grid-template-columns: 500fr 640fr 800fr;
 }
 
 .card {
@@ -1372,54 +1373,79 @@ body {
    卡 7 · 打卡与薪资
    ========================================================================= */
 
-.pay {
+.earn {
   display: flex;
-  gap: clamp(16px, 2vw, 24px);
+  flex-direction: column;
+  gap: clamp(8px, 1.2vh, 12px);
   flex: 1 1 0;
   min-height: 0;
 }
 
-.pay__col {
+.earn__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.earn__cell {
   flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
-.pay__lbl {
+/* 右侧那列（倒计时）宽度按内容走，别跟金额抢空间 */
+.earn__cell--end {
+  flex: 0 0 auto;
+  align-items: flex-end;
+  text-align: right;
+}
+
+.earn__lbl {
   font-size: 10px;
   letter-spacing: 0.5px;
   color: var(--t-5);
 }
 
-.pay__big {
+.earn__amount {
+  display: flex;
+  align-items: baseline;
   font-family: var(--font-num);
-  font-size: clamp(22px, 2.7vh, 28px);
+  font-size: clamp(26px, 3.4vh, 34px);
   font-weight: 500;
-  line-height: 1.15;
+  line-height: 1.05;
   letter-spacing: -1px;
   color: var(--t-1);
+  /* 每秒跳表：等宽数字，宽度不抖 */
   font-variant-numeric: tabular-nums;
 }
 
-.pay__big.is-soon {
-  color: #ffcfa3;
-  text-shadow: 0 0 14px rgba(255, 183, 116, 0.35);
-}
-
-.pay__big em {
+.earn__amount em {
   font-family: var(--font-cn);
   font-style: normal;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
-  line-height: 1.15;
   letter-spacing: 0;
-  margin-left: 5px;
+  margin-right: 3px;
   color: #b0b5c8;
 }
 
-.pay__sub {
+.earn__amount.is-empty {
+  font-family: var(--font-cn);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  padding-top: 8px;
+  color: var(--t-5);
+}
+
+.earn__amount--time {
+  font-size: clamp(19px, 2.5vh, 25px);
+  color: #cfe4ff;
+}
+
+.earn__sub {
   font-size: 9.5px;
   color: #7e8398;
   white-space: nowrap;
@@ -1427,26 +1453,179 @@ body {
   text-overflow: ellipsis;
 }
 
-.pay__col > .bar {
-  flex: none;
-  align-self: stretch;
-  width: 100%;
+/* ---- 今日时间轴：实心 = 计薪段，斜纹 = 中间休息 ---- */
+.timeline {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.pay__divider {
-  width: 1px;
-  flex: none;
-  background: var(--line-2);
+.timeline__track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
 }
 
-.pill--pay {
-  align-self: flex-start;
-  padding: 4px 10px;
-  border-radius: 10px;
+.timeline__seg {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.timeline__seg.is-work {
+  background: linear-gradient(90deg, rgba(127, 211, 255, 0.5), rgba(127, 211, 255, 0.92));
+}
+
+.timeline__seg.is-break {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.18) 0 3px,
+    transparent 3px 7px
+  );
+}
+
+/* 游标比轨道高一点，一眼看到「现在走到哪」 */
+.timeline__cursor {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 16px;
+  margin-left: -1px;
+  transform: translateY(-50%);
+  border-radius: 1px;
+  background: #fff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.75);
+}
+
+.timeline__meta {
+  display: flex;
+  justify-content: space-between;
   font-size: 9.5px;
+  color: #7e8398;
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline__pay {
   color: #ffcfa3;
-  background: rgba(255, 183, 116, 0.13);
-  border: 1px solid rgba(255, 204, 143, 0.22);
+}
+
+/* 班表填错（两段重叠 / 没填完）时，卡片里直接说明原因 */
+.earn__error {
+  margin: auto 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #ff9d9d;
+}
+
+/* =========================================================================
+   卡 9 · 工作激励（今日小目标 / 跨天大件心愿单）
+   ========================================================================= */
+
+.inc {
+  display: flex;
+  gap: clamp(10px, 1.4vw, 18px);
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.inc__col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.inc__cap {
+  flex: none;
+  font-size: 9.5px;
+  letter-spacing: 0.5px;
+  color: var(--t-5);
+}
+
+/* 目标多的时候在自己这一列里滚，别把整张卡撑高 */
+.inc__list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+
+.inc__list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.inc__list::-webkit-scrollbar-thumb {
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.goal {
+  position: relative;
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  /* 底部留给进度条，不然文字会压在上面 */
+  padding-bottom: 6px;
+  font-size: 10.5px;
+  line-height: 1.2;
+}
+
+.goal__emoji {
+  font-size: 11px;
+  line-height: 1;
+}
+
+.goal__name {
+  color: var(--t-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.goal__tag {
+  color: var(--t-5);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.goal.is-done .goal__name {
+  color: #ffd7a8;
+}
+
+.goal.is-done .goal__tag {
+  color: #ffcfa3;
+}
+
+.goal__bar {
+  position: absolute;
+  left: 21px;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.goal__bar b {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(127, 211, 255, 0.5), rgba(127, 211, 255, 0.95));
+  transition: width 0.4s ease;
+}
+
+.goal.is-done .goal__bar b {
+  background: linear-gradient(90deg, #ffb774, #ffd7a8);
 }
 
 /* =========================================================================
@@ -1745,6 +1924,18 @@ body {
 .fieldset__row {
   display: flex;
   gap: 12px;
+}
+
+/* 班表实时预览：每天计薪多久 / 中间休息多久 / 填错原因 */
+.fieldset__note {
+  margin: 9px 0 0;
+  font-size: 11px;
+  letter-spacing: 0.2px;
+  color: var(--t-5);
+}
+
+.fieldset__note.is-bad {
+  color: #ff9d9d;
 }
 
 .field {

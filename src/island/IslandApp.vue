@@ -549,6 +549,12 @@ function openWorkbench() {
   void invoke('open_workbench').catch(() => {})
 }
 
+/** 打开 Windows 自带计算器：先收岛，否则置顶的岛会压住计算器窗口顶部 */
+function openCalculator() {
+  collapse()
+  void invoke('open_calculator').catch(() => {})
+}
+
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && expanded.value) {
     e.preventDefault()
@@ -728,6 +734,7 @@ onUnmounted(() => {
             </button>
           </nav>
           <div class="head-actions">
+            <button type="button" title="打开计算器" @click="openCalculator">算</button>
             <button type="button" title="打开工作台" @click="openWorkbench">台</button>
             <button type="button" title="翻译剪贴板" @click="translate">译</button>
             <button type="button" title="灵动岛设置" @click="openSettings">⚙</button>

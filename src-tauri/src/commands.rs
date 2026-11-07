@@ -508,13 +508,31 @@ pub enum HotkeyAction {
     DesktopIcons,
     Translate,
     Workbench,
+    Calculator,
 }
 
-/// 四个槽位：桌面整理、桌面图标、翻译、工作台。`Shortcut` 是 Copy 的解析结果，
-/// 事件回调里直接按值比对（id 由 mods + key 决定，同一组合键解析结果相等）。
-static HOTKEYS: LazyLock<
-    Mutex<(Option<Shortcut>, Option<Shortcut>, Option<Shortcut>, Option<Shortcut>)>,
-> = LazyLock::new(|| Mutex::new((None, None, None, None)));
+/// 槽位顺序**固定**：配置读取、注册、分发都按这个下标走，加新槽位只改这里。
+const SLOT_COUNT: usize = 5;
+const SLOT_NAMES: [&str; SLOT_COUNT] = [
+    "开关桌面整理",
+    "显示 / 隐藏桌面图标",
+    "翻译",
+    "打开工作台",
+    "打开计算器",
+];
+/// 日志用的英文键名（顺序同上）
+const SLOT_KEYS: [&str; SLOT_COUNT] = [
+    "launcher",
+    "desktop icons",
+    "translate",
+    "workbench",
+    "calculator",
+];
+
+/// 五个槽位：桌面整理、桌面图标、翻译、工作台、计算器。`Shortcut` 是 Copy 的
+/// 解析结果，事件回调里直接按值比对（id 由 mods + key 决定，同一组合键结果相等）。
+static HOTKEYS: LazyLock<Mutex<[Option<Shortcut>; SLOT_COUNT]>> =
+    LazyLock::new(|| Mutex::new([None; SLOT_COUNT]));
 
 fn parse_accel(accel: &str) -> Result<Option<Shortcut>, String> {
     let s = accel.trim();
@@ -526,29 +544,37 @@ fn parse_accel(accel: &str) -> Result<Option<Shortcut>, String> {
         .map_err(|e| format!("快捷键「{s}」格式不正确：{e}"))
 }
 
-/// 全量重注册四个槽位。
+/// 当前配置里的五个加速键，顺序同 `SLOT_NAMES`。
+fn current_accels(app: &AppHandle) -> [String; SLOT_COUNT] {
+    let settings = crate::config::load_app_settings(app);
+    // 桌面整理的键存在 launcher.config.json 里，其余四个在 app.settings.json
+    let launcher = crate::config::load_launcher(app)
+        .map(|c| c.shortcut)
+        .unwrap_or_default();
+    [
+        launcher,
+        settings.desktop_icons_shortcut,
+        settings.translate_shortcut,
+        settings.workbench_shortcut,
+        settings.calculator_shortcut,
+    ]
+}
+
+/// 全量重注册五个槽位。
 ///
 /// Windows 的 `RegisterHotKey` 没有「换一个键但保留其他键」的批量接口，
 /// 插件这边省事的做法是 `unregister_all` 再逐个注册 —— 所以一次变更必须
-/// 把四个槽位都带上，否则其他键会被静默注销。
-/// 返回 [桌面整理, 桌面图标, 翻译, 工作台] 的错误，`None` = 该槽位正常。
-fn apply_all(
-    app: &AppHandle,
-    launcher: &str,
-    icons: &str,
-    translate: &str,
-    workbench: &str,
-) -> [Option<String>; 4] {
+/// 把五个槽位都带上，否则其他键会被静默注销。
+/// 返回按 `SLOT_NAMES` 顺序的错误，`None` = 该槽位正常。
+fn apply_all(app: &AppHandle, accels: &[String; SLOT_COUNT]) -> [Option<String>; SLOT_COUNT] {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     let gs = app.global_shortcut();
     if let Err(e) = gs.unregister_all() {
         eprintln!("[shortcut] unregister_all failed: {e}");
     }
 
-    let names = ["开关桌面整理", "显示 / 隐藏桌面图标", "翻译", "打开工作台"];
-    let accels = [launcher, icons, translate, workbench];
-    let mut errors: [Option<String>; 4] = [None, None, None, None];
-    let mut parsed: [Option<Shortcut>; 4] = [None, None, None, None];
+    let mut errors: [Option<String>; SLOT_COUNT] = Default::default();
+    let mut parsed: [Option<Shortcut>; SLOT_COUNT] = [None; SLOT_COUNT];
 
     for (idx, accel) in accels.iter().enumerate() {
         match parse_accel(accel) {
@@ -558,10 +584,13 @@ fn apply_all(
     }
 
     let mut registered: Vec<(usize, Shortcut)> = Vec::new();
-    for idx in 0..4 {
+    for idx in 0..SLOT_COUNT {
         let Some(hk) = parsed[idx] else { continue };
         if let Some((other, _)) = registered.iter().find(|(_, k)| *k == hk) {
-            errors[idx] = Some(format!("这个组合键已被「{}」占用，请换一个", names[*other]));
+            errors[idx] = Some(format!(
+                "这个组合键已被「{}」占用，请换一个",
+                SLOT_NAMES[*other]
+            ));
             parsed[idx] = None;
             continue;
         }
@@ -577,15 +606,14 @@ fn apply_all(
     }
 
     if let Ok(mut guard) = HOTKEYS.lock() {
-        *guard = (parsed[0], parsed[1], parsed[2], parsed[3]);
+        *guard = parsed;
     }
     errors
 }
 
 /// 把除「要改的那个」以外的槽位日志出来（改键时其余槽位失败不该阻塞本次保存）。
-fn log_other_slots(errs: &[Option<String>; 4], skip: usize) {
-    let names = ["launcher", "desktop icons", "translate", "workbench"];
-    for (i, name) in names.iter().enumerate() {
+fn log_other_slots(errs: &[Option<String>; SLOT_COUNT], skip: usize) {
+    for (i, name) in SLOT_KEYS.iter().enumerate() {
         if i == skip {
             continue;
         }
@@ -595,113 +623,95 @@ fn log_other_slots(errs: &[Option<String>; 4], skip: usize) {
     }
 }
 
-/// 注册桌面整理快捷键（其余三个槽位按当前配置一起重注册，不丢）。
+/// 把某个槽位的新键写进它所在的配置文件。
+fn save_slot(app: &AppHandle, slot: usize, value: &str) -> Result<(), String> {
+    if slot == 0 {
+        let mut cfg = crate::config::load_launcher(app)?;
+        cfg.shortcut = value.to_string();
+        return crate::config::save_launcher(app, &cfg);
+    }
+    let mut s = crate::config::load_app_settings(app);
+    match slot {
+        1 => s.desktop_icons_shortcut = value.to_string(),
+        2 => s.translate_shortcut = value.to_string(),
+        3 => s.workbench_shortcut = value.to_string(),
+        _ => s.calculator_shortcut = value.to_string(),
+    }
+    crate::config::save_app_settings(app, &s)
+}
+
+/// 改一个槽位：先试着全量注册，失败就把旧键注册回去并报错，不落盘。
+fn set_slot(app: &AppHandle, slot: usize, shortcut: &str) -> Result<(), String> {
+    let value = shortcut.trim().to_string();
+    let mut accels = current_accels(app);
+    let previous = accels[slot].clone();
+    if previous == value {
+        return Ok(());
+    }
+    accels[slot] = value.clone();
+    let errs = apply_all(app, &accels);
+    log_other_slots(&errs, slot);
+    if let Some(e) = errs[slot].clone() {
+        accels[slot] = previous;
+        let _ = apply_all(app, &accels);
+        return Err(e);
+    }
+    if let Err(e) = save_slot(app, slot, &value) {
+        accels[slot] = previous;
+        let _ = apply_all(app, &accels);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// 注册桌面整理快捷键（其余四个槽位按当前配置一起重注册，不丢）。
 ///
 /// global-hotkey 的解析规则：**修饰符在前、主键在后**；修饰符认
 /// Ctrl/Control、Alt/Option、Shift、Cmd/Command/Super，主键认 `KeyboardEvent.code`
 /// 那种写法（KeyA / Digit1 / Space / F1）。
 pub fn apply_launcher_shortcut(app: &AppHandle, accelerator: &str) -> Result<(), String> {
-    let settings = crate::config::load_app_settings(app);
-    let errs = apply_all(
-        app,
-        accelerator,
-        &settings.desktop_icons_shortcut,
-        &settings.translate_shortcut,
-        &settings.workbench_shortcut,
-    );
+    let mut accels = current_accels(app);
+    accels[0] = accelerator.to_string();
+    let errs = apply_all(app, &accels);
     log_other_slots(&errs, 0);
     errs[0].clone().map_or(Ok(()), Err)
 }
 
 /// 事件回调分流：这个组合键对应哪个动作。
 pub fn hotkey_action(shortcut: &Shortcut) -> Option<HotkeyAction> {
-    let (launcher, icons, translate, workbench) = *HOTKEYS.lock().ok()?;
-    if launcher.as_ref() == Some(shortcut) {
-        Some(HotkeyAction::Launcher)
-    } else if icons.as_ref() == Some(shortcut) {
-        Some(HotkeyAction::DesktopIcons)
-    } else if translate.as_ref() == Some(shortcut) {
-        Some(HotkeyAction::Translate)
-    } else if workbench.as_ref() == Some(shortcut) {
-        Some(HotkeyAction::Workbench)
-    } else {
-        None
-    }
+    let slots = *HOTKEYS.lock().ok()?;
+    let idx = slots.iter().position(|s| s.as_ref() == Some(shortcut))?;
+    Some(match idx {
+        0 => HotkeyAction::Launcher,
+        1 => HotkeyAction::DesktopIcons,
+        2 => HotkeyAction::Translate,
+        3 => HotkeyAction::Workbench,
+        _ => HotkeyAction::Calculator,
+    })
 }
 
 /// 保存「显示 / 隐藏桌面图标」的全局快捷键。空串 = 清除。
-///
-/// 先试注册再落盘：注册失败（被占用 / 与其它槽位冲突）直接报错且不保存，
-/// 否则会存下一个用不了的值，下次启动才发现。失败时把旧键注册回去。
 #[tauri::command]
 pub fn set_desktop_icons_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
-    let mut settings = crate::config::load_app_settings(&app);
-    let previous = settings.desktop_icons_shortcut.clone();
-    let launcher = crate::config::load_launcher(&app)
-        .map(|c| c.shortcut)
-        .unwrap_or_default();
-    let translate = settings.translate_shortcut.clone();
-    let workbench = settings.workbench_shortcut.clone();
-    let errs = apply_all(&app, &launcher, &shortcut, &translate, &workbench);
-    log_other_slots(&errs, 1);
-    if let Some(e) = errs[1].clone() {
-        let _ = apply_all(&app, &launcher, &previous, &translate, &workbench);
-        return Err(e);
-    }
-    settings.desktop_icons_shortcut = shortcut.trim().to_string();
-    if let Err(e) = crate::config::save_app_settings(&app, &settings) {
-        let _ = apply_all(&app, &launcher, &previous, &translate, &workbench);
-        return Err(e);
-    }
-    Ok(())
+    set_slot(&app, 1, &shortcut)
 }
 
 /// 保存翻译窗口的全局快捷键。空串 = 清除。
 #[tauri::command]
 pub fn set_translate_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
-    let mut settings = crate::config::load_app_settings(&app);
-    let previous = settings.translate_shortcut.clone();
-    let launcher = crate::config::load_launcher(&app)
-        .map(|c| c.shortcut)
-        .unwrap_or_default();
-    let icons = settings.desktop_icons_shortcut.clone();
-    let workbench = settings.workbench_shortcut.clone();
-    let errs = apply_all(&app, &launcher, &icons, &shortcut, &workbench);
-    log_other_slots(&errs, 2);
-    if let Some(e) = errs[2].clone() {
-        let _ = apply_all(&app, &launcher, &icons, &previous, &workbench);
-        return Err(e);
-    }
-    settings.translate_shortcut = shortcut.trim().to_string();
-    if let Err(e) = crate::config::save_app_settings(&app, &settings) {
-        let _ = apply_all(&app, &launcher, &icons, &previous, &workbench);
-        return Err(e);
-    }
-    Ok(())
+    set_slot(&app, 2, &shortcut)
 }
 
 /// 保存「打开工作台」的全局快捷键。空串 = 清除。
 #[tauri::command]
 pub fn set_workbench_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
-    let mut settings = crate::config::load_app_settings(&app);
-    let previous = settings.workbench_shortcut.clone();
-    let launcher = crate::config::load_launcher(&app)
-        .map(|c| c.shortcut)
-        .unwrap_or_default();
-    let icons = settings.desktop_icons_shortcut.clone();
-    let translate = settings.translate_shortcut.clone();
-    let errs = apply_all(&app, &launcher, &icons, &translate, &shortcut);
-    log_other_slots(&errs, 3);
-    if let Some(e) = errs[3].clone() {
-        let _ = apply_all(&app, &launcher, &icons, &translate, &previous);
-        return Err(e);
-    }
-    settings.workbench_shortcut = shortcut.trim().to_string();
-    if let Err(e) = crate::config::save_app_settings(&app, &settings) {
-        let _ = apply_all(&app, &launcher, &icons, &translate, &previous);
-        return Err(e);
-    }
-    Ok(())
+    set_slot(&app, 3, &shortcut)
+}
+
+/// 保存「打开计算器」的全局快捷键。空串 = 清除。
+#[tauri::command]
+pub fn set_calculator_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+    set_slot(&app, 4, &shortcut)
 }
 
 #[tauri::command]
@@ -711,29 +721,13 @@ pub fn load_translate_shortcut(app: AppHandle) -> String {
 
 #[tauri::command]
 pub fn translate_shortcut_active(app: AppHandle) -> Result<bool, String> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-    let accel = crate::config::load_app_settings(&app)
-        .translate_shortcut
-        .trim()
-        .to_string();
-    if accel.is_empty() {
-        return Ok(true);
-    }
-    Ok(app.global_shortcut().is_registered(accel.as_str()))
+    shortcut_active(app, 2)
 }
 
 /// 桌面图标快捷键是否真的注册上了（未配置视为正常）。
 #[tauri::command]
 pub fn desktop_icons_shortcut_active(app: AppHandle) -> Result<bool, String> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-    let accel = crate::config::load_app_settings(&app)
-        .desktop_icons_shortcut
-        .trim()
-        .to_string();
-    if accel.is_empty() {
-        return Ok(true);
-    }
-    Ok(app.global_shortcut().is_registered(accel.as_str()))
+    shortcut_active(app, 1)
 }
 
 #[tauri::command]
@@ -744,15 +738,38 @@ pub fn load_workbench_shortcut(app: AppHandle) -> String {
 /// 工作台快捷键是否真的注册上了（未配置视为正常）。
 #[tauri::command]
 pub fn workbench_shortcut_active(app: AppHandle) -> Result<bool, String> {
+    shortcut_active(app, 3)
+}
+
+#[tauri::command]
+pub fn load_calculator_shortcut(app: AppHandle) -> String {
+    crate::config::load_app_settings(&app).calculator_shortcut
+}
+
+/// 计算器快捷键是否真的注册上了（未配置视为正常）。
+#[tauri::command]
+pub fn calculator_shortcut_active(app: AppHandle) -> Result<bool, String> {
+    shortcut_active(app, 4)
+}
+
+/// 某个槽位配置的键是否真的注册上了。未配置（空串）视为正常。
+fn shortcut_active(app: AppHandle, slot: usize) -> Result<bool, String> {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
-    let accel = crate::config::load_app_settings(&app)
-        .workbench_shortcut
-        .trim()
-        .to_string();
+    let accel = current_accels(&app)[slot].trim().to_string();
     if accel.is_empty() {
         return Ok(true);
     }
     Ok(app.global_shortcut().is_registered(accel.as_str()))
+}
+
+/// 打开 Windows 自带的计算器。
+///
+/// `calc.exe` 只是 UWP 计算器（Microsoft.WindowsCalculator）的启动桥，
+/// 必须经 shell 激活 —— 直接 CreateProcess 在部分机器上会拉起空壳或直接失败。
+/// 关掉计算器后热键可以再次打开（不缓存窗口句柄）。
+#[tauri::command]
+pub fn open_calculator() -> Result<(), String> {
+    shell_open("calc.exe", None)
 }
 
 /// 录制快捷键期间临时停用全局快捷键，避免录制时按到旧键把面板弹出来抢焦点。

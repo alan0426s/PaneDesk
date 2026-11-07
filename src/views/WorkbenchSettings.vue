@@ -3,12 +3,14 @@
  * 工作台设置：打开入口 + 工作节奏 / 发薪 / 日历开关。
  * 与工作台内的「工作节奏配置」弹窗读写同一份 workbench.json（改完即时广播给窗口）。
  */
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { App } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
 import ShortcutRecorder from '@/components/settings/ShortcutRecorder.vue'
+import { resolveShifts } from '@/shared/pay'
+import type { WbShift } from '@/shared/pay'
 import { DEFAULT_SETTINGS, type WbSettings } from '@/workbench/use-workbench'
 
 const { message } = App.useApp()
@@ -68,11 +70,44 @@ function clamp(v: number, a: number, b: number) {
 async function load() {
   try {
     const cfg = await invoke<WbSettings>('load_workbench_settings')
-    s.value = { ...DEFAULT_SETTINGS, ...cfg, todos: cfg.todos ?? [] }
+    const shifts =
+      Array.isArray(cfg.shifts) && cfg.shifts.length ? cfg.shifts : DEFAULT_SETTINGS.shifts
+    s.value = { ...DEFAULT_SETTINGS, ...cfg, shifts, todos: cfg.todos ?? [] }
   } catch (e) {
     console.error('[workbench] load settings failed', e)
   }
 }
+
+/* ---- 工作时段：1 段 = 中间不休息；2 段 = 中间空档自动算休息 ---- */
+function setShift(idx: 0 | 1, key: 'start' | 'end', value: string) {
+  const list: WbShift[] = s.value.shifts.map((x) => ({ ...x }))
+  while (list.length <= idx) list.push({ start: '', end: '' })
+  // 第二段任意一头留空 = 整段作废（回到"中间不休息"）
+  if (idx === 1 && !value) {
+    patch({ shifts: list.slice(0, 1) })
+    return
+  }
+  list[idx] = { ...list[idx], [key]: value }
+  patch({ shifts: list })
+}
+
+const hmText = (minutes: number) => {
+  const m = Math.max(0, Math.round(minutes))
+  return m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`
+}
+
+/** 实时口径：每天计薪多久 / 中间休息多久（填错时直接显示原因） */
+const shiftPreview = computed(() => {
+  const r = resolveShifts(s.value.shifts)
+  if (!r.ok) return { ok: false, text: r.error }
+  const work = r.list.reduce((n, x) => n + (x.end - x.start), 0)
+  const span = r.list[r.list.length - 1].end - r.list[0].start
+  const brk = span - work
+  return {
+    ok: true,
+    text: `每天计薪 ${hmText(work)}${brk > 0 ? ` · 中间休息 ${hmText(brk)}` : ' · 中间不休息'}`,
+  }
+})
 
 function persist() {
   window.clearTimeout(saveTimer)
@@ -123,34 +158,44 @@ onUnmounted(() => window.clearTimeout(saveTimer))
     </SettingsRow>
   </SettingsSection>
 
-  <SettingsSection title="工作节奏" desc="决定「距下班」倒计时、工时进度条与工作台首页的上班/下班时间。">
-    <SettingsRow title="上班时间" subtitle="也是工时进度的起点">
+  <SettingsSection
+    title="工作节奏"
+    desc="决定收入跳表、距下班倒计时与工时进度。只填一段 = 中间不休息；填两段 = 两段之间的空档自动算休息，不用再填午休时长。"
+  >
+    <SettingsRow title="第一段" subtitle="上班时间 – 下班时间">
       <input
         class="wb-input"
         type="time"
-        :value="s.inTime"
-        @change="patch({ inTime: ($event.target as HTMLInputElement).value || '09:30' })"
+        :value="s.shifts[0]?.start ?? ''"
+        @change="setShift(0, 'start', ($event.target as HTMLInputElement).value)"
       />
-    </SettingsRow>
-    <SettingsRow title="下班时间" subtitle="距下班倒计时的终点">
+      <span class="wb-unit">至</span>
       <input
         class="wb-input"
         type="time"
-        :value="s.outTime"
-        @change="patch({ outTime: ($event.target as HTMLInputElement).value || '18:30' })"
+        :value="s.shifts[0]?.end ?? ''"
+        @change="setShift(0, 'end', ($event.target as HTMLInputElement).value)"
       />
     </SettingsRow>
-    <SettingsRow title="午休时长" subtitle="按中间时段扣除：工时进度不含午休">
-      <a-input-number
-        :value="s.lunch"
-        :min="0"
-        :max="240"
-        :step="15"
-        size="small"
-        style="width: 110px"
-        @change="(v: number | null) => patch({ lunch: clamp(Math.round(Number(v) || 0), 0, 240) })"
+    <SettingsRow title="第二段" subtitle="留空 = 中间不休息，只上连续的一班">
+      <input
+        class="wb-input"
+        type="time"
+        :value="s.shifts[1]?.start ?? ''"
+        @change="setShift(1, 'start', ($event.target as HTMLInputElement).value)"
       />
-      <span class="wb-unit">分钟</span>
+      <span class="wb-unit">至</span>
+      <input
+        class="wb-input"
+        type="time"
+        :value="s.shifts[1]?.end ?? ''"
+        @change="setShift(1, 'end', ($event.target as HTMLInputElement).value)"
+      />
+    </SettingsRow>
+    <SettingsRow title="每天计薪" :subtitle="shiftPreview.text">
+      <span class="wb-unit" :class="{ 'is-bad': !shiftPreview.ok }">
+        {{ shiftPreview.ok ? '按上面两段折算' : '需修正' }}
+      </span>
     </SettingsRow>
   </SettingsSection>
 
@@ -177,7 +222,7 @@ onUnmounted(() => window.clearTimeout(saveTimer))
       />
       <span class="wb-unit">天</span>
     </SettingsRow>
-    <SettingsRow title="月薪" subtitle="留空 / 0 表示不显示金额">
+    <SettingsRow title="月薪" subtitle="填了之后「打卡与薪资」卡片开始按分钟跳表">
       <a-input-number
         :value="s.salary"
         :min="0"
@@ -188,6 +233,18 @@ onUnmounted(() => window.clearTimeout(saveTimer))
         @change="(v: number | null) => patch({ salary: Math.max(0, Math.round(Number(v) || 0)) })"
       />
       <span class="wb-unit">元</span>
+    </SettingsRow>
+    <SettingsRow title="每月工作日" subtitle="算日薪 / 时薪用；国内月均 21.75">
+      <a-input-number
+        :value="s.workdays"
+        :min="1"
+        :max="31"
+        :step="0.25"
+        size="small"
+        style="width: 110px"
+        @change="(v: number | null) => patch({ workdays: clamp(Number(v) || 21.75, 1, 31) })"
+      />
+      <span class="wb-unit">天</span>
     </SettingsRow>
   </SettingsSection>
 
@@ -226,5 +283,9 @@ onUnmounted(() => window.clearTimeout(saveTimer))
 .wb-unit {
   font-size: 12px;
   color: var(--fg-2);
+}
+
+.wb-unit.is-bad {
+  color: var(--ant-color-error, #ff7875);
 }
 </style>

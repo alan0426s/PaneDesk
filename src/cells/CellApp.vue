@@ -49,18 +49,17 @@ const hintText = computed(() => {
   return '拖动 · 缩放'
 })
 
-/* 外观：**全局**（所有整理格子共用一套，存在 app.settings.json 的 cellLook 里） */
+/* 外观：**全局**（所有桌面格子共用一套，存在 app.settings.json 的 cellLook 里）。
+   默认 16/85/24 与 cell.css 里的兜底值完全一致，所以让四种格子都吃这套不会改变
+   默认观感 —— 但「不透明度」这一个滑杆就对所有格子生效了（滑到 0 = 完全透明）。 */
 const look = ref({ radius: 16, alpha: 85, blur: 24 })
-const styleVars = computed(() =>
-  // 只有整理格子吃这套外观，老的时钟/监控/随记格子保持默认
-  kind === 'launcher'
-    ? {
-        '--cell-radius': `${look.value.radius}px`,
-        '--cell-alpha': String(look.value.alpha / 100),
-        '--cell-blur': `${look.value.blur}px`,
-      }
-    : {},
-)
+const styleVars = computed(() => ({
+  '--cell-radius': `${look.value.radius}px`,
+  '--cell-alpha': String(look.value.alpha / 100),
+  '--cell-blur': `${look.value.blur}px`,
+}))
+/** 不透明度 0：撤掉描边/投影/磨砂，只留内容（样式见 cell.css 的 .cell.clear） */
+const clear = computed(() => look.value.alpha <= 0)
 
 async function loadLook() {
   try {
@@ -407,28 +406,11 @@ let dragging = false
 let grabDX = 0
 let grabDY = 0
 let lastSend = 0
-// 手动双击识别：pointerdown 里 preventDefault 会吞掉原生 dblclick
-let lastTapAt = 0
-let lastTapEl: HTMLElement | null = null
 
 function onDown(e: PointerEvent) {
-  // 右键留给格子菜单（不然 pointerdown 会先进入拖动）
+  // 只有顶部拖拽条会调到这里：卡片其余区域一概不拖动（内容该点就点、该滚就滚）
   if (e.button !== 0) return
-  const t = e.target as HTMLElement
   if (menuOpen.value) menuOpen.value = false
-  if (t.closest('button, input, a, select, .grip, .cell-menu')) return
-  if (t.closest('.name')) {
-    const at = performance.now()
-    if (lastTapEl === t && at - lastTapAt < 340) {
-      lastTapAt = 0
-      lastTapEl = null
-      e.preventDefault()
-      void startRename()
-      return
-    }
-    lastTapAt = at
-    lastTapEl = t
-  }
   dragging = true
   grabDX = e.screenX - window.screenX
   grabDY = e.screenY - window.screenY
@@ -578,14 +560,23 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="cell"
-    :class="[`k-${kind}`, { expanded }]"
+    :class="[`k-${kind}`, { expanded, clear }]"
     :style="styleVars"
-    @pointerdown="onDown"
-    @pointermove="onMove"
-    @pointerup="onUp"
-    @pointercancel="onUp"
     @contextmenu.prevent.stop="onCellContext"
   >
+    <!-- 拖拽条：唯一能移动格子窗口的地方。卡片其余区域不参与拖动，
+         这样磁贴、随记、列表都能正常点按/滚动，不会一碰就把窗口拖走。 -->
+    <div
+      class="cell-drag"
+      :title="`拖动「${displayName}」`"
+      @pointerdown="onDown"
+      @pointermove="onMove"
+      @pointerup="onUp"
+      @pointercancel="onUp"
+    >
+      <i />
+    </div>
+
     <div class="cell-head">
       <span class="dot" />
       <input
@@ -600,7 +591,7 @@ onBeforeUnmount(() => {
         @keydown.esc="cancelRename"
         @blur="commitRename"
       />
-      <span v-else class="name" title="双击重命名">{{ displayName }}</span>
+      <span v-else class="name" title="双击重命名" @dblclick.stop="startRename">{{ displayName }}</span>
       <button v-if="kind === 'notes'" class="head-btn" @click.stop="openMemo">打开</button>
       <span v-if="hintText" class="hint">{{ hintText }}</span>
       <button

@@ -28,6 +28,12 @@ mod ccx;
 mod translate;
 mod ccwindow;
 mod workbench;
+// 异地组网隧道：iroh（QUIC）应用层 TCP 转发，纯用户态、不需要管理员
+mod tunnel;
+// 桌面收入组件：常驻桌面层的小玻璃卡，显示今日已挣（开关在工作台设置里）
+mod pay_widget;
+// 工作激励：今日小目标 / 跨天大件心愿单 + 金额打码（incentive.json）
+mod incentive;
 // 玻璃一律走前端 CSS 毛玻璃（backdrop-filter）。
 // 截屏/折射相关源文件（wgc.rs、glass_layer.rs、glass_optics.rs）保留在磁盘上但不参与编译。
 
@@ -99,6 +105,12 @@ fn main() {
                                     let _ = app.emit("desktop-icons-changed", visible);
                                 }
                                 Err(e) => eprintln!("[shortcut] toggle desktop icons failed: {e}"),
+                            }
+                        }
+                        Some(commands::HotkeyAction::Calculator) => {
+                            // 计算器是外部程序，每次按都新开（已开着时系统会聚焦原窗口）
+                            if let Err(e) = commands::open_calculator() {
+                                eprintln!("[shortcut] open calculator failed: {e}");
                             }
                         }
                         None => {}
@@ -197,6 +209,8 @@ fn main() {
             messenger::init(app.handle());
             // 工作台：启动 2.5s 后在后台把窗口建好（隐藏），首次点击才不用现建
             workbench::prewarm(app.handle());
+            // 桌面收入组件（默认关；工作台设置里打开）
+            pay_widget::init(app.handle());
 
             // 全局快捷键：桌面整理 + 桌面图标（注册失败只记日志，不让应用起不来）
             let launcher_shortcut = match config::load_launcher(app.handle()) {
@@ -323,6 +337,7 @@ fn main() {
             commands::set_desktop_icons_shortcut,
             commands::desktop_icons_shortcut_active,
             memo::load_memo_store,
+            memo::memo_set_enabled,
             memo::list_notes,
             memo::create_note,
             memo::save_note_content,
@@ -416,6 +431,25 @@ fn main() {
             commands::set_workbench_shortcut,
             commands::load_workbench_shortcut,
             commands::workbench_shortcut_active,
+            commands::set_calculator_shortcut,
+            commands::load_calculator_shortcut,
+            commands::calculator_shortcut_active,
+            commands::open_calculator,
+            tunnel::tunnel_share_start,
+            tunnel::tunnel_share_stop,
+            tunnel::tunnel_allow_port,
+            tunnel::tunnel_join,
+            tunnel::tunnel_join_stop,
+            tunnel::tunnel_members,
+            tunnel::tunnel_status,
+            incentive::load_incentive,
+            incentive::save_incentive,
+            incentive::set_incentive_masked,
+            incentive::reset_incentive,
+            pay_widget::set_pay_widget_enabled,
+            pay_widget::pay_widget_open_settings,
+            pay_widget::pay_widget_drag,
+            pay_widget::pay_widget_save_pos,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

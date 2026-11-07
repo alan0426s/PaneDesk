@@ -31,6 +31,47 @@ body,
   cursor: default;
 }
 
+/* ---- 拖拽条：**唯一**能移动时钟的地方 ----
+   时钟之前整块可拖，点在文字上也会把挂件拖走。现在收成顶部一条小横杠：
+   静止时几乎看不见（挂在壁纸上，不抢时间的主体），指上去才明显。 */
+.clock-drag {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 视觉上仍是一条 3px 细线，但**命中区**要大得多：细线本身几乎点不住。
+     高取 0.3×字号（64 号字≈19px），再用负 margin 吃掉顶部内边距 ——
+     整体高度只多几像素，可抓范围却翻了一倍多。 */
+  height: max(18px, calc(var(--ts) * 0.3));
+  margin-top: calc(var(--ts) * -0.22);
+  margin-bottom: calc(var(--ts) * 0.02);
+  cursor: grab;
+  touch-action: none;
+}
+
+.clock-drag i {
+  width: 30px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--text);
+  opacity: 0.3;
+  transition: opacity 0.15s ease, width 0.15s ease;
+}
+
+.clock-drag:hover i {
+  width: 42px;
+  opacity: 0.62;
+}
+
+.clock-drag:active {
+  cursor: grabbing;
+}
+
+.clock-drag:active i {
+  width: 42px;
+  opacity: 0.85;
+}
+
 /* ---- 时间 ---- */
 .clock-time {
   display: flex;

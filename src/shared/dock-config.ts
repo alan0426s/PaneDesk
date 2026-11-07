@@ -45,6 +45,13 @@ export interface DockSettings {
   glassTransparency: number
   /** 未固定的运行中应用也显示在 Dock 右侧（macOS 逻辑） */
   showRunningApps: boolean
+  /**
+   * Dock 面板高度（CSS px）。0 / 缺省 = 自动（图标大小 × 放大峰值 + 8）。
+   *
+   * 自动值要预留「划过时图标放大」的空间，静止状态下图标上方必然会空一截；
+   * 嫌空白太大就手动调小（代价是放大时图标顶部会被裁一点）。
+   */
+  dockHeight: number
   /** 拖动后的锚点（逻辑 px，屏幕绝对坐标）：水平中心 + 顶边；缺省 = 底部居中 */
   anchorX?: number | null
   anchorY?: number | null
@@ -88,7 +95,7 @@ export interface LauncherConfig {
 
 export const DEFAULT_DOCK_CONFIG: DockConfig = {
   tiles: [{ kind: 'launcher' }],
-  settings: { iconSize: 48, peak: 1.6, spacing: 12, glassTransparency: 84, showRunningApps: true },
+  settings: { iconSize: 48, peak: 1.6, spacing: 12, glassTransparency: 84, showRunningApps: true, dockHeight: 0 },
 }
 
 export const DEFAULT_LAUNCHER_CONFIG: LauncherConfig = {

@@ -13,6 +13,16 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { winListen } from '@/shared/events'
 import { lunarText, solarTerm } from '@/clock/lunar'
+import { computePay, formatClock, formatCountdown, formatSpan, minutesNow, shiftFilled } from '@/shared/pay'
+import {
+  DEFAULT_INCENTIVE,
+  goalViews,
+  monthEarned,
+  type IncentiveStore,
+} from '@/shared/incentive'
+import type { WbShift } from '@/shared/pay'
+
+export type { WbShift }
 
 /* ------------------------------------------------------------------ 类型 */
 
@@ -24,15 +34,18 @@ export interface WbTodo {
 }
 
 export interface WbSettings {
-  inTime: string
-  outTime: string
-  lunch: number
+  /** 工作时段：**1 段 = 中间不休息**，**2 段 = 两段之间的空档自动算休息** */
+  shifts: WbShift[]
   payDay: number
   payAhead: number
   salary: number
+  /** 每月工作日（算日薪 / 时薪用；国内月均 21.75） */
+  workdays: number
   showTerms: boolean
   showFestivals: boolean
   showLunar: boolean
+  /** 桌面收入组件开关（pay-widget 窗口；由 set_pay_widget_enabled 管理，别直接写这份设置） */
+  showPayWidget: boolean
   todos: WbTodo[]
 }
 
@@ -68,15 +81,19 @@ interface Weather {
 }
 
 export const DEFAULT_SETTINGS: WbSettings = {
-  inTime: '09:30',
-  outTime: '18:30',
-  lunch: 90,
+  // 默认就是两段（常见作息）：中间 13:30 - 12:00 的 90 分钟自动算休息
+  shifts: [
+    { start: '09:30', end: '12:00' },
+    { start: '13:30', end: '18:30' },
+  ],
   payDay: 15,
   payAhead: 1,
   salary: 0,
+  workdays: 21.75,
   showTerms: true,
   showFestivals: true,
   showLunar: true,
+  showPayWidget: false,
   todos: [],
 }
 
@@ -159,6 +176,8 @@ function parseWeather(text: string): Weather | null {
 
 export function useWorkbench() {
   const settings = ref<WbSettings>({ ...DEFAULT_SETTINGS })
+  /** 工作激励：目标清单 + 打码（incentive.json，与班表分开存） */
+  const incentive = ref<IncentiveStore>(structuredClone(DEFAULT_INCENTIVE))
   const now = ref(new Date())
   const today = ref(startOfDay(new Date()))
   const snap = ref<SysSnapshot | null>(null)
@@ -244,30 +263,117 @@ export function useWorkbench() {
     }
   })
 
-  /* ---- 上下班 / 发薪 ---- */
+  /* ---- 工作节奏 / 计薪（口径全在 shared/pay.ts，这里只做展示包装） ---- */
+  const paySnap = computed(() => computePay(settings.value, now.value))
+
+  /** 班表文本：`09:30–12:00 / 13:30–18:30` */
+  const shiftText = computed(() => {
+    const list = settings.value.shifts.filter((s) => shiftFilled(s))
+    return list.length ? list.map((s) => `${s.start}–${s.end}`).join(' / ') : '班表未设置'
+  })
+
+  /** 距下班的倒计时 + 今日工时进度（进度按「已计薪分钟 / 全天计薪分钟」） */
   const work = computed(() => {
-    const t = now.value
-    const inMin = toMin(settings.value.inTime)
-    const outMin = toMin(settings.value.outTime)
-    const sec = t.getHours() * 3600 + t.getMinutes() * 60 + t.getSeconds()
-    const total = Math.max(60, outMin - inMin)
-    // 午休按「工作时间居中」估计：配置里只有时长，没有起止点
-    const lunch = clamp(Math.round(settings.value.lunch) || 0, 0, total - 1)
-    const lunchFrom = inMin + Math.floor((total - lunch) / 2)
-    const elapsed = clamp(sec / 60 - inMin, 0, total)
-    const lunchPassed = clamp(elapsed - (lunchFrom - inMin), 0, lunch)
-    const worked = Math.max(0, elapsed - lunchPassed)
-    const effective = total - lunch
-    const left = outMin * 60 - sec
+    const s = paySnap.value
+    const left = s.ok ? Math.max(0, s.endMin - minutesNow(now.value)) : 0
     return {
-      offText:
-        left <= 0
-          ? '已下班'
-          : `${pad(Math.floor(left / 3600))}:${pad(Math.floor((left % 3600) / 60))}:${pad(left % 60)}`,
-      pct: clamp((worked / Math.max(1, effective)) * 100, 0, 100),
-      spanText: `${Math.floor(effective / 60)}h ${pad(effective % 60)}m`,
+      offText: !s.ok ? '—' : left <= 0 ? '已下班' : formatCountdown(left),
+      pct: s.ok ? s.progress * 100 : 0,
+      spanText: formatSpan(s.workMinutes),
     }
   })
+
+  /**
+   * 收入跳表 + 时间轴需要的一切。
+   * `segments` / `cursor` 是百分比（0–100），视图直接当 CSS 用。
+   */
+  const earn = computed(() => {
+    const s = paySnap.value
+    const span = Math.max(1, s.spanMinutes)
+    const segments = s.ok
+      ? s.segments.map((seg) => ({
+          kind: seg.kind,
+          left: ((seg.start - s.startMin) / span) * 100,
+          width: ((seg.end - seg.start) / span) * 100,
+        }))
+      : []
+    const nextKind = s.nextStop?.kind ?? 'end'
+    const nextText = !s.ok
+      ? ''
+      : s.phase === 'after'
+        ? '已下班'
+        : s.phase === 'before'
+          ? '距上班'
+          : s.phase === 'break'
+            ? '距开工'
+            : nextKind === 'break'
+              ? '距休息'
+              : '距下班'
+    return {
+      ok: s.ok,
+      error: s.error,
+      hasSalary: s.hasSalary,
+      amount: s.earned,
+      perHour: s.perHour,
+      progress: s.progress * 100,
+      workedText: formatSpan(s.workedMinutes),
+      workText: formatSpan(s.workMinutes),
+      breakText: formatSpan(s.breakMinutes),
+      shiftText: s.ok ? `${formatClock(s.startMin)} – ${formatClock(s.endMin)}` : '',
+      startText: s.ok ? formatClock(s.startMin) : '',
+      endText: s.ok ? formatClock(s.endMin) : '',
+      segments,
+      cursor: s.shiftProgress * 100,
+      nextText,
+      nextCountdown: s.nextStop ? formatCountdown(s.nextStop.minutesLeft) : '--:--:--',
+      phase: s.phase,
+    }
+  })
+
+  /* ---- 工作激励：今日小目标 / 跨天大件 / 打码 ---- */
+  const masked = computed(() => incentive.value.masked)
+
+  /** 本月累计：已过工作日 × 日薪 + 今日已挣（只算已经过去的整天） */
+  const monthValue = computed(() =>
+    monthEarned(paySnap.value.perDay, paySnap.value.earned, now.value),
+  )
+
+  /** 今日小目标：拿「今日已挣」比 */
+  const rewardViews = computed(() =>
+    goalViews(
+      incentive.value.rewards,
+      paySnap.value.earned,
+      paySnap.value.perMinute,
+      paySnap.value.perDay,
+    ),
+  )
+
+  /** 跨天大件：拿「本月累计」比 */
+  const bigGoalViews = computed(() =>
+    goalViews(
+      incentive.value.bigGoals,
+      monthValue.value,
+      paySnap.value.perMinute,
+      paySnap.value.perDay,
+    ),
+  )
+
+  /** 打码按钮：Rust 落盘 + 广播，本地状态由 `incentive-changed` 回填 */
+  async function toggleMask() {
+    try {
+      await invoke('set_incentive_masked', { masked: !masked.value })
+    } catch (e) {
+      console.error('[workbench] toggle mask failed', e)
+    }
+  }
+
+  async function loadIncentive() {
+    try {
+      incentive.value = await invoke<IncentiveStore>('load_incentive')
+    } catch {
+      /* 非 Tauri 环境用默认清单 */
+    }
+  }
 
   const pay = computed(() => {
     const base = today.value
@@ -302,7 +408,7 @@ export function useWorkbench() {
         settings.value.salary > 0
           ? `月薪 ¥${Math.round(settings.value.salary).toLocaleString('en-US')}`
           : '月薪未设置',
-      ruleText: `${settings.value.inTime} – ${settings.value.outTime} · 每月 ${day} 日发薪`,
+      ruleText: `${shiftText.value} · 每月 ${day} 日发薪`,
     }
   })
 
@@ -436,7 +542,9 @@ export function useWorkbench() {
   async function loadSettings() {
     try {
       const s = await invoke<WbSettings>('load_workbench_settings')
-      settings.value = { ...DEFAULT_SETTINGS, ...s, todos: s.todos ?? [] }
+      // shifts 缺失（老配置 / 首次运行）时回落到默认两段，别让卡片算出空班表
+      const shifts = Array.isArray(s.shifts) && s.shifts.length ? s.shifts : DEFAULT_SETTINGS.shifts
+      settings.value = { ...DEFAULT_SETTINGS, ...s, shifts, todos: s.todos ?? [] }
     } catch (e) {
       console.error('[workbench] load settings failed', e)
     }
@@ -541,7 +649,7 @@ export function useWorkbench() {
     tick()
     timer = window.setInterval(tick, 1000)
 
-    await Promise.all([loadSettings(), loadWeather(), loadNotes()])
+    await Promise.all([loadSettings(), loadWeather(), loadNotes(), loadIncentive()])
 
     try {
       const s = await invoke<SysSnapshot | null>('sysmon_snapshot')
@@ -564,6 +672,12 @@ export function useWorkbench() {
         }),
       )
       unlisteners.push(await winListen('memo-notes-changed', () => void loadNotes()))
+      // 目标清单 / 打码：设置页或工作台小眼睛改动后同步
+      unlisteners.push(
+        await winListen<IncentiveStore>('incentive-changed', (e) => {
+          if (e.payload) incentive.value = e.payload
+        }),
+      )
     } catch {
       /* 非 Tauri 环境 */
     }
@@ -595,6 +709,14 @@ export function useWorkbench() {
     festivalText,
     remain,
     work,
+    earn,
+    incentive,
+    masked,
+    monthValue,
+    rewardViews,
+    bigGoalViews,
+    toggleMask,
+    shiftText,
     pay,
     weekStrip,
     fortune,

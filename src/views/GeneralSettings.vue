@@ -266,6 +266,59 @@ async function onIconsRecording(rec: boolean) {
   }
 }
 
+/* ---------------- 计算器全局快捷键 ----------------
+ * 和上面几枚共用一个注册表（commands.rs 的 SLOT_*），改任意一个都会把
+ * 五个槽位一起重注册，不会互相静默注销。 */
+
+const calcShortcut = ref('')
+const calcShortcutOk = ref(true)
+
+async function loadCalcShortcut() {
+  try {
+    const s = await invoke<{ calculatorShortcut?: string }>('load_app_settings')
+    calcShortcut.value = s?.calculatorShortcut ?? ''
+  } catch (e) {
+    console.error('[settings] load calculator shortcut failed', e)
+  }
+}
+
+async function checkCalcShortcut() {
+  try {
+    calcShortcutOk.value = await invoke<boolean>('calculator_shortcut_active')
+  } catch {
+    calcShortcutOk.value = true
+  }
+}
+
+async function onCalcShortcut(accel: string) {
+  const previous = calcShortcut.value
+  if (accel === previous) return
+  calcShortcut.value = accel
+  try {
+    await invoke('set_calculator_shortcut', { shortcut: accel })
+    message.success(accel ? `计算器快捷键已更新：${accel}` : '已清除计算器快捷键')
+  } catch (e) {
+    // 注册失败（被占用 / 与其它槽位冲突）：回滚显示，让用户重录
+    calcShortcut.value = previous
+    message.error(String(e))
+  }
+  await checkCalcShortcut()
+}
+
+/** 录制期间同样要停掉已注册的键，否则按到 Ctrl+Alt+C 会当场弹出计算器 */
+async function onCalcRecording(rec: boolean) {
+  try {
+    await invoke('suspend_launcher_shortcut', { suspended: rec })
+  } catch {
+    /* 非 Tauri 环境忽略 */
+  }
+}
+
+/** 设置页里先试一下：不用记快捷键也能立刻验证能不能打开 */
+function openCalculator() {
+  void invoke('open_calculator').catch((e) => message.error(String(e)))
+}
+
 /* ---------------- 配置导出 / 导入 ----------------
  * 全部配置（Dock / 桌面整理 / 随记 / 时钟）打包成单个备份文件，
  * 误删磁贴或分类后导入即可恢复。导入按白名单原子写回并广播热更新事件。 */
@@ -384,6 +437,8 @@ onMounted(async () => {
     loadIcons(),
     loadIconsShortcut(),
     checkIconsShortcut(),
+    loadCalcShortcut(),
+    checkCalcShortcut(),
     loadClock(),
     loadTaskbar(),
     loadTrash(),
@@ -502,6 +557,26 @@ onUnmounted(() => {
           :value="iconsShortcut"
           @update:value="onIconsShortcut"
           @recording="onIconsRecording"
+        />
+      </SettingsRow>
+
+      <SettingsRow
+        title="计算器快捷键"
+        :subtitle="
+          calcShortcutOk
+            ? '全局生效：随时唤出 Windows 自带的计算器。点方框录制，Backspace 清除。'
+            : '未生效：这个组合键已被系统或其他程序占用，请换一个'
+        "
+      >
+        <template #lead>
+          <span class="g-lead">🧮</span>
+        </template>
+        <a-tag v-if="!calcShortcutOk" color="warning" style="margin: 0">未生效</a-tag>
+        <a-button size="small" @click="openCalculator">现在打开</a-button>
+        <ShortcutRecorder
+          :value="calcShortcut"
+          @update:value="onCalcShortcut"
+          @recording="onCalcRecording"
         />
       </SettingsRow>
 
