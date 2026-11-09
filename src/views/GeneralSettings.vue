@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { App } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
@@ -66,6 +67,36 @@ function onTaskbarOpacity(v: number) {
   taskbarOpacity.value = v
   window.clearTimeout(tbTimer)
   tbTimer = window.setTimeout(() => void invoke('set_taskbar_opacity', { opacity: v }), 140)
+}
+
+/* ---------------- 桌面托盘组件（AirDeck 式独立挂件） ----------------
+ * Rust 侧把 Shell_TrayWnd 的通知区剪成圆角药丸，搬到一个 530×100 的独立透明窗口里；
+ * 组件可以拖动、右键有组件菜单。关闭 / 退出 / 强杀后下次启动自愈都会还原任务栏。 */
+const nativeTrayOn = ref(false)
+const nativeTrayBusy = ref(false)
+let unlistenNativeTray: (() => void) | undefined
+
+async function loadNativeTray() {
+  try {
+    const s = await invoke<{ enabled: boolean }>('native_tray_status')
+    nativeTrayOn.value = !!s?.enabled
+  } catch (e) {
+    console.error('[settings] load native tray state failed', e)
+  }
+}
+
+async function onNativeTrayToggle(v: boolean) {
+  nativeTrayBusy.value = true
+  try {
+    await invoke('set_native_tray', { enabled: v })
+    nativeTrayOn.value = v
+    message.success(v ? '已接管系统托盘' : '系统任务栏已还原')
+  } catch (e) {
+    message.error(String(e))
+    await loadNativeTray()
+  } finally {
+    nativeTrayBusy.value = false
+  }
 }
 
 /* ---------------- 桌面时钟挂件 ----------------
@@ -431,6 +462,14 @@ onMounted(async () => {
   } catch (e) {
     console.error('[settings] listen desktop-icons-changed failed', e)
   }
+  // Dock 的托盘选项菜单也能关掉接管，设置页开关要跟着同步
+  try {
+    unlistenNativeTray = await listen<{ enabled: boolean }>('native-tray-status', (e) => {
+      nativeTrayOn.value = !!e.payload?.enabled
+    })
+  } catch (e) {
+    console.error('[settings] listen native-tray-status failed', e)
+  }
   await Promise.all([
     loadTheme(),
     loadAutostart(),
@@ -441,6 +480,7 @@ onMounted(async () => {
     checkCalcShortcut(),
     loadClock(),
     loadTaskbar(),
+    loadNativeTray(),
     loadTrash(),
   ])
   // 预填城市候选，点开下拉就能选
@@ -449,6 +489,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unlistenIcons?.()
+  unlistenNativeTray?.()
   window.clearTimeout(trashSizeTimer)
 })
 </script>
@@ -502,6 +543,20 @@ onUnmounted(() => {
           :max="100"
           :step="1"
           @update:value="onTaskbarOpacity"
+        />
+      </SettingsRow>
+
+      <SettingsRow
+        title="桌面托盘组件（可拖动）"
+        subtitle="独立悬浮的圆角玻璃托盘，可拖到桌面任意位置；图标、右键菜单、^ 溢出、音量与时钟全是系统原生。关闭或退出即还原任务栏。"
+      >
+        <template #lead>
+          <span class="g-lead">◧</span>
+        </template>
+        <a-switch
+          :checked="nativeTrayOn"
+          :loading="nativeTrayBusy"
+          @change="(v: boolean) => onNativeTrayToggle(v)"
         />
       </SettingsRow>
     </SettingsSection>

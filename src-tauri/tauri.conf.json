@@ -49,6 +49,21 @@
         "resizable": false,
         "shadow": false,
         "visible": false
+      },
+      {
+        "label": "tray-widget",
+        "title": "tray-widget",
+        "url": "tray-widget.html",
+        "width": 530,
+        "height": 100,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "focus": false,
+        "shadow": false,
+        "visible": false
       }
     ],
     "security": {

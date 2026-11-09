@@ -18,6 +18,20 @@ import {
 
 const VERTICAL_PADDING = 4
 
+/* ---------------- 原生托盘组件 ----------------
+ * AirDeck 式独立桌面挂件（src/tray/TrayWidget.vue），**不占 Dock 布局**。
+ * 这里只留一个开关入口：托盘磁贴右键菜单；状态由 Rust 广播同步。 */
+const nativeEnabled = ref(false)
+let unlistenNativeStatus: (() => void) | undefined
+
+async function setNativeTray(enabled: boolean) {
+  try {
+    await invoke('set_native_tray', { enabled })
+  } catch (err) {
+    flash(String(err))
+  }
+}
+
 const config = ref<DockConfig>(structuredClone(DEFAULT_DOCK_CONFIG))
 const geometry = ref<TileGeometry[]>([])
 
@@ -821,6 +835,10 @@ function onSysContext(k: number, e: MouseEvent) {
     cx: r.left + r.width / 2,
     top,
     items: [
+      {
+        action: nativeEnabled.value ? 'trayNativeOff' : 'trayNativeOn',
+        label: nativeEnabled.value ? '关闭桌面托盘组件' : '打开桌面托盘组件',
+      },
       { action: 'trayWorkbench', label: '打开工作台' },
       { action: 'traySettings', label: 'Dock 设置' },
       { action: 'trayQuit', label: '退出 PaneDesk' },
@@ -829,6 +847,7 @@ function onSysContext(k: number, e: MouseEvent) {
     menuOpen.value = false
   })
 }
+
 
 async function revealTile(i: number) {
   const t = tiles.value[i]
@@ -856,7 +875,9 @@ async function removeTile(i: number) {
 function onMenuAction(payload: { action: string; index: number }) {
   const { action, index } = payload
   if (index === TRAY_MENU_INDEX) {
-    if (action === 'trayWorkbench') void invoke('open_workbench').catch(() => {})
+    if (action === 'trayNativeOn') void setNativeTray(true)
+    else if (action === 'trayNativeOff') void setNativeTray(false)
+    else if (action === 'trayWorkbench') void invoke('open_workbench').catch(() => {})
     else if (action === 'traySettings') void invoke('open_dock_settings').catch(() => {})
     else if (action === 'trayQuit') void invoke('quit_app').catch(() => {})
     return
@@ -993,6 +1014,13 @@ async function onGrabPointerDown() {
 
 onMounted(async () => {
   await load()
+  // 托盘组件是独立窗口，这里只同步它的开关状态
+  try {
+    const st = await invoke<{ enabled: boolean }>('native_tray_status')
+    nativeEnabled.value = !!st?.enabled
+  } catch {
+    /* 非 Tauri 环境 */
+  }
   // 配置读完再报一次：load() 是异步的，首帧时 tiles 还是空的
   await reportSize()
   await resolveTileLinks()
@@ -1029,6 +1057,9 @@ onMounted(async () => {
       dropActive.value = false
       void addPaths(e.payload?.paths ?? [])
     })
+    unlistenNativeStatus = await listen<{ enabled: boolean }>('native-tray-status', (e) => {
+      nativeEnabled.value = !!e.payload?.enabled
+    })
     console.log('[dock] config listener ready')
   } catch (err) {
     console.error('[dock] listen failed', err)
@@ -1042,6 +1073,7 @@ onUnmounted(() => {
   unlistenDrop?.()
   unlistenMenuAction?.()
   unlistenMenuClosed?.()
+  unlistenNativeStatus?.()
   menuOpen.value = false
   window.clearInterval(runTimer)
   window.clearTimeout(posTimer)
@@ -1221,6 +1253,7 @@ onUnmounted(() => {
             </svg>
           </div>
         </div>
+
       </div>
     </LiquidGlass>
   </div>

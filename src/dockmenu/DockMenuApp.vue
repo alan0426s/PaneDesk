@@ -14,9 +14,11 @@ interface Entry {
 interface MenuData {
   index: number
   items: Entry[]
+  /** bar = Dock 横向 pill；list = 托盘组件竖向列表（AirDeck 同款 26px 行高） */
+  layout?: 'bar' | 'list'
 }
 
-const data = ref<MenuData>({ index: -1, items: [] })
+const data = ref<MenuData>({ index: -1, items: [], layout: 'bar' })
 let off: (() => void) | undefined
 
 function onKey(e: KeyboardEvent) {
@@ -56,7 +58,7 @@ function close() {
 </script>
 
 <template>
-  <div class="menu-wrap" @pointerdown.self="close">
+  <div class="menu-wrap" :class="{ list: data.layout === 'list' }" @pointerdown.self="close">
     <div class="menu-bar">
       <button
         v-for="it in data.items"

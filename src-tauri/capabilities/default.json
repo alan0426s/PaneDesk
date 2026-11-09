@@ -19,7 +19,8 @@
     "workbench",
     "trash",
     "island",
-    "pay-widget"
+    "pay-widget",
+    "tray-widget"
   ],
   "permissions": [
     "core:default",

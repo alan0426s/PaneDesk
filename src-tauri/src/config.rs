@@ -346,6 +346,10 @@ pub struct AppSettings {
     /// 任务栏不透明度 0–100（越大越不透；0 = 完全透明）
     #[serde(default = "default_taskbar_opacity")]
     pub taskbar_opacity: f64,
+    /// 接管任务栏（AirDeck 式原生托盘）：把通知区剪成圆角药丸搬到 Dock 右侧。
+    /// 默认关闭；关闭/退出/崩溃后启动自愈都会把系统任务栏还原。
+    #[serde(default)]
+    pub taskbar_takeover: bool,
     /// 显示 / 隐藏桌面图标的全局快捷键（空串 = 未设置）
     #[serde(default)]
     pub desktop_icons_shortcut: String,
@@ -386,6 +390,7 @@ impl Default for AppSettings {
             cell_look: CellLook::default(),
             taskbar_transparent: false,
             taskbar_opacity: default_taskbar_opacity(),
+            taskbar_takeover: false,
             desktop_icons_shortcut: String::new(),
             translate_shortcut: default_translate_shortcut(),
             workbench_shortcut: default_workbench_shortcut(),

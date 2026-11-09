@@ -27,6 +27,7 @@ export default defineConfig({
         trash: 'trash.html',
         island: 'island.html',
         payWidget: 'pay-widget.html',
+        trayWidget: 'tray-widget.html',
       },
     },
   },

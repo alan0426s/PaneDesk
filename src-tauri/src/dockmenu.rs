@@ -11,9 +11,13 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const LABEL: &str = "dock-menu";
 
-/// 菜单窗尺寸（逻辑 px）。菜单条贴窗口底边，上方留透明区给阴影/取整。
+/// 横向 pill 菜单（Dock 磁贴）尺寸（逻辑 px）。
 const MENU_W: f64 = 300.0;
 const MENU_H: f64 = 56.0;
+/// 竖向列表菜单（AirDeck 托盘组件右键）尺寸：行高 26、上下内边距各 8。
+const LIST_W: f64 = 208.0;
+const LIST_ROW_H: f64 = 26.0;
+const LIST_PAD: f64 = 8.0;
 /// 菜单窗底边到 Dock 面板上沿的距离；页面里菜单条再高出 PAD_BOTTOM(2px)
 const MENU_GAP: f64 = 18.0;
 
@@ -29,6 +33,8 @@ pub struct MenuEntry {
 pub struct MenuData {
     pub index: i32,
     pub items: Vec<MenuEntry>,
+    /// `"bar"`（横向 pill，Dock 用） | `"list"`（竖向列表，托盘组件用）
+    pub layout: String,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -40,10 +46,15 @@ struct MenuAction {
 
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 
+/// 菜单动作要发回哪个窗口。Dock 的磁贴菜单和托盘组件的菜单共用同一个菜单窗，
+/// 靠这个标记区分接收方（否则组件菜单点了没反应）。
+static OWNER: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new("dock".to_string()));
+
 static LAST: LazyLock<Mutex<MenuData>> = LazyLock::new(|| {
     Mutex::new(MenuData {
         index: -1,
         items: Vec::new(),
+        layout: "bar".to_string(),
     })
 });
 
@@ -92,8 +103,9 @@ pub fn hide(app: &AppHandle) {
         crate::sys::hide_window(h.0 as isize);
     }
     if VISIBLE.swap(false, Ordering::Relaxed) {
-        // 通知 Dock 恢复名称提示
-        let _ = app.emit_to("dock", "dock-menu-closed", ());
+        // 通知发起方恢复名称提示 / 收起菜单态
+        let owner = OWNER.lock().map(|s| s.clone()).unwrap_or_else(|_| "dock".into());
+        let _ = app.emit_to(&owner, "dock-menu-closed", ());
     }
 }
 
@@ -127,7 +139,14 @@ pub fn dock_menu_show(app: AppHandle, index: i32, cx: f64, top: f64, items: Vec<
     let _ = menu.set_size(tauri::LogicalSize::new(MENU_W, MENU_H));
     let _ = menu.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
 
-    let data = MenuData { index, items };
+    if let Ok(mut o) = OWNER.lock() {
+        *o = "dock".to_string();
+    }
+    let data = MenuData {
+        index,
+        items,
+        layout: "bar".to_string(),
+    };
     if let Ok(mut last) = LAST.lock() {
         *last = data.clone();
     }
@@ -139,6 +158,55 @@ pub fn dock_menu_show(app: AppHandle, index: i32, cx: f64, top: f64, items: Vec<
         crate::sys::ensure_tool_window(h.0 as isize);
     }
     // 让菜单窗拿到焦点：之后点任何外部区域都会失焦并自动收起
+    let _ = menu.set_focus();
+}
+
+/// AirDeck 托盘组件的竖向列表菜单。`x`/`y` 是菜单左上角的**屏幕逻辑坐标**，
+/// 由组件窗口自己按鼠标位置算好；菜单动作会发回 `tray-widget`。
+#[tauri::command]
+pub fn tray_menu_show(app: AppHandle, index: i32, x: f64, y: f64, items: Vec<MenuEntry>) {
+    let Some(menu) = app.get_webview_window(LABEL) else {
+        let handle = app.clone();
+        std::thread::spawn(move || init(&handle));
+        return;
+    };
+    let scale = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0);
+    let h = LIST_PAD * 2.0 + LIST_ROW_H * items.len() as f64;
+    let mut lx = x;
+    let mut ly = y;
+    if let Some(a) = crate::commands::primary_work_area(&app) {
+        let left = a.x as f64 / scale + 8.0;
+        let right = (a.x + a.width as i32) as f64 / scale - LIST_W - 8.0;
+        let top = a.y as f64 / scale + 8.0;
+        let bottom = (a.y + a.height as i32) as f64 / scale - h - 8.0;
+        lx = lx.clamp(left.min(right), right.max(left));
+        ly = ly.clamp(top.min(bottom), bottom.max(top));
+    }
+    let _ = menu.set_size(tauri::LogicalSize::new(LIST_W, h));
+    let _ = menu.set_position(tauri::LogicalPosition::new(lx, ly));
+
+    if let Ok(mut o) = OWNER.lock() {
+        *o = "tray-widget".to_string();
+    }
+    let data = MenuData {
+        index,
+        items,
+        layout: "list".to_string(),
+    };
+    if let Ok(mut last) = LAST.lock() {
+        *last = data.clone();
+    }
+    let _ = app.emit_to(LABEL, "dock-menu-data", data);
+    let _ = menu.show();
+    VISIBLE.store(true, Ordering::Relaxed);
+    if let Ok(hwnd) = menu.hwnd() {
+        crate::sys::ensure_tool_window(hwnd.0 as isize);
+    }
     let _ = menu.set_focus();
 }
 
@@ -155,16 +223,18 @@ pub fn dock_menu_data() -> MenuData {
         .unwrap_or(MenuData {
             index: -1,
             items: Vec::new(),
+            layout: "bar".to_string(),
         })
 }
 
 /// 菜单项被点击：先收起自己，再把动作发给 Dock 执行。
 #[tauri::command]
 pub fn dock_menu_action(app: AppHandle, action: String, index: i32) {
+    let owner = OWNER.lock().map(|s| s.clone()).unwrap_or_else(|_| "dock".into());
     hide(&app);
     // 菜单窗刚才持有焦点；重命名需要 Dock 窗口重新获得焦点才能聚焦输入框
-    if let Some(dock) = app.get_webview_window("dock") {
+    if let Some(dock) = app.get_webview_window(&owner) {
         let _ = dock.set_focus();
     }
-    let _ = app.emit_to("dock", "dock-menu-action", MenuAction { action, index });
+    let _ = app.emit_to(&owner, "dock-menu-action", MenuAction { action, index });
 }

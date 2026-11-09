@@ -20,6 +20,8 @@ mod media;
 mod messenger;
 mod notify_apps;
 mod taskbar;
+// AirDeck 式原生托盘：系统通知区剪裁搬运（独立模块，可一键还原）
+mod native_tray;
 mod toolbox;
 mod snap;
 mod running;
@@ -129,6 +131,10 @@ fn main() {
             }
         })
         .setup(|app| {
+            // 必须最早：上次进程若被强杀，任务栏会一直停在 Dock 坐标上。
+            // 先无条件还原，再按配置决定是否重新接管。
+            native_tray::init(app.handle());
+
             // 托盘菜单：打开工作台 + 退出；左键单击不弹菜单，设置走双击
             let open_workbench_item =
                 MenuItem::with_id(app, "workbench-open", "打开工作台", true, None::<&str>)?;
@@ -327,6 +333,14 @@ fn main() {
             taskbar::set_taskbar_transparency,
             taskbar::set_taskbar_opacity,
             taskbar::taskbar_state,
+            native_tray::native_tray_status,
+            native_tray::set_native_tray,
+            native_tray::native_tray_full_taskbar,
+            native_tray::native_tray_app_icons_only,
+            native_tray::tray_widget_move,
+            native_tray::tray_widget_save_pos,
+            native_tray::tray_widget_set_glass,
+            dockmenu::tray_menu_show,
             commands::load_launcher_config,
             commands::save_launcher_config,
             commands::toggle_launcher,
@@ -453,9 +467,11 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
+        .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 videodl::stop_server();
+                // 系统任务栏属于全局状态：退出前必须还原，配置保持用户原样
+                native_tray::shutdown(app);
             }
         });
 }

@@ -218,6 +218,17 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     subtitle: '0% 完全透明，100% 接近系统默认',
     keywords: ['taskbar', 'opacity', '任务栏', '不透明', '透明度', '滑杆'],
   },
+  {
+    page: 'settings',
+    pageLabel: '通用',
+    section: '外观',
+    title: '桌面托盘组件（可拖动）',
+    subtitle: '独立悬浮的圆角玻璃托盘，可拖动，图标与菜单全是系统原生',
+    keywords: [
+      'taskbar', 'tray', 'native', 'airdeck', 'widget', '任务栏', '托盘', '通知区',
+      '系统托盘', '原生托盘', '药丸', '挂件', '拖动', '桌面组件',
+    ],
+  },
   // ---------------- 设置 · 系统 ----------------
   {
     page: 'settings',
