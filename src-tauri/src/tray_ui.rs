@@ -715,6 +715,11 @@ fn find_buttons(uia: &IUIAutomation) -> (Vec<Found>, bool) {
 
 /// 仅在显式点击时调用：Invoke chevron 让 Explorer 建出溢出 UIA，再收起。
 fn prepare_overflow(uia: &IUIAutomation) -> bool {
+    prepare_overflow_impl(uia, false)
+}
+
+/// `hold = true` 时读完不收起（探针用：要截屏看 Explorer 到底画了什么图标）。
+fn prepare_overflow_impl(uia: &IUIAutomation, hold: bool) -> bool {
     let host =
         unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default() };
     let overflow = unsafe {
@@ -758,10 +763,66 @@ fn prepare_overflow(uia: &IUIAutomation) -> bool {
         FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), PCWSTR::null())
             .unwrap_or_default()
     };
-    if ov.0 != ptr::null_mut() && unsafe { IsWindowVisible(ov) }.as_bool() {
+    if !hold && ov.0 != ptr::null_mut() && unsafe { IsWindowVisible(ov) }.as_bool() {
         let _ = unsafe { invoke.Invoke() };
     }
     ready
+}
+
+/// 探针：展开溢出托盘并**保持展开** secs 秒（其间可截屏），最后收起。
+#[allow(dead_code)]
+pub fn probe_overflow_hold_blocking(secs: u64) -> String {
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let text = match CoCreateInstance::<_, IUIAutomation>(
+            &CUIAutomation,
+            None::<&IUnknown>,
+            CLSCTX_INPROC_SERVER,
+        ) {
+            Ok(uia) => {
+                let opened = prepare_overflow_impl(&uia, true);
+                let mut s = format!("opened={opened}\n");
+                Sleep(800);
+                let (buttons, _) = find_buttons(&uia);
+                for (i, f) in buttons.iter().enumerate().filter(|(_, f)| !f.promoted) {
+                    s.push_str(&format!(
+                        "  [{i}] tip='{}' rect=({},{},{},{})\n",
+                        title(&f.tip),
+                        f.bounds.left,
+                        f.bounds.top,
+                        f.bounds.right,
+                        f.bounds.bottom
+                    ));
+                }
+                println!("{s}");
+                Sleep(secs as u32 * 1000);
+                // 收起
+                let host = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default();
+                if let Some(root) = root_of(&uia, host) {
+                    if let (Ok(c1), Ok(c2)) = (
+                        prop_cond(&uia, UIA_ClassNamePropertyId, "SystemTray.NormalButton"),
+                        prop_cond(&uia, UIA_AutomationIdPropertyId, "SystemTrayIcon"),
+                    ) {
+                        if let Ok(and) = uia.CreateAndCondition(&c1, &c2) {
+                            if let Ok(ch) = root.FindFirst(TreeScope_Descendants, &and) {
+                                if let Ok(iv) = ch.GetCurrentPatternAs::<IUIAutomationInvokePattern>(
+                                    UIA_InvokePatternId,
+                                ) {
+                                    let _ = iv.Invoke();
+                                }
+                            }
+                        }
+                    }
+                }
+                s
+            }
+            Err(e) => format!("opened=false CUIAutomation 失败：{e}"),
+        };
+        if hr.0 >= 0 {
+            CoUninitialize();
+        }
+        text
+    }
 }
 
 /* ------------------------------------------------------------------ *
@@ -978,6 +1039,13 @@ fn match_buttons(
     let (records, ordered) = read_records();
     let running = running_programs();
     let mut candidates: Vec<Candidate> = Vec::new();
+    // 同一个系统图标可能有多条注册表记录：`NotifyIconSettings` 的键是
+    // 「路径（大小写敏感）+UID+Guid」哈希，程序两次注册时路径大小写不同就会各留一条
+    // （迅雷：D:\Thunder\Program\Thunder.exe 与 D:\Thunder\program\thunder.exe，UID 都是 3）。
+    // 这些记录 `live_icon` 会解析到同一个矩形，当成两个候选就会把后面的按钮整体错位一格
+    // —— 打印机图标被配上迅雷的记录和图标，真正的记录挪到下一位，末尾还多出一个被动项。
+    // 判据：同 exe + 同 uid + 同 guid + 同一实时矩形 = 同一个图标，只留先出现的一条。
+    let mut seen: HashSet<(String, u32, String, i32, i32, i32, i32)> = HashSet::new();
     for (r, rec) in records.iter().enumerate() {
         let mut prog = running.get(&rec.exe);
         if prog.is_none() {
@@ -988,6 +1056,20 @@ fn match_buttons(
         let bounds = live_icon(rec, p);
         if (rec.has_uid || rec.guid != GUID::default()) && bounds.is_none() {
             continue; // 记录里有身份但图标已不在托盘 → 不复活
+        }
+        if let Some(rc) = bounds {
+            let tag = (
+                rec.exe.clone(),
+                rec.uid,
+                format!("{:?}", rec.guid),
+                rc.left,
+                rc.top,
+                rc.right,
+                rc.bottom,
+            );
+            if !seen.insert(tag) {
+                continue;
+            }
         }
         let mut names = vec![
             rec.tip.clone(),
@@ -1072,19 +1154,68 @@ fn picture(rec: &Record) -> String {
 }
 
 fn compute_picture(rec: &Record) -> String {
-    if rec.png.starts_with(b"\x89PNG") {
-        return format!(
+    let snapshot = if rec.png.starts_with(b"\x89PNG") {
+        Some(format!(
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(&rec.png)
-        );
+        ))
+    } else {
+        None
+    };
+    // `IconSnapshot` 是 Explorer **首次注册**时抓的那张，程序后来换图标
+    // （QQ 未登录黑白企鹅 → 登录后彩色企鹅）它不会更新，官方任务栏用的是
+    // Explorer 内存里的实时 HICON。灰阶快照 + exe 品牌图标是彩色时，以快照为准
+    // 就必然显示成「未登录的样子」，此时改用 exe 系统图标。
+    if let Some(s) = &snapshot {
+        if !is_monochrome_png(&rec.png) {
+            return s.clone();
+        }
     }
-    // IconSnapshot 全透明/缺失时回退到 exe 的系统图标。
-    // sys::icon_data_url 会自己 CoInitializeEx(STA)，必须放在独立线程里，
-    // 不能在本模块 MTA 的 UIA 工作线程上直接调（RPC_E_CHANGED_MODE）。
-    if rec.exe.is_empty() {
+    let fallback = exe_icon_data_url(&rec.exe);
+    if fallback.is_empty() {
+        return snapshot.unwrap_or_default();
+    }
+    fallback
+}
+
+/// 快照是否几乎是灰阶（各通道差值极小）。QQ 未登录的托盘图标是纯黑白企鹅，
+/// 登录后变彩色 —— 这正是「注册表快照过期」的判据。
+fn is_monochrome_png(png: &[u8]) -> bool {
+    let Ok(dec) = png::Decoder::new(png).read_info() else {
+        return false;
+    };
+    let mut reader = dec;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let Ok(info) = reader.next_frame(&mut buf) else {
+        return false;
+    };
+    let bpp = match info.color_type {
+        png::ColorType::Rgba => 4,
+        png::ColorType::Rgb => 3,
+        _ => return false,
+    };
+    let (mut opaque, mut colorful) = (0usize, 0usize);
+    for px in buf[..info.buffer_size()].chunks_exact(bpp) {
+        if bpp == 4 && px[3] < 32 {
+            continue;
+        }
+        opaque += 1;
+        let max = px[0].max(px[1]).max(px[2]);
+        let min = px[0].min(px[1]).min(px[2]);
+        if max - min > 16 {
+            colorful += 1;
+        }
+    }
+    opaque > 0 && colorful * 50 < opaque
+}
+
+/// exe 的系统图标（彩色品牌图标）。`sys::icon_data_url` 会自己 CoInitializeEx(STA)，
+/// 必须放在独立线程里，不能在本模块 MTA 的 UIA 工作线程上直接调（RPC_E_CHANGED_MODE）。
+fn exe_icon_data_url(exe: &str) -> String {
+    if exe.is_empty() {
         return String::new();
     }
-    let exe = rec.exe.clone();
+    let exe = exe.to_string();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(crate::sys::icon_data_url(&exe, 64));
@@ -1438,6 +1569,85 @@ pub fn probe_blocking() -> String {
 /// 覆盖「读取 → 匹配 → 生成图标」完整链路的运行时探针（含 exe 图标回退，
 /// 这条路径是点击面板时真正跑的，之前只探到 match_buttons 为止）。
 #[allow(dead_code)]
+/// 探针：把每个条目的最终图标写成 PNG（`%TEMP%\tray-dump\item-<id>.png`），用来肉眼核对
+/// 是不是真的跟系统任务栏一致（例如 QQ 登录后应是彩色企鹅）。
+#[allow(dead_code)]
+fn dump_item_icons(items: &[TrayIconItem]) {
+    let dir = std::env::temp_dir().join("tray-dump");
+    let _ = std::fs::create_dir_all(&dir);
+    for i in items {
+        let Some(b64) = i.icon.split("base64,").nth(1) else { continue };
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+            continue;
+        };
+        let _ = std::fs::write(dir.join(format!("item-{}.png", i.id)), bytes);
+    }
+}
+
+/// 探针：查各程序窗口上是否挂着 HICON（`WM_GETICON` / 窗口类图标）。
+/// 目的：判断能不能绕开过期的注册表快照，直接从**进程自己的窗口**拿到实时图标。
+#[allow(dead_code)]
+pub fn probe_window_icons_blocking() -> String {
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassLongPtrW, GetClassNameW, SendMessageTimeoutW, GCLP_HICON, GCLP_HICONSM,
+        ICON_BIG, ICON_SMALL, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETICON,
+    };
+    let running = running_programs();
+    let mut s = String::new();
+    for (exe, p) in running.iter() {
+        let hit = ["qq.exe", "weixin", "thunder", "onedrive", "wxwork"]
+            .iter()
+            .any(|k| exe.contains(k));
+        if !hit {
+            continue;
+        }
+        s.push_str(&format!("== {exe} windows={}\n", p.windows.len()));
+        for h in &p.windows {
+            let mut buf = [0u16; 256];
+            let n = unsafe { GetClassNameW(*h, &mut buf) };
+            let cls = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+            // SendMessageW 会等对方消息泵，QQ 卡住时能把探针永久挂死 → 必须带超时
+            let mut r1 = 0usize;
+            let mut r2 = 0usize;
+            unsafe {
+                SendMessageTimeoutW(
+                    *h,
+                    WM_GETICON,
+                    WPARAM(ICON_SMALL as usize),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                    200,
+                    Some(&mut r1),
+                );
+                SendMessageTimeoutW(
+                    *h,
+                    WM_GETICON,
+                    WPARAM(ICON_BIG as usize),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                    200,
+                    Some(&mut r2),
+                );
+            }
+            let (small, big) = (windows::Win32::Foundation::LRESULT(r1 as isize), windows::Win32::Foundation::LRESULT(r2 as isize));
+            let csm = unsafe { GetClassLongPtrW(*h, GCLP_HICONSM) };
+            let cbg = unsafe { GetClassLongPtrW(*h, GCLP_HICON) };
+            if small.0 != 0 || big.0 != 0 || csm != 0 || cbg != 0 {
+                s.push_str(&format!(
+                    "  cls='{cls}' wmSmall={:#x} wmBig={:#x} classSmall={:#x} classBig={:#x}\n",
+                    small.0, big.0, csm, cbg
+                ));
+            }
+        }
+    }
+    if s.is_empty() {
+        s = "没有任何进程窗口挂着 HICON".into();
+    }
+    s
+}
+
+#[allow(dead_code)]
 pub fn probe_items_blocking() -> String {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -1457,19 +1667,77 @@ pub fn probe_items_blocking() -> String {
                     with_icon,
                     started.elapsed()
                 );
-                for i in items.iter().take(5) {
+                for i in items.iter() {
                     s.push_str(&format!(
-                        "  id={} tip='{}' exe='{}' icon={}B order={}\n",
+                        "  ITEM id={} tip='{}' exe='{}' icon={}B promoted={} index={} uid={} order={}\n",
                         i.id,
                         title(&i.tip),
                         i.exe,
                         i.icon.len(),
+                        i.promoted,
+                        i.index,
+                        i.uid,
                         i.order
+                    ));
+                }
+                dump_item_icons(&items);
+                let (recs, _) = read_records();
+                for r in recs.iter().filter(|r| {
+                    r.exe.contains("thunder") || r.exe.contains("scp") || r.exe.contains("xl")
+                }) {
+                    s.push_str(&format!(
+                        "  REC id={} exe='{}' tip='{}' promoted={} hasUid={} uid={} guid={:?} order={}\n",
+                        r.id, r.exe, title(&r.tip), r.promoted, r.has_uid, r.uid, r.guid, r.order
+                    ));
+                }
+                let running = running_programs();
+                for (path, p) in running.iter().filter(|(k, _)| k.contains("thunder")) {
+                    s.push_str(&format!(
+                        "  PROC '{}' windows={} titles={:?}\n",
+                        path,
+                        p.windows.len(),
+                        p.titles
                     ));
                 }
                 s
             }
             Err(e) => format!("CUIAutomation 失败：{e}"),
+        };
+        if hr.0 >= 0 {
+            CoUninitialize();
+        }
+        text
+    }
+}
+
+/// 探针：展开溢出托盘 → 读真实矩形 → 收起。用于区分「系统真有两个图标」与
+/// 「我们多算了一个」：真实存在时两个按钮会有各自非零且不重叠的 rect。
+#[allow(dead_code)]
+pub fn probe_overflow_blocking() -> String {
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let text = match CoCreateInstance::<_, IUIAutomation>(
+            &CUIAutomation,
+            None::<&IUnknown>,
+            CLSCTX_INPROC_SERVER,
+        ) {
+            Ok(uia) => {
+                let opened = prepare_overflow(&uia);
+                let mut s = format!("opened={opened}\n");
+                let (buttons, _) = find_buttons(&uia);
+                for (i, f) in buttons.iter().enumerate().filter(|(_, f)| !f.promoted) {
+                    s.push_str(&format!(
+                        "  [{i}] tip='{}' rect=({},{},{},{})\n",
+                        title(&f.tip),
+                        f.bounds.left,
+                        f.bounds.top,
+                        f.bounds.right,
+                        f.bounds.bottom
+                    ));
+                }
+                s
+            }
+            Err(e) => format!("opened=false CUIAutomation 失败：{e}"),
         };
         if hr.0 >= 0 {
             CoUninitialize();
@@ -1485,6 +1753,28 @@ mod tests {
         let s = super::probe_blocking();
         println!("{s}");
         assert!(!s.is_empty());
+    }
+
+    /// 各程序窗口是否挂着 HICON（判断能否从进程侧拿实时图标）
+    #[test]
+    fn dump_window_icons() {
+        let s = super::probe_window_icons_blocking();
+        println!("{s}");
+    }
+
+    /// 保持溢出托盘展开 8 秒，供截屏比对 Explorer 真实画的图标
+    #[test]
+    fn hold_tray_overflow() {
+        let s = super::probe_overflow_hold_blocking(15);
+        println!("{s}");
+    }
+
+    /// 短暂展开溢出托盘（读完自动收起），确认某个图标在系统托盘里是真存在还是被我们多算的
+    #[test]
+    fn dump_tray_overflow() {
+        let s = super::probe_overflow_blocking();
+        println!("{s}");
+        assert!(s.starts_with("opened="));
     }
 
     #[test]
