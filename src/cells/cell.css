@@ -21,6 +21,16 @@ body,
   --cell-radius: 16px;
   --cell-alpha: 0.85;
   --cell-blur: 24px;
+  /* 统一黑色透明玻璃：玻璃基色 + 前景令牌都在本作用域钉死，
+     亮色主题下也不会变成白玻璃/深色字 */
+  --dlg-glass-rgb: 8, 10, 16;
+  --dlg-fg: rgba(255, 255, 255, 0.94);
+  --dlg-fg-2: rgba(255, 255, 255, 0.7);
+  --dlg-fg-3: rgba(255, 255, 255, 0.42);
+  --dlg-border: rgba(255, 255, 255, 0.12);
+  --dlg-field: rgba(255, 255, 255, 0.06);
+  --dlg-row: rgba(255, 255, 255, 0.06);
+  --dlg-row-hover: rgba(255, 255, 255, 0.12);
   position: fixed;
   /* 不贴窗口边：留出一圈给外投影，否则阴影会被窗口边界切掉 */
   inset: var(--cell-gutter);
@@ -29,32 +39,32 @@ body,
   padding: 10px 12px 12px;
   box-sizing: border-box;
   background:
-    /* 所有白色都用 --cell-alpha 做整体倍率：0 = 一点底色都不留（完全透明），
-       100 = 原来的最实效果。旧写法是 `alpha * 0.55 + 0.18`，常数项让
-       滑到 0 时仍有 18% 的白，怎么调都"透不干净"。 */
+    /* 黑色透明玻璃：所有黑面都用 --cell-alpha 做整体倍率，
+       0 = 完全透明（只留描边），100 = 最实。
+       顶部一点冷白高光 + 左上极淡蓝色反光，避免纯黑死板。 */
     radial-gradient(
       120% 90% at 50% -18%,
-      rgba(255, 255, 255, calc(var(--cell-alpha, 0.85) * 0.21)),
+      rgba(255, 255, 255, calc(var(--cell-alpha, 0.85) * 0.07)),
       rgba(255, 255, 255, 0) 58%
     ),
     radial-gradient(
       120% 55% at 12% 0%,
-      rgba(255, 255, 255, calc(var(--cell-alpha, 0.85) * 0.19)),
-      rgba(255, 255, 255, 0) 62%
+      rgba(126, 158, 226, calc(var(--cell-alpha, 0.85) * 0.1)),
+      rgba(126, 158, 226, 0) 62%
     ),
     linear-gradient(
       180deg,
-      rgba(255, 255, 255, calc(var(--cell-alpha, 0.85) * 0.73)),
-      rgba(255, 255, 255, calc(var(--cell-alpha, 0.85) * 0.46))
+      rgba(9, 11, 18, calc(var(--cell-alpha, 0.85) * 0.6)),
+      rgba(5, 7, 12, calc(var(--cell-alpha, 0.85) * 0.82))
     );
-  -webkit-backdrop-filter: blur(var(--cell-blur)) saturate(160%);
-  backdrop-filter: blur(var(--cell-blur)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--cell-blur)) saturate(150%);
+  backdrop-filter: blur(var(--cell-blur)) saturate(150%);
   border-radius: var(--cell-radius);
-  /* 启动台同款：1px 白高光边 + 内侧漫光 + short 档外投影（窗口留白 14px 放得下） */
+  /* 1px 冷白细描边 + 内侧漫光 + short 档外投影（窗口留白 14px 放得下） */
   box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.52),
-    inset 0 1px 0 rgba(255, 255, 255, 0.72),
-    inset 0 0 26px rgba(255, 255, 255, 0.14),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 0 26px rgba(0, 0, 0, 0.2),
     var(--dlg-shadow-short);
   color: var(--dlg-fg);
   font-family: 'Microsoft YaHei UI Light', 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
@@ -88,16 +98,6 @@ body,
 
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
   cursor: default;
-}
-
-.cell.clear .cell-menu,
-.cell.clear .tile-menu {
-  --dlg-fg: rgba(20, 20, 26, 0.92);
-  --dlg-fg-2: rgba(20, 20, 26, 0.6);
-  --dlg-fg-3: rgba(20, 20, 26, 0.4);
-  --dlg-row: rgba(20, 20, 30, 0.05);
-  --dlg-row-hover: rgba(20, 20, 30, 0.08);
-  text-shadow: none;
 }
 
 /* 拖拽条在透明卡片上没有底色衬托，稍微压暗一点免得在浅色壁纸上消失 */
@@ -251,29 +251,42 @@ body,
   color: var(--dlg-accent);
 }
 
+/* 菜单一律黑色透明玻璃 + 白字：
+   之前菜单底色 --dlg-menu-bg 跟主题走，黑玻璃卡片把前景令牌钉成白色后
+   亮色主题下就变成「白底白字」，点开三个点完全看不到菜单文字。 */
+.cell-menu,
+.tile-menu {
+  --dlg-fg: rgba(255, 255, 255, 0.94);
+  --dlg-fg-2: rgba(255, 255, 255, 0.78);
+  --dlg-fg-3: rgba(255, 255, 255, 0.45);
+  --dlg-row: rgba(255, 255, 255, 0.08);
+  --dlg-border: rgba(255, 255, 255, 0.14);
+  background: rgba(8, 10, 16, 0.9);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  backdrop-filter: blur(20px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
 .cell-menu {
   position: absolute;
   top: 30px;
   right: 8px;
   z-index: 30;
-  min-width: 92px;
+  min-width: 116px;
   padding: 4px;
-  border-radius: 10px;
-  background: var(--dlg-menu-bg);
-  border: 1px solid var(--dlg-border);
-  box-shadow: var(--dlg-shadow-short);
+  border-radius: 12px;
 }
 
 /* 磁贴右键菜单：Teleport 到 body + fixed，不被格子的 overflow / 滚动容器裁切 */
 .tile-menu {
   position: fixed;
   z-index: 60;
-  min-width: 140px;
+  min-width: 152px;
   padding: 4px;
-  border-radius: 10px;
-  background: var(--dlg-menu-bg);
-  border: 1px solid var(--dlg-border);
-  box-shadow: var(--dlg-shadow-short);
+  border-radius: 12px;
 }
 
 .m-item {

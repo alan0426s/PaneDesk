@@ -560,3 +560,58 @@ body,
   background: var(--dlg-danger-soft);
   color: var(--dlg-danger);
 }
+
+/* ---- Atrium 式连接模块：一排圆形开关 ---- */
+.cc-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  /* 不再贴着窗口最外层边缘：左右各留 12px，上面留 8px */
+  margin: 8px 12px 6px;
+}
+.cc-tile {
+  height: 76px;
+  border-radius: 14px;
+  border: 1px solid var(--dlg-border);
+  background: var(--dlg-surface-solid);
+  color: var(--dlg-fg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  padding: 4px 2px;
+  transition: background 115ms var(--atm-out, cubic-bezier(0.22, 1, 0.36, 1)),
+              border-color 115ms var(--atm-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.cc-tile:hover { border-color: var(--dlg-accent-line); }
+.cc-tile.on { background: var(--dlg-accent-soft); border-color: var(--dlg-accent-line); }
+.cct-glyph {
+  width: 28px; height: 28px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 14px; line-height: 1;
+  --cc-glyph-bg: #1c1d24;
+}
+.cct-glyph svg { width: 16px; height: 16px; }
+.cc-tile.on .cct-glyph { --cc-glyph-bg: #e8b56d; }
+.cc-tile.on .cct-glyph { background: var(--dlg-accent); color: #1a1207; }
+.cct-name { font-size: 11.5px; line-height: 15px; }
+.cct-sub {
+  font-size: 9px; line-height: 12px; color: var(--dlg-fg-3);
+  max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* Dock 置顶开关行 */
+.cc-dock-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cc-dock-hint {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--dlg-fg-3);
+}

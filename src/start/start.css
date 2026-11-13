@@ -1,0 +1,275 @@
+/* 开始栏：玻璃用 glass-dark.css 令牌，动效照抄 Atrium DESIGN.md §3 / §4.3 */
+* { box-sizing: border-box; }
+html, body, #start-app { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
+body { font-family: 'MiSans', 'Segoe UI Variable Text', 'Microsoft YaHei', sans-serif; -webkit-user-select: none; user-select: none; }
+
+.start-stage {
+  position: fixed;
+  inset: 0;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 12px;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity var(--atm-ink) var(--atm-out);
+}
+.start-stage > * { pointer-events: auto; }
+
+/* 同一块玻璃：栏、面板、菜单用同一种材质 */
+.start-main, .start-shelf, .start-power {
+  background: var(--dlg-surface);
+  -webkit-backdrop-filter: blur(var(--dlg-blur));
+  backdrop-filter: blur(var(--dlg-blur));
+  border: 1px solid var(--dlg-border);
+  box-shadow: var(--dlg-shadow);
+  color: var(--dlg-fg);
+  position: relative;
+  overflow: hidden;
+  transform-origin: bottom left;
+}
+
+/* 主面板 560 × 392 */
+.start-main {
+  width: 560px;
+  height: 392px;
+  border-radius: 30px;
+  padding: 18px 20px 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 搜索框：打开后不用点，直接打字 */
+.start-search {
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 20px;
+  border: 1px solid var(--dlg-border);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  background: rgba(255, 255, 255, 0.05);
+  transition: border-color 0.15s var(--atm-out), background 0.15s var(--atm-out);
+}
+.start-search.active { border-color: var(--dlg-accent-line); background: var(--dlg-accent-soft); }
+.ss-glyph { font-size: 17px; color: var(--dlg-fg-2); }
+.ss-hint { font-size: 13.5px; color: var(--dlg-fg-3); }
+/* 真输入框：透明底、无边框，外观仍由 .start-search 那条胶囊负责 */
+.ss-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--dlg-fg);
+  font: inherit;
+  font-size: 13.5px;
+  caret-color: var(--dlg-accent);
+}
+.ss-input::placeholder { color: var(--dlg-fg-3); }
+/* 原生清除按钮样式各平台不一，统一隐藏，用自己的 ✕ */
+.ss-input::-webkit-search-cancel-button,
+.ss-input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+.ss-clear { margin-left: auto; border: 0; background: transparent; color: var(--dlg-fg-3); cursor: pointer; font-size: 13px; }
+
+/* 固定项网格：7 列 × 3 行，格 72 × 88，图标 40 */
+.start-grid-wrap { flex: 1; min-height: 0; position: relative; margin-top: 6px; }
+.start-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 72px);
+  grid-template-rows: repeat(3, 88px);
+  justify-content: center;
+  align-content: start;
+  gap: 0;
+  height: 264px;
+}
+.start-tile {
+  position: relative;
+  width: 72px;
+  height: 88px;
+  border: 0;
+  background: transparent;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: 8px;
+  gap: 7px;
+  cursor: pointer;
+  color: var(--dlg-fg);
+  overflow: hidden;
+  /* 开始菜单格子：EaseOutBack(1.5) 依次出现 */
+  animation: atm-tile-in 250ms var(--atm-back) both;
+  transition: background 115ms var(--atm-out), transform 115ms var(--atm-out);
+}
+.start-tile:hover, .start-tile.sel { background: var(--dlg-surface-solid); transform: translateY(-2px); }
+.start-tile:active { transform: scale(0.94); transition-duration: 90ms; }
+.st-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  font-size: 17px;
+  color: #fff;
+  overflow: hidden;
+  flex: 0 0 40px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+.st-icon img { width: 100%; height: 100%; object-fit: contain; }
+.st-name {
+  font-size: 11.5px;
+  line-height: 15px;
+  text-align: center;
+  max-width: 68px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dlg-fg-2);
+}
+.start-tile.sel .st-name { color: var(--dlg-fg); }
+
+/* 点击涟漪：520ms，透明度按 (1−t)² 衰减 */
+.st-ripple {
+  position: absolute;
+  width: 60px;
+  height: 60px;
+  margin: -30px 0 0 -30px;
+  border-radius: 50%;
+  background: var(--dlg-accent);
+  pointer-events: none;
+  animation: atm-ripple var(--atm-ripple) var(--atm-out) both;
+}
+
+.start-dots { position: absolute; bottom: 2px; left: 0; right: 0; display: flex; justify-content: center; gap: 7px; }
+.sd { width: 6px; height: 6px; border: 0; border-radius: 50%; background: var(--dlg-fg-3); opacity: 0.45; cursor: pointer; padding: 0; transition: opacity 0.15s, transform 0.15s; }
+.sd.on { opacity: 1; background: var(--dlg-accent); transform: scale(1.2); }
+
+/* 搜索结果：行高 52、图标 28 */
+.start-results { flex: 1; min-height: 0; overflow-y: auto; margin-top: 8px; padding-right: 4px; }
+.start-results::-webkit-scrollbar { width: 4px; }
+.start-results::-webkit-scrollbar-thumb { background: var(--dlg-fg-3); border-radius: 2px; }
+.sr-row {
+  width: 100%; height: 52px; border: 0; border-radius: 10px; background: transparent;
+  display: flex; align-items: center; gap: 12px; padding: 0 10px; cursor: pointer; color: var(--dlg-fg);
+  animation: atm-tile-in 250ms var(--atm-back) both;
+  transition: background 115ms var(--atm-out);
+}
+.sr-row:hover, .sr-row.sel { background: var(--dlg-surface-solid); }
+.sr-icon { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; font-size: 12px; color: #fff; overflow: hidden; flex: 0 0 28px; }
+.sr-icon img { width: 100%; height: 100%; object-fit: contain; }
+.sr-name { font-size: 13.5px; text-align: left; }
+.start-empty { padding: 40px 0; text-align: center; font-size: 13px; color: var(--dlg-fg-3); }
+
+/* 下方胶囊：和上面主面板用**同一块黑色玻璃**（基类已给 --dlg-surface + 边框 + 投影），
+   这里只定形状。之前单独调过冷暖白 + 彩虹描边，两块玻璃色差突兀，已撤掉。 */
+.start-shelf {
+  position: relative;
+  width: 560px;
+  height: 66px;
+  border-radius: 33px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px 0 8px;
+}
+
+/* 账户：系统真人头像 + 昵称 */
+.sh-account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 14px 5px 5px;
+  border-radius: 24px;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  transition: background 0.16s var(--atm-out), transform 0.16s var(--atm-out);
+}
+.sh-account:hover { background: rgba(255, 255, 255, 0.12); }
+.sh-account:active { transform: scale(0.97); }
+
+.sh-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  flex: 0 0 38px;
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.22), rgba(150, 172, 216, 0.18));
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+.sh-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sh-initial { font-size: 16px; font-weight: 700; color: rgba(255, 255, 255, 0.9); }
+
+.sh-user {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dlg-fg);
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 右侧功能键：极简细线图标 + 极淡的圆形底盘（黑玻璃上不抢视线） */
+.sh-actions { display: flex; gap: 4px; }
+.sh-btn {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dlg-fg-2);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition:
+    background 0.15s var(--atm-out),
+    color 0.15s var(--atm-out),
+    border-color 0.15s var(--atm-out),
+    transform 0.15s var(--atm-out);
+}
+.sh-btn svg { width: 19px; height: 19px; }
+.sh-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: var(--dlg-fg);
+}
+.sh-btn:active { transform: scale(0.92); }
+
+/* 电源卡：176 宽，浮在胶囊上方（同一套玻璃） */
+.start-power {
+  position: absolute;
+  left: 24px;
+  bottom: 102px;
+  width: 176px;
+  border-radius: 20px;
+  padding: 8px;
+  transform-origin: bottom left;
+  z-index: 5;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.44), rgba(150, 172, 216, 0.34));
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  backdrop-filter: blur(18px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.58);
+  box-shadow:
+    0 12px 28px rgba(46, 60, 100, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+}
+.pw-row {
+  width: 100%; height: 44px; border: 0; border-radius: 12px; background: transparent;
+  display: flex; align-items: center; gap: 12px; padding: 0 12px; cursor: pointer;
+  color: #fff; font-size: 13.5px;
+  text-shadow: 0 1px 2px rgba(18, 28, 54, 0.5);
+  transition: background 115ms var(--atm-out);
+}
+.pw-row:hover { background: rgba(255, 255, 255, 0.24); }
+.pw-glyph { width: 20px; text-align: center; color: #fff; font-size: 15px; }

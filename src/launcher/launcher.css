@@ -22,6 +22,11 @@ body,
    120px 阴影留白）。避免厚白边：边只有 1px 内高光，靠 tint + sheen + 阴影立起来。 */
 .launcher-panel {
   position: relative;
+  /* 统一黑色透明玻璃：钉死玻璃基色，亮色主题下也不变白 */
+  --dlg-glass-rgb: 8, 10, 16;
+  --dlg-fg: rgba(255, 255, 255, 0.94);
+  --dlg-fg-2: rgba(255, 255, 255, 0.7);
+  --dlg-fg-3: rgba(255, 255, 255, 0.42);
   width: calc(100vw - 240px);
   height: calc(100vh - 240px);
   padding: 32px 38px 24px;
@@ -31,10 +36,10 @@ body,
   border-radius: 40px;
   isolation: isolate;
   box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.55),
-    inset 0 1px 0 rgba(255, 255, 255, 0.72),
-    0 20px 56px rgba(8, 18, 38, 0.22),
-    0 6px 16px rgba(8, 18, 38, 0.12);
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 22px 60px rgba(0, 0, 0, 0.42),
+    0 6px 18px rgba(0, 0, 0, 0.24);
 }
 
 /* 只给玻璃层做圆角裁切；面板本身不能裁，否则内容里的弹出菜单会被切边 */
@@ -103,13 +108,63 @@ body,
   flex-direction: column;
 }
 
+/* 标题栏不再承担窗口拖动：只有顶部 .launcher-grab 能拖。
+   之前整块 cursor:move，点标题文字/空白处都变成拖窗口，容易误触。 */
 .launcher-head {
   display: flex;
   align-items: baseline;
   gap: 12px;
   margin-bottom: 16px;
-  cursor: move;
+  cursor: default;
   user-select: none;
+}
+
+/* 顶部拖拽条：面板唯一的可拖动区域（跟 Dock 的 .dock-grab 同一思路）。
+   面板本身 position:relative + pointer-events:auto，条直接挂在面板下，
+   不用改 Rust —— data-tauri-drag-region 由 Tauri 直接处理。 */
+.launcher-grab {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 140px;
+  height: 18px;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  cursor: grab;
+  user-select: none;
+  transition: background 0.15s ease;
+}
+
+.launcher-grab:active {
+  cursor: grabbing;
+}
+
+.launcher-grab > i {
+  display: block;
+  width: 44px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.28);
+  transition:
+    width 0.18s ease,
+    background 0.18s ease;
+}
+
+.launcher-grab:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.launcher-grab:hover > i {
+  width: 56px;
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.launcher-grab:active > i {
+  width: 56px;
+  background: #e8b56d;
 }
 
 .launcher-title {

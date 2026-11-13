@@ -4,16 +4,18 @@
 //! 会让透明 WebView 重绘时闪出系统标题栏（见 dockmenu.rs 的说明）。
 //! 所以照 docktip / dockmenu 的做法，单独开一个隐藏的透明小窗，悬停时定位 + show。
 //!
-//! 收起判定：NOACTIVATE 窗口拿不到「鼠标离开」，所以显示期间起一条 120ms 的
-//! 光标看守线程：光标离开「Dock ∪ 预览」矩形超过 ~450ms 就收起。这样从图标
-//! 移到预览窗里的那一下不会被误关。
+//! 生命周期走 `dock_popup::Popup`（与控制中心同一套）：**不检查 Dock 可见性**。
+//! 以前这里硬写了 `if !dock.is_visible() { hide_now() }`，触底模式 Dock 一收起
+//! 就把预览连带关掉 —— 用户正要去点选窗口，东西没了。现在弹窗自己管自己：
+//! 点击外部 / 光标离开「卡片 ∪ Dock」超过 450ms 才收起，Dock 收不收起与它无关。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+use crate::dock_popup::{Popup, WatchConfig};
 
 pub const LABEL: &str = "dock-preview";
 
@@ -51,9 +53,8 @@ impl Default for PreviewData {
 }
 
 static LAST: LazyLock<Mutex<PreviewData>> = LazyLock::new(|| Mutex::new(PreviewData::default()));
-static SHOWN: AtomicBool = AtomicBool::new(false);
-/// 每次 show 自增；旧看守线程看到代号变化就退出
-static GEN: AtomicU64 = AtomicU64::new(0);
+/// 与控制中心共用同一套弹窗生命周期（独立代数，互不干扰）
+static POPUP: Popup = Popup::new(LABEL, "dock-preview-closed");
 
 pub fn init(app: &AppHandle) {
     if app.get_webview_window(LABEL).is_some() {
@@ -68,8 +69,9 @@ pub fn init(app: &AppHandle) {
         .resizable(false)
         .focused(false)
         .visible(false)
-        // 和提示窗一样不置顶：Dock 在桌面层，普通窗口本来就盖在它上面
-        .always_on_top(false)
+        // 与控制中心一致置顶：触底模式 Dock 收起后预览仍要看得见、点得到，
+        // 不能被别的窗口盖住。NOACTIVATE 由 ensure_tip_window 负责，不抢焦点。
+        .always_on_top(true)
         .inner_size(PREVIEW_W, PREVIEW_H)
         .build();
     match built {
@@ -82,25 +84,9 @@ pub fn init(app: &AppHandle) {
     }
 }
 
-fn hide_now(app: &AppHandle) {
-    if SHOWN.swap(false, Ordering::Relaxed) {
-        eprintln!("[dock-preview] hide");
-    }
-    GEN.fetch_add(1, Ordering::Relaxed);
-    let _ = app.emit_to(LABEL, "dock-preview-closed", ());
-    let Some(w) = app.get_webview_window(LABEL) else {
-        return;
-    };
-    // 先走 tao 的 hide() 清掉内部可见标志，再补一次原始 ShowWindow（同 docktip）
-    let _ = w.hide();
-    if let Ok(h) = w.hwnd() {
-        crate::sys::hide_window(h.0 as isize);
-    }
-}
-
 #[tauri::command]
 pub fn dock_preview_hide(app: AppHandle) {
-    hide_now(&app);
+    POPUP.hide(&app);
 }
 
 /// 预览页首帧主动来取（可能错过 emit）
@@ -159,64 +145,21 @@ pub fn dock_preview_show(app: AppHandle, cx: f64, top: f64, mode: String, group_
     }
     let _ = app.emit_to(LABEL, "dock-preview-data", data);
 
-    SHOWN.store(true, Ordering::Relaxed);
+    let gen = POPUP.open();
     let _ = win.show();
     if let Ok(h) = win.hwnd() {
         crate::sys::ensure_tip_window(h.0 as isize);
     }
-    let gen = GEN.fetch_add(1, Ordering::Relaxed) + 1;
-    watch_cursor(app.clone(), gen, scale);
-}
-
-/// 光标看守：离开 Dock 和预览两个矩形（留 12px 容差）超过 450ms 就收起。
-fn watch_cursor(app: AppHandle, gen: u64, scale: f64) {
-    std::thread::spawn(move || {
-        let pad = (12.0 * scale) as i32;
-        let mut outside_since: Option<Instant> = None;
-        loop {
-            std::thread::sleep(Duration::from_millis(120));
-            if GEN.load(Ordering::Relaxed) != gen || !SHOWN.load(Ordering::Relaxed) {
-                return;
-            }
-            let Some(dock) = app.get_webview_window("dock") else {
-                hide_now(&app);
-                return;
-            };
-            // Dock 被隐藏（切桌面/失焦）时一并收起
-            if !matches!(dock.is_visible(), Ok(true)) {
-                hide_now(&app);
-                return;
-            }
-            let Some(preview) = app.get_webview_window(LABEL) else {
-                hide_now(&app);
-                return;
-            };
-            let (Ok(dpos), Ok(dsize)) = (dock.outer_position(), dock.outer_size()) else {
-                hide_now(&app);
-                return;
-            };
-            let (Ok(ppos), Ok(psize)) = (preview.outer_position(), preview.outer_size()) else {
-                hide_now(&app);
-                return;
-            };
-            let (cx, cy) = crate::sys::cursor_pos();
-            let in_dock = cx >= dpos.x - pad
-                && cx <= dpos.x + dsize.width as i32 + pad
-                && cy >= dpos.y - pad
-                && cy <= dpos.y + dsize.height as i32 + pad;
-            let in_preview = cx >= ppos.x - pad
-                && cx <= ppos.x + psize.width as i32 + pad
-                && cy >= ppos.y - pad
-                && cy <= ppos.y + psize.height as i32 + pad;
-            if in_dock || in_preview {
-                outside_since = None;
-            } else {
-                let since = *outside_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= LEAVE_GRACE {
-                    hide_now(&app);
-                    return;
-                }
-            }
-        }
-    });
+    // NOACTIVATE 窗口没有失焦事件，所以除「点击外部」外再挂一个光标离开计时。
+    // 卡片矩形向外扩 12px（含透明留白也算在内），与旧 watch_cursor 手感一致。
+    POPUP.spawn_watch(
+        app.clone(),
+        gen,
+        WatchConfig {
+            card_inset: -12.0,
+            dock_inset: -12.0,
+            leave_grace: Some(LEAVE_GRACE),
+            scale,
+        },
+    );
 }

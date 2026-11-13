@@ -63,11 +63,15 @@ body,
   --dlg-accent: #b7791f;
   --dlg-accent-line: rgba(183, 121, 31, 0.55);
   --dlg-accent-soft: rgba(183, 121, 31, 0.14);
+  /* 面板统一成黑色透明玻璃：把玻璃基色钉死成近黑，亮色主题下也不变白 */
+  --dlg-glass-rgb: 8, 10, 16;
   /* 窗口比可视面板大一圈：上/左/右 24px、下 18px 透明留白，给玻璃外阴影落脚。
      数值与 DockApp.vue 的 SHADOW_X / SHADOW_TOP / SHADOW_BOTTOM 同步；
      窗口边界不预留的话阴影会被裁成硬边 */
   margin: 24px 24px 18px;
   transition: outline-color 0.15s ease;
+  /* 触底滑出：从窗口最下方弹上来 / 沉下去，easing 与灵动岛一致 */
+  transform-origin: bottom center;
 }
 
 
@@ -251,4 +255,162 @@ body,
   user-select: none;
   -webkit-user-drag: none;
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.26));
+}
+
+/* ---- Atrium 右侧系统区：时钟、铃铛角标 ---- */
+.tile--clock .tile-clock {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  /* 字色由设置里的「时间颜色」给（DockApp 内联 style，默认纯白）。
+     这里只留兜底色 + 一层柔和深影：白字靠它在奶白玻璃上立住，深色字也被这层影衬得更实。 */
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(16, 24, 44, 0.45);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+.tc-time { font-size: 11px; line-height: 14px; font-weight: 600; }
+.tc-date { font-size: 8px; line-height: 10px; opacity: 0.78; }
+
+/* 铃铛磁贴绝不能在这里写 position: relative —— 它与 .tile 同特异性却更靠后，
+   会把 .tile 的 absolute 覆盖掉：磁贴掉回 .strip 的正常流顶部，再被内联的
+   bottom:4px 当作「相对偏移」继续往上推，最终被 .strip 的 overflow:hidden 裁掉，
+   表现就是「通知图标太靠上、跑出 Dock 栏」。
+   .tile 本身已是 absolute，天然就是 .tile-badge 的包含块，不需要额外定位。 */
+.tile-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--dlg-accent);
+  color: #1a1207;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* ---- Dribbble 风格玻璃拟态图标 ----
+ * 半透明磨砂玻璃圆角矩形 + 纯白简约 glyph + 柔和阴影 + 彩虹高光。
+ * 只作用于开始 / 桌面整理 / 托盘 / 状态与控制中心 / 通知五个内置图标；
+ * 真实应用图标、运行区图标和时钟数字保持原样。
+ * 玻璃层是几何固定的伪元素（backdrop-filter 不挂在会随 hover 缩放的 .tile 上），
+ * 父级 .tile 的 transform 动画只做合成层位移，不触发模糊重算。 */
+.dock-glass {
+  position: relative;
+  /* 比磁贴略小，放大动画时卡片之间始终留得住缝 */
+  width: 94%;
+  height: 94%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 26%;
+  color: #fff;
+  isolation: isolate;
+}
+
+.dock-glass::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  /* 冷白磨砂玻璃 + 三处低饱和彩虹光斑 */
+  background:
+    radial-gradient(90% 70% at 10% 4%, rgba(255, 170, 205, 0.34), transparent 62%),
+    radial-gradient(85% 80% at 100% 100%, rgba(135, 190, 255, 0.32), transparent 62%),
+    radial-gradient(60% 55% at 88% 6%, rgba(255, 225, 150, 0.28), transparent 70%),
+    linear-gradient(150deg,
+      rgba(255, 255, 255, 0.58) 0%,
+      rgba(163, 182, 226, 0.36) 50%,
+      rgba(118, 143, 204, 0.44) 100%);
+  -webkit-backdrop-filter: blur(12px) saturate(175%);
+  backdrop-filter: blur(12px) saturate(175%);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 8px 18px rgba(58, 72, 120, 0.17),
+    0 2px 5px rgba(58, 72, 120, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1px 2px rgba(80, 100, 155, 0.16),
+    inset 0 0 12px rgba(70, 90, 150, 0.14);
+  /* 固定尺寸的独立合成层，避免父级 scale 时每帧重算模糊 */
+  transform: translateZ(0);
+  will-change: transform;
+}
+
+/* 彩虹色边缘高光：一圈极细的柔光描边（不是硬边框） */
+.dock-glass::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 2px;
+  background: linear-gradient(135deg,
+    rgba(255, 128, 172, 0.95) 0%,
+    rgba(255, 206, 120, 0.92) 24%,
+    rgba(128, 232, 184, 0.88) 48%,
+    rgba(112, 186, 255, 0.95) 72%,
+    rgba(182, 142, 255, 0.95) 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.9;
+  transition: opacity 0.2s ease;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.dock-glass > svg {
+  position: relative;
+  z-index: 2;
+  width: 56%;
+  height: 56%;
+  color: #fff;
+  /* 白图标靠柔和投影在浅玻璃上立起来 */
+  filter: drop-shadow(0 2px 3px rgba(30, 42, 80, 0.48));
+}
+
+/* 状态圆环是细线图形，48px 下比其他图标更容易糊，单独放大一档 */
+.tile--status .dock-glass > svg {
+  width: 66%;
+  height: 66%;
+}
+
+.tile:hover .dock-glass::after {
+  opacity: 1;
+}
+
+/* 未读角标贴整块磁贴右上角（玻璃卡片是 94% 居中，贴它就会内缩）；
+   .dock-glass 有 isolation:isolate，兄弟节点要给显式 z-index 才压得住卡片 */
+.tile--bell > .tile-badge {
+  top: 0;
+  right: 0;
+  z-index: 6;
+}
+
+
+/* ---- 触底滑出模式的进出动画（由 dock-edge-enter / dock-edge-leave 驱动） ---- */
+.dock-panel.edge-enter {
+  animation: dock-pop 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.dock-panel.edge-leave {
+  animation: dock-sink 0.22s cubic-bezier(0.4, 0, 1, 1) both;
+}
+@keyframes dock-pop {
+  from { transform: translateY(120%); opacity: 0; }
+  to   { transform: translateY(0);    opacity: 1; }
+}
+@keyframes dock-sink {
+  from { transform: translateY(0);    opacity: 1; }
+  to   { transform: translateY(120%); opacity: 0; }
 }

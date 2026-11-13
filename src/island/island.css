@@ -293,26 +293,35 @@ body,
 
 .tabs {
   display: flex;
-  gap: 2px;
+  gap: 4px;
 }
 
+/* tab 变成胶囊：icon + 文字 + 计数 */
 .tabs button {
   display: flex;
   align-items: center;
   gap: 5px;
   height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
   color: var(--fg-2);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+  transition: background 0.14s var(--atm-out), color 0.14s var(--atm-out), border-color 0.14s var(--atm-out);
+}
+
+.tabs button svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 
 .tabs button:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--fg);
 }
 
 .island.light .tabs button:hover {
@@ -321,6 +330,7 @@ body,
 
 .tabs button.on {
   background: var(--accent-soft);
+  border-color: rgba(232, 181, 109, 0.35);
   color: var(--accent-2);
 }
 
@@ -341,34 +351,80 @@ body,
 .head-actions {
   margin-left: auto;
   display: flex;
-  gap: 2px;
+  gap: 5px;
 }
 
+/* 右上角每个按钮独享一个圆形底盘，给出「可点」的立体感 */
 .head-actions button {
-  width: 26px;
-  height: 26px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.12);
   color: var(--fg-2);
   font: inherit;
   font-size: 13px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
   cursor: pointer;
+  transition:
+    background 0.14s var(--atm-out),
+    color 0.14s var(--atm-out),
+    border-color 0.14s var(--atm-out),
+    transform 0.14s var(--atm-out);
 }
 
+.head-actions button svg { width: 15px; height: 15px; }
+
 .head-actions button:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.18);
+  border-color: var(--line-strong);
   color: var(--fg);
+  transform: translateY(-1px);
+}
+
+.head-actions button:active {
+  transform: scale(0.92);
+}
+
+.island.light .head-actions button {
+  background: rgba(20, 20, 30, 0.05);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    inset 0 -1px 2px rgba(20, 20, 30, 0.06);
 }
 
 .island.light .head-actions button:hover {
-  background: rgba(20, 20, 30, 0.06);
+  background: rgba(20, 20, 30, 0.11);
 }
 
+/* 主内容：装进一个大胶囊卡，与岛体分层（外岛更深、内卡略亮 + 顶部高光 + 底部内阴影） */
 .body {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  margin: 0 12px 12px;
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--line);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    inset 0 -10px 22px rgba(0, 0, 0, 0.18);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+.island.light .body {
+  background: rgba(20, 20, 30, 0.035);
+  border-color: rgba(20, 20, 30, 0.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    inset 0 -10px 22px rgba(20, 20, 30, 0.05);
 }
 
 .page {
@@ -376,7 +432,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 12px 14px;
 }
 
 .add-row {
@@ -445,8 +501,225 @@ ul {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
   padding-right: 2px;
+}
+
+/* ---- 剪贴板：全部/收藏 分段 + 行胶囊 + 右侧操作胶囊 ---- */
+.clip-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.clip-tabs {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+}
+
+.island.light .clip-tabs {
+  background: rgba(20, 20, 30, 0.05);
+}
+
+.clip-tabs button {
+  height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg-3);
+  font-size: 12px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  transition: background 0.14s var(--atm-out), color 0.14s var(--atm-out);
+}
+
+.clip-tabs button em {
+  font-style: normal;
+  font-size: 10.5px;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+.clip-tabs button.on {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--fg);
+}
+
+.island.light .clip-tabs button.on {
+  background: rgba(20, 20, 30, 0.1);
+}
+
+.clip-bar input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--fg);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.island.light .clip-bar input {
+  background: rgba(255, 255, 255, 0.6);
+}
+
+.clip-bar input:focus {
+  border-color: var(--accent);
+}
+
+.clip-bar input::placeholder {
+  color: var(--fg-3);
+}
+
+.clip-clear {
+  height: 30px;
+  padding: 0 12px;
+  flex: none;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--fg-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.14s var(--atm-out), color 0.14s var(--atm-out);
+}
+
+.clip-clear:hover {
+  background: rgba(248, 113, 113, 0.16);
+  color: #f87171;
+}
+
+/* 每条内容 = 一个行胶囊 */
+.clip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  transition: background 0.14s var(--atm-out), border-color 0.14s var(--atm-out);
+}
+
+.island.light .clip-row {
+  background: rgba(20, 20, 30, 0.045);
+  border-color: rgba(20, 20, 30, 0.06);
+}
+
+.clip-row:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.island.light .clip-row:hover {
+  background: rgba(20, 20, 30, 0.08);
+}
+
+.clip-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.clip-main img {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 9px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+}
+
+.clip-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clip-time {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 右侧三个操作：icon + 文字的小胶囊 */
+.clip-acts {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+
+.clip-act {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--fg-2);
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 0.14s var(--atm-out),
+    color 0.14s var(--atm-out),
+    border-color 0.14s var(--atm-out);
+}
+
+.island.light .clip-act {
+  background: rgba(20, 20, 30, 0.05);
+}
+
+.clip-act svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.clip-act:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--fg);
+}
+
+.island.light .clip-act:hover {
+  background: rgba(20, 20, 30, 0.1);
+}
+
+.clip-act.on {
+  color: var(--accent);
+  border-color: rgba(232, 181, 109, 0.5);
+  background: rgba(232, 181, 109, 0.14);
+}
+
+.clip-act.danger:hover {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.14);
 }
 
 .todos::-webkit-scrollbar,
@@ -1126,4 +1399,142 @@ ul {
 
 .msg-main {
   cursor: pointer;
+}
+
+/* ---- 随记页（灵动岛）---------------------------------------------------
+ * 复用 .clips 滚动容器 / .clip-row 行 / .clip-act 操作胶囊，
+ * 只补正文预览与 contenteditable 编辑器。
+ * 五个 tab 时略收紧胶囊，避免 700px 岛体里把右侧 head-actions 挤出。 */
+.tabs {
+  gap: 3px;
+}
+
+.tabs button {
+  padding: 0 9px;
+}
+
+.memo-count {
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+.memo-add {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--fg-2);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s var(--atm-out), color 0.14s var(--atm-out);
+}
+
+.memo-add:hover {
+  background: var(--accent-soft);
+  color: var(--accent-2);
+}
+
+.island.light .memo-add {
+  background: rgba(20, 20, 30, 0.05);
+}
+
+.island.light .memo-add:hover {
+  background: rgba(183, 121, 31, 0.12);
+}
+
+.memo-row {
+  align-items: center;
+}
+
+.memo-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: text;
+}
+
+.memo-pin {
+  flex: none;
+  font-size: 10px;
+  color: var(--accent);
+}
+
+.memo-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--fg-2);
+}
+
+.memo-time {
+  flex: none;
+  font-size: 10px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.memo-edit-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.memo-editor {
+  min-height: 72px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  outline: none;
+  user-select: text;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.memo-editor:focus {
+  border-color: rgba(232, 181, 109, 0.5);
+}
+
+.memo-editor::-webkit-scrollbar {
+  width: 6px;
+}
+
+.memo-editor::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.island.light .memo-editor {
+  background: rgba(20, 20, 30, 0.035);
+  border-color: rgba(20, 20, 30, 0.12);
+}
+
+.memo-edit-wrap > .clip-act {
+  align-self: flex-end;
 }

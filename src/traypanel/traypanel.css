@@ -1,0 +1,71 @@
+/* 系统托盘面板 —— Atrium `ui/tray_panel.cpp` 的布局常量：
+ * kCell=40 / kIcon=20 / kSplit=14 / kFooterH=24 / kStaggerMs=14 / kRippleMs=520。
+ * 玻璃沿用 PaneDesk 的 --dlg-* 令牌，不引入液态玻璃。 */
+* { box-sizing: border-box; }
+html, body, #traypanel-app { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
+body { font-family: 'MiSans', 'Segoe UI Variable Text', 'Microsoft YaHei', sans-serif; -webkit-user-select: none; user-select: none; }
+
+.tp-stage { position: fixed; inset: 0; padding: 24px; display: flex; align-items: flex-end; justify-content: flex-end; pointer-events: none; }
+.tp-stage > * { pointer-events: auto; }
+
+.tp-card {
+  width: max-content;
+  min-width: 224px;
+  max-width: 100%;
+  border-radius: 22px;
+  padding: 14px;
+  background: var(--dlg-surface);
+  -webkit-backdrop-filter: blur(var(--dlg-blur));
+  backdrop-filter: blur(var(--dlg-blur));
+  border: 1px solid var(--dlg-border);
+  box-shadow: var(--dlg-shadow);
+  color: var(--dlg-fg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transform-origin: bottom right;
+}
+
+.tp-grid { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; min-height: 44px; }
+.tp-row { display: flex; justify-content: center; gap: 4px; }
+.tp-empty { height: 40px; line-height: 40px; padding: 0 8px; font-size: 12.5px; color: var(--dlg-fg-3); text-align: center; }
+
+.tp-cell {
+  position: relative;
+  width: 40px; height: 40px; flex: 0 0 40px;
+  border: 0; border-radius: 10px; background: transparent;
+  display: grid; place-items: center; cursor: pointer; padding: 0;
+  overflow: hidden;
+  animation: atm-tile-in 240ms var(--atm-back) both;
+  transition: background 115ms var(--atm-out), transform 115ms var(--atm-out);
+}
+.tp-cell.on { background: color-mix(in srgb, var(--dlg-fg) 12%, transparent); }
+.tp-cell.pressed { background: var(--dlg-surface-solid); transform: scale(0.9); }
+.tp-cell.rippling::after {
+  content: '';
+  position: absolute;
+  left: var(--rx, 20px); top: var(--ry, 20px);
+  width: 8px; height: 8px; margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.55);
+  pointer-events: none;
+  animation: atm-ripple 520ms ease-out forwards;
+}
+
+.tp-icon { width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; color: var(--dlg-fg); font-size: 10px; overflow: hidden; }
+.tp-icon.blank { background: color-mix(in srgb, var(--dlg-fg) 22%, transparent); }
+.tp-icon img { width: 100%; height: 100%; object-fit: contain; }
+
+.tp-divider { height: 1px; margin: 14px 4px 0; background: var(--dlg-border); }
+.tp-foot { height: 24px; margin-top: 14px; display: flex; align-items: center; gap: 10px; }
+.tp-name {
+  flex: 1; min-width: 0; font-size: 12px; color: var(--dlg-fg-3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px;
+}
+.tp-system {
+  flex: 0 0 auto; height: 24px; padding: 0 10px;
+  border: 1px solid var(--dlg-border); border-radius: 12px;
+  background: transparent; color: var(--dlg-fg-2); font-size: 11.5px; cursor: pointer;
+  transition: background 115ms var(--atm-out), color 115ms var(--atm-out);
+}
+.tp-system:hover { background: var(--dlg-surface-solid); color: var(--dlg-fg); }

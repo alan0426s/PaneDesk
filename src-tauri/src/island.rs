@@ -501,13 +501,8 @@ pub fn island_save_position(app: AppHandle) {
 /// 打开设置页并切到「灵动岛」
 #[tauri::command]
 pub fn island_open_settings(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        if let Ok(hwnd) = w.hwnd() {
-            crate::sys::restore_if_minimized(hwnd.0 as isize);
-        }
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
+    // 岛是 always_on_top 的无激活窗口，必须走统一前台逻辑，否则设置窗会被压在下面
+    crate::commands::focus_main_window(&app);
     let _ = app.emit("app-open-settings", "island");
     set_mode(&app, Mode::Collapsed);
 }

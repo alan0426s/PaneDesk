@@ -540,15 +540,21 @@ onBeforeUnmount(() => {
     @contextmenu.prevent
   >
     <div class="memo-card">
+      <!-- 拖拽条：整张便签只有顶部这 9px 能拖，头部其余区域留给按钮 -->
+      <div
+        class="memo-grab"
+        title="按住拖动随记"
+        @pointerdown="onHeadDown"
+        @pointermove="onHeadMove"
+        @pointerup="onHeadUp"
+        @pointercancel="onHeadUp"
+      >
+        <i />
+      </div>
+
       <!-- ==================== 列表页 ==================== -->
       <template v-if="!currentId">
-        <div
-          class="memo-head"
-          @pointerdown="onHeadDown"
-          @pointermove="onHeadMove"
-          @pointerup="onHeadUp"
-          @pointercancel="onHeadUp"
-        >
+        <div class="memo-head">
           <span class="memo-dot"></span>
           <span class="memo-title">随记</span>
           <span class="memo-count">{{ notes.length }}</span>
@@ -629,13 +635,7 @@ onBeforeUnmount(() => {
 
       <!-- ==================== 详情页 ==================== -->
       <template v-else>
-        <div
-          class="memo-head memo-detail-head"
-          @pointerdown="onHeadDown"
-          @pointermove="onHeadMove"
-          @pointerup="onHeadUp"
-          @pointercancel="onHeadUp"
-        >
+        <div class="memo-head memo-detail-head">
           <button class="memo-iconbtn" title="返回列表" @pointerdown.stop @click.stop="back">&#xE72B;</button>
           <button
             class="memo-iconbtn"

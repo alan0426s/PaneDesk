@@ -31,6 +31,8 @@ export interface WbTodo {
   text: string
   done: boolean
   time: string
+  /** 归属日期 `YYYY-MM-DD`；空/缺省 = 老数据，一律当「今天」 */
+  date?: string
 }
 
 export interface WbSettings {

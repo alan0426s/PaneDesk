@@ -34,70 +34,33 @@ async function onTheme(v: unknown) {
   message.success(t === 'dark' ? '已切换到暗色主题' : '已切换到亮色主题')
 }
 
-/* ---------------- 任务栏透明 ----------------
- * 对 Shell_TrayWnd 注入 AccentPolicy（未文档化 API，见 src-tauri/src/taskbar.rs）。
- * 不写注册表：Win11 忽略 TaskbarAcrylicOpacity，且注册表方案要重启 explorer，
- * 那会重建 DefView 把所有挂件的 owner 弄丢。 */
-const taskbarOn = ref(false)
-const taskbarOpacity = ref(12)
-let tbTimer: number | undefined
+/* ---------------- 关闭系统默认任务栏 ----------------
+ * `ShowWindow(SW_HIDE)` 掉 Shell_TrayWnd / Shell_SecondaryTrayWnd（见 src-tauri/src/taskbar.rs）。
+ * 不改注册表、不动 SHAppBar 注册：explorer 重启、退出 PaneDesk 都会自动复原，
+ * 所以是可逆的；但藏起来期间用户没有别的入口能把任务栏叫回来，
+ * 关掉这个开关是唯一必须保留的出口。 */
+const taskbarHidden = ref(false)
 
 async function loadTaskbar() {
   try {
-    const s = await invoke<{ transparent: boolean; opacity: number }>('taskbar_state')
-    taskbarOn.value = !!s?.transparent
-    taskbarOpacity.value = s?.opacity ?? 12
+    taskbarHidden.value = !!(await invoke<boolean>('taskbar_hidden_state'))
   } catch (e) {
     console.error('[settings] load taskbar state failed', e)
   }
 }
 
 async function onTaskbarToggle(v: boolean) {
-  taskbarOn.value = v
+  taskbarHidden.value = v
   try {
-    await invoke('set_taskbar_transparency', { enabled: v })
-    message.success(v ? '任务栏已透明' : '任务栏已恢复默认')
+    await invoke('set_hide_taskbar', { hidden: v })
+    message.success(v ? '系统任务栏已关闭，Dock 顶替它' : '系统任务栏已恢复')
   } catch (e) {
+    taskbarHidden.value = !v
     message.error(String(e))
   }
 }
 
-/** 拖滑杆：本地立刻反映，停 140ms 再落盘 + 应用（和格子外观一个节奏） */
-function onTaskbarOpacity(v: number) {
-  taskbarOpacity.value = v
-  window.clearTimeout(tbTimer)
-  tbTimer = window.setTimeout(() => void invoke('set_taskbar_opacity', { opacity: v }), 140)
-}
 
-/* ---------------- 桌面托盘组件（AirDeck 式独立挂件） ----------------
- * Rust 侧把 Shell_TrayWnd 的通知区剪成圆角药丸，搬到一个 530×100 的独立透明窗口里；
- * 组件可以拖动、右键有组件菜单。关闭 / 退出 / 强杀后下次启动自愈都会还原任务栏。 */
-const nativeTrayOn = ref(false)
-const nativeTrayBusy = ref(false)
-let unlistenNativeTray: (() => void) | undefined
-
-async function loadNativeTray() {
-  try {
-    const s = await invoke<{ enabled: boolean }>('native_tray_status')
-    nativeTrayOn.value = !!s?.enabled
-  } catch (e) {
-    console.error('[settings] load native tray state failed', e)
-  }
-}
-
-async function onNativeTrayToggle(v: boolean) {
-  nativeTrayBusy.value = true
-  try {
-    await invoke('set_native_tray', { enabled: v })
-    nativeTrayOn.value = v
-    message.success(v ? '已接管系统托盘' : '系统任务栏已还原')
-  } catch (e) {
-    message.error(String(e))
-    await loadNativeTray()
-  } finally {
-    nativeTrayBusy.value = false
-  }
-}
 
 /* ---------------- 桌面时钟挂件 ----------------
  * 界面/农历算法移植自 DesktopClock（MIT）。开关走 clock.json，开即建窗、关即关窗。 */
@@ -462,14 +425,6 @@ onMounted(async () => {
   } catch (e) {
     console.error('[settings] listen desktop-icons-changed failed', e)
   }
-  // Dock 的托盘选项菜单也能关掉接管，设置页开关要跟着同步
-  try {
-    unlistenNativeTray = await listen<{ enabled: boolean }>('native-tray-status', (e) => {
-      nativeTrayOn.value = !!e.payload?.enabled
-    })
-  } catch (e) {
-    console.error('[settings] listen native-tray-status failed', e)
-  }
   await Promise.all([
     loadTheme(),
     loadAutostart(),
@@ -480,7 +435,6 @@ onMounted(async () => {
     checkCalcShortcut(),
     loadClock(),
     loadTaskbar(),
-    loadNativeTray(),
     loadTrash(),
   ])
   // 预填城市候选，点开下拉就能选
@@ -489,7 +443,6 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unlistenIcons?.()
-  unlistenNativeTray?.()
   window.clearTimeout(trashSizeTimer)
 })
 </script>
@@ -520,45 +473,15 @@ onUnmounted(() => {
       </SettingsRow>
 
       <SettingsRow
-        title="任务栏透明"
-        subtitle="让 Windows 任务栏变透明，图标直接浮在桌面上。仅支持 Windows 11。"
+        title="关闭系统默认任务栏"
+        subtitle="隐藏 Windows 底部任务栏，由 Dock 顶替。explorer 重启或退出 PaneDesk 会自动恢复。"
       >
         <template #lead>
           <span class="g-lead">▤</span>
         </template>
-        <a-switch :checked="taskbarOn" @change="(v: boolean) => onTaskbarToggle(v)" />
+        <a-switch :checked="taskbarHidden" @change="(v: boolean) => onTaskbarToggle(v)" />
       </SettingsRow>
 
-      <SettingsRow
-        v-if="taskbarOn"
-        title="任务栏不透明度"
-        :subtitle="`当前 ${Math.round(taskbarOpacity)}% —— 0% 完全透明，100% 接近系统默认`"
-      >
-        <template #lead>
-          <span class="g-lead">◐</span>
-        </template>
-        <ValueSlider
-          :value="taskbarOpacity"
-          :min="0"
-          :max="100"
-          :step="1"
-          @update:value="onTaskbarOpacity"
-        />
-      </SettingsRow>
-
-      <SettingsRow
-        title="桌面托盘组件（可拖动）"
-        subtitle="独立悬浮的圆角玻璃托盘，可拖到桌面任意位置；图标、右键菜单、^ 溢出、音量与时钟全是系统原生。关闭或退出即还原任务栏。"
-      >
-        <template #lead>
-          <span class="g-lead">◧</span>
-        </template>
-        <a-switch
-          :checked="nativeTrayOn"
-          :loading="nativeTrayBusy"
-          @change="(v: boolean) => onNativeTrayToggle(v)"
-        />
-      </SettingsRow>
     </SettingsSection>
 
     <SettingsSection title="系统" desc="开机行为与桌面元素控制。">

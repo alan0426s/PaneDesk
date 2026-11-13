@@ -136,13 +136,7 @@ pub fn pay_widget_save_pos(app: AppHandle, x: f64, y: f64) -> Result<(), String>
 /// 走同一条 `app-open-settings` 广播，前端 App.vue 收到就是切页，不需要新通道。
 #[tauri::command]
 pub fn pay_widget_open_settings(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        if let Ok(hwnd) = w.hwnd() {
-            crate::sys::restore_if_minimized(hwnd.0 as isize);
-        }
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
+    crate::commands::focus_main_window(&app);
     if let Err(e) = app.emit("app-open-settings", "incentive") {
         eprintln!("[pay-widget] emit app-open-settings failed: {e}");
     }

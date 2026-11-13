@@ -27,7 +27,9 @@ const query = ref('')
  * 选中项左侧有一条强调色竖条。
  */
 const navItems = [
-  { key: 'workbench', label: '工作台', icon: '🌌' },
+  // 工作台先整体停用（用户要求：不渲染任何工作台相关入口）。
+  // 恢复时把这一行和 pageMap 里的 workbench 一起放开即可。
+  // { key: 'workbench', label: '工作台', icon: '🌌' },
   { key: 'incentive', label: '工作激励', icon: '🎯' },
   { key: 'island', label: '灵动岛', icon: '🏝️' },
   { key: 'dock', label: 'Dock 设置', icon: '🧩' },
@@ -95,7 +97,8 @@ const currentLabel = computed(
  * 每次切页都重新挂载会明显卡一下；KeepAlive 缓存后再次切回是瞬时的。
  */
 const pageMap: Record<string, Component> = {
-  workbench: WorkbenchSettings,
+  // 工作台整体停用，见 navItems 里的说明
+  // workbench: WorkbenchSettings,
   incentive: IncentiveSettings,
   island: IslandSettings,
   dock: DockSettings,
@@ -555,6 +558,13 @@ onUnmounted(() => {
   flex-direction: column;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+/* 关键：flex column 的子项默认会被压缩 —— 子菜单一展开，容器装不下时
+   每个 nav-item 先被压扁（表现为「下面的菜单挤在一起」），永远轮不到滚动。
+   全部禁止收缩，装不下才会真正出滚动条。 */
+.nav-inner > * {
+  flex-shrink: 0;
 }
 
 .nav-hint {

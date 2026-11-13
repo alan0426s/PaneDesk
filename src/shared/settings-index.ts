@@ -95,6 +95,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     subtitle: '粘贴对方票据，本机自动开好对应端口的入口',
     keywords: ['tunnel', 'join', '进房间', '加入', '连接', '票据', 'ticket', '联机'],
   },
+  /* 工作台整体停用（用户要求不渲染任何工作台功能），恢复时删掉整段注释
   // ---------------- 工作台 ----------------
   {
     page: 'workbench',
@@ -192,6 +193,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     subtitle: '下一个节日与倒计时',
     keywords: ['festival', '节日', '提醒', '倒计时'],
   },
+  */
 
   // ---------------- 设置 · 外观 ----------------
   {
@@ -206,17 +208,11 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     page: 'settings',
     pageLabel: '通用',
     section: '外观',
-    title: '任务栏透明',
-    subtitle: '让 Windows 任务栏变透明（仅 Win11，实时生效无需重启）',
-    keywords: ['taskbar', 'transparent', '任务栏', '透明', '底栏', 'windows'],
-  },
-  {
-    page: 'settings',
-    pageLabel: '通用',
-    section: '外观',
-    title: '任务栏不透明度',
-    subtitle: '0% 完全透明，100% 接近系统默认',
-    keywords: ['taskbar', 'opacity', '任务栏', '不透明', '透明度', '滑杆'],
+    title: '关闭系统默认任务栏',
+    subtitle: '隐藏 Windows 底部任务栏，由 Dock 顶替；退出 PaneDesk 自动恢复',
+    keywords: [
+      'taskbar', 'hide', '任务栏', '隐藏', '关闭', '底栏', 'windows', 'dock', '代替',
+    ],
   },
   {
     page: 'settings',
@@ -678,6 +674,22 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   {
     page: 'dock',
     pageLabel: 'Dock 设置',
+    section: 'Dock 模式',
+    title: 'Dock 置顶',
+    subtitle: '拖拽模式下让 Dock 盖在其他窗口上；控制中心里也有同一个开关',
+    keywords: ['dock', 'top', 'topmost', '置顶', '最上层', '盖住', '层级', '控制中心'],
+  },
+  {
+    page: 'dock',
+    pageLabel: 'Dock 设置',
+    section: 'Dock 模式',
+    title: '收起延迟',
+    subtitle: '触底滑出时鼠标移出 Dock 后延迟多久才收起，默认 500ms',
+    keywords: ['dock', 'edge', 'delay', '延迟', '收起', '缩回', '触底', '多窗口', '预览'],
+  },
+  {
+    page: 'dock',
+    pageLabel: 'Dock 设置',
     section: '外观',
     title: '图标大小',
     subtitle: 'Dock 图标的基准边长',
@@ -714,6 +726,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     title: '玻璃透明度',
     subtitle: '越高越透，0 为纯白实心',
     keywords: ['glass', 'transparency', '模糊', '磨砂', '透明', '透明度', '玻璃', '毛玻璃'],
+  },
+  {
+    page: 'dock',
+    pageLabel: 'Dock 设置',
+    section: '外观',
+    title: '时间颜色',
+    subtitle: 'Dock 右侧时钟数字的颜色，默认纯白',
+    keywords: ['clock', 'time', '时间', '时钟', '颜色', '字色', '白色', 'clockcolor', 'dock'],
   },
   {
     page: 'dock',

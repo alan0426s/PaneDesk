@@ -347,7 +347,7 @@ const canReveal = computed(() => {
 
 // 菜单固定定位；格子窗口很小，坐标夹在窗口内，避免被窗口边缘裁掉
 const TILE_MENU_W = 168
-const TILE_MENU_H = 76
+const TILE_MENU_H = 116
 
 function onTileContext(e: MouseEvent, i: number) {
   menuOpen.value = false
@@ -368,6 +368,41 @@ function deleteFromMenu() {
   const i = tileMenu.value?.index
   closeTileMenu()
   if (i != null) void removeItem(i)
+}
+
+/** 删除文件：把磁贴指向的真实文件/文件夹丢进回收站，成功后顺手移除磁贴。
+ *  两段式确认（第一次点变成「再点一次」），避免误删。 */
+const deleteFileLabel = ref('删除文件')
+let deleteFileArmed = false
+let deleteFileTimer = 0
+
+async function deleteFileFromMenu() {
+  const t = menuTile.value
+  const i = tileMenu.value?.index
+  if (!t || i == null) return
+  const target = targetOf(t)
+  if (!target || t.kind === 'web') return
+  if (!deleteFileArmed) {
+    deleteFileArmed = true
+    deleteFileLabel.value = '再点一次删除文件'
+    window.clearTimeout(deleteFileTimer)
+    deleteFileTimer = window.setTimeout(() => {
+      deleteFileArmed = false
+      deleteFileLabel.value = '删除文件'
+    }, 3000)
+    return
+  }
+  window.clearTimeout(deleteFileTimer)
+  deleteFileArmed = false
+  deleteFileLabel.value = '删除文件'
+  closeTileMenu()
+  try {
+    // 磁贴由 Rust 的 trash_delete 统一按路径清理并广播 cell-items-changed；
+    // 这里再按 index removeItem 会抢同一个下标、删错相邻磁贴。
+    await invoke('trash_delete', { paths: [target] })
+  } catch (e) {
+    console.error('[cell] delete file failed', e)
+  }
 }
 
 async function revealFromMenu() {
@@ -711,7 +746,10 @@ onBeforeUnmount(() => {
         <button v-if="canReveal" class="m-item" @click="revealFromMenu">
           打开文件所在位置
         </button>
-        <button class="m-item danger" @click="deleteFromMenu">删除</button>
+        <button class="m-item danger" @click="deleteFromMenu">删除磁贴</button>
+        <button v-if="canReveal" class="m-item danger" @click="deleteFileFromMenu">
+          {{ deleteFileLabel }}
+        </button>
       </div>
     </Teleport>
   </div>

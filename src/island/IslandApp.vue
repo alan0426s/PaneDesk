@@ -7,7 +7,7 @@
  * - 翻译：island_translate 把剪贴板文本填进翻译窗口
  * 展开/收起由 Rust 的命中测试与光标看守配合；点到别处 Rust 会广播 island-mode。
  */
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { winListen } from '@/shared/events'
@@ -62,10 +62,22 @@ const cfg = ref<IslandSettings>({
 const hidden = ref(true)
 const ready = ref(false)
 const expanded = ref(false)
-const page = ref<'todo' | 'clip' | 'msg' | 'music'>('todo')
+const page = ref<'todo' | 'clip' | 'msg' | 'music' | 'memo'>('todo')
 
 /* ---------------- 待办（工作台同一份） ---------------- */
 const todos = ref<WbTodo[]>([])
+
+/** 灵动岛只关心「今天」的待办（前后 3 天那些在桌面待办格子里看） */
+const todayKey = (() => {
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+})()
+const todayTodos = computed(() =>
+  todos.value
+    .filter((t) => (t.date || todayKey) === todayKey)
+    .sort((a, b) => Number(a.done) - Number(b.done) || a.time.localeCompare(b.time)),
+)
 const draft = ref('')
 
 async function loadTodos() {
@@ -77,9 +89,14 @@ async function loadTodos() {
   }
 }
 
-function saveTodos(next: WbTodo[]) {
-  todos.value = next
-  void invoke('save_workbench_todos', { todos: next }).catch(() => {})
+/* 待办增删改一律走细粒度命令：Rust 侧读改写 + 广播全量，
+   桌面格子/设置页/灵动岛同时开着也不会互相覆盖。返回的就是新列表。 */
+async function applyTodos(p: Promise<WbTodo[]>) {
+  try {
+    todos.value = await p
+  } catch (e) {
+    console.error('[island] todo failed', e)
+  }
 }
 
 function onEnter(e: KeyboardEvent) {
@@ -94,24 +111,182 @@ function addTodo() {
   const d = new Date()
   const pad = (n: number) => String(n).padStart(2, '0')
   draft.value = ''
-  saveTodos([
-    ...todos.value,
-    {
-      id: `${d.getTime()}-${Math.random().toString(36).slice(2, 7)}`,
+  void applyTodos(
+    invoke<WbTodo[]>('todo_add', {
+      date: todayKey,
       text,
-      done: false,
       time: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
-    },
-  ])
+    }),
+  )
 }
 
 function toggleTodo(t: WbTodo) {
-  saveTodos(todos.value.map((x) => (x.id === t.id ? { ...x, done: !x.done } : x)))
+  void applyTodos(invoke<WbTodo[]>(`todo_toggle`, { id: t.id }))
 }
 
 function removeTodo(t: WbTodo) {
-  saveTodos(todos.value.filter((x) => x.id !== t.id))
+  void applyTodos(invoke<WbTodo[]>(`todo_remove`, { id: t.id }))
 }
+
+/* ---------------- 随记（与桌面随记面板共用 memos.json） ----------------
+ * 全部走细粒度命令（list / create / save / delete / pin），绝不整表覆盖 ——
+ * 桌面随记面板、设置页、灵动岛同时开着也不会互相冲掉。
+ * 注意 Rust 的 save_note_content 故意不广播（防抖写入会打断正在编辑的面板），
+ * 所以每次切到随记页都重新拉一次；其它端的增删改靠 memo-notes-changed 广播。
+ */
+interface MemoNote {
+  id: string
+  content: string
+  pinned: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+const memos = ref<MemoNote[]>([])
+const memoEditingId = ref<string | null>(null)
+let memoTimer = 0
+/** 缓存编辑器节点：切 tab 时 DOM 会被卸载，querySelector 拿不到会丢最后几个字 */
+let memoEditorNode: HTMLElement | null = null
+
+/** 富文本 HTML → 纯文本预览（与 MemoApp.vue 的 plain() 同一套规则） */
+function plainMemo(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\n{2,}/g, '\n')
+    .trim()
+}
+
+const orderedMemos = computed(() =>
+  [...memos.value].sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+    return b.updatedAt - a.updatedAt
+  }),
+)
+
+async function loadMemos() {
+  try {
+    memos.value = await invoke<MemoNote[]>('list_notes')
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+
+function memoPreview(n: MemoNote) {
+  return plainMemo(n.content) || '空白随记'
+}
+
+/** 同一时刻只有一条在编辑，优先用缓存节点（v-for 里的 template ref 会变数组） */
+function memoEditorEl(): HTMLElement | null {
+  return memoEditorNode ?? document.querySelector<HTMLElement>('.memo-editor')
+}
+
+async function flushMemo() {
+  window.clearTimeout(memoTimer)
+  const id = memoEditingId.value
+  const el = memoEditorEl()
+  if (!id || !el) return
+  const html = el.innerHTML
+  const n = memos.value.find((x) => x.id === id)
+  if (!n || n.content === html) return
+  n.content = html
+  n.updatedAt = Date.now()
+  try {
+    await invoke('save_note_content', { id, content: html })
+  } catch (e) {
+    console.error('[island] save memo failed', e)
+  }
+}
+
+function onMemoInput() {
+  window.clearTimeout(memoTimer)
+  memoTimer = window.setTimeout(() => void flushMemo(), 600)
+}
+
+async function startMemoEdit(n: MemoNote) {
+  await flushMemo()
+  memoEditingId.value = n.id
+  await nextTick()
+  const el = memoEditorEl()
+  if (!el) return
+  memoEditorNode = el
+  el.innerHTML = n.content
+  el.focus()
+  const sel = window.getSelection()
+  const range = document.createRange()
+  range.selectNodeContents(el)
+  range.collapse(false)
+  sel?.removeAllRanges()
+  sel?.addRange(range)
+}
+
+/** 退出编辑：先落盘，空随记直接丢掉（与桌面面板一致，不堆空条目） */
+async function doneMemoEdit() {
+  const id = memoEditingId.value
+  await flushMemo()
+  memoEditorNode = null
+  memoEditingId.value = null
+  const n = memos.value.find((x) => x.id === id)
+  if (n && !plainMemo(n.content).trim()) {
+    try {
+      await invoke('delete_note', { id })
+      memos.value = memos.value.filter((x) => x.id !== id)
+    } catch (e) {
+      console.error('[island] drop empty memo failed', e)
+    }
+  }
+}
+
+async function addMemo() {
+  if (memoEditingId.value) await doneMemoEdit()
+  try {
+    const n = await invoke<MemoNote>('create_note')
+    memos.value.unshift(n)
+    await startMemoEdit(n)
+  } catch (e) {
+    console.error('[island] create memo failed', e)
+  }
+}
+
+async function pinMemo(n: MemoNote) {
+  const next = !n.pinned
+  try {
+    await invoke('pin_note', { id: n.id, pinned: next })
+    n.pinned = next
+  } catch (e) {
+    console.error('[island] pin memo failed', e)
+  }
+}
+
+async function delMemo(n: MemoNote) {
+  if (memoEditingId.value === n.id) {
+    window.clearTimeout(memoTimer)
+    memoEditingId.value = null
+  }
+  try {
+    await invoke('delete_note', { id: n.id })
+    memos.value = memos.value.filter((x) => x.id !== n.id)
+  } catch (e) {
+    console.error('[island] delete memo failed', e)
+  }
+}
+
+async function copyMemo(n: MemoNote) {
+  const text = plainMemo(n.content)
+  if (!text) return
+  await invoke('copy_text', { text }).catch(() => {})
+}
+
+// save_note_content 不广播，切进随记页时补一次全量刷新
+watch(page, (v) => {
+  if (v === 'memo') void loadMemos()
+  else void doneMemoEdit() // 切走前落盘，并清掉编辑态（空随记一并丢弃）
+})
 
 /* ---------------- 剪贴板 ---------------- */
 const clips = ref<ClipItem[]>([])
@@ -129,6 +304,13 @@ const filteredClips = computed(() => {
     i.kind === 'image' ? '图片 image'.includes(q) : i.text.toLowerCase().includes(q),
   )
 })
+
+/** 剪贴板两个板块：全部 / 收藏 */
+const clipTab = ref<'all' | 'fav'>('all')
+const favCount = computed(() => clips.value.filter((i) => i.favorite).length)
+const visibleClips = computed(() =>
+  clipTab.value === 'fav' ? filteredClips.value.filter((i) => i.favorite) : filteredClips.value,
+)
 
 function applyClipStore(store: ClipStore) {
   clips.value = store?.items ?? []
@@ -563,7 +745,8 @@ function onKey(e: KeyboardEvent) {
 }
 
 /* ---------------- 折叠态文案 ---------------- */
-const pendingTodo = computed(() => todos.value.filter((t) => !t.done).length)
+const pendingTodo = computed(() => todayTodos.value.filter((t) => !t.done).length)
+
 const collapsedTitle = computed(() => {
   if (messenger.value.wechat.pending) return '微信有新提醒'
   if (notifyUnread.value > 0) return `${notifyUnread.value} 条通知`
@@ -571,7 +754,11 @@ const collapsedTitle = computed(() => {
   return pendingTodo.value ? `${pendingTodo.value} 项待办` : '暂无待办'
 })
 const footerText = computed(() => {
-  const parts = [`${pendingTodo.value} 项待办`, `${clips.value.length} 条剪贴板`]
+  const parts = [
+    `${pendingTodo.value} 项待办`,
+    `${clips.value.length} 条剪贴板`,
+    `${memos.value.length} 条随记`,
+  ]
   if (messenger.value.notifications.items.length)
     parts.push(`${messenger.value.notifications.items.length} 条通知`)
   return parts.join(' · ')
@@ -590,7 +777,14 @@ const unlisteners: Array<() => void> = []
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
   document.addEventListener('contextmenu', (e) => e.preventDefault())
-  await Promise.all([loadTodos(), loadClips(), loadMessenger(), pollMedia(), loadSysmon()])
+  await Promise.all([
+    loadTodos(),
+    loadClips(),
+    loadMessenger(),
+    pollMedia(),
+    loadSysmon(),
+    loadMemos(),
+  ])
   try {
     cfg.value = await invoke<IslandSettings>('load_island_settings')
     hidden.value = await invoke<boolean>('island_hidden')
@@ -613,6 +807,8 @@ onMounted(async () => {
         if (e.payload) sysmon.value = e.payload
       }),
     )
+    // 桌面随记面板 / 设置页增删改都会全局广播这条
+    unlisteners.push(await winListen('memo-notes-changed', () => void loadMemos()))
     unlisteners.push(await winListen('island-mode', (e) => applyMode(String(e.payload))))
     unlisteners.push(
       await winListen('island-visibility', (e) => {
@@ -640,6 +836,8 @@ onUnmounted(() => {
   window.clearTimeout(posTimer)
   window.clearTimeout(bannerTimer)
   window.clearTimeout(bannerClearTimer)
+  window.clearTimeout(memoTimer)
+  void doneMemoEdit()
   moveOff?.()
   unlisteners.forEach((fn) => fn())
 })
@@ -718,27 +916,58 @@ onUnmounted(() => {
           <span class="dot" aria-hidden="true" />
           <nav class="tabs">
             <button type="button" :class="{ on: page === 'todo' }" @click="page = 'todo'">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="3.2" width="10.8" height="9.6" rx="2.2"/><path d="M5.4 7.4l1.3 1.3 2.5-2.6"/></svg>
               待办
               <em v-if="pendingTodo">{{ pendingTodo }}</em>
             </button>
             <button type="button" :class="{ on: page === 'clip' }" @click="page = 'clip'">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="3" width="9.2" height="10.6" rx="1.8"/><path d="M6 3V2.2h4V3M5.8 6.8h4.4M5.8 9.4h4.4"/></svg>
               剪贴板
               <em v-if="clips.length">{{ clips.length }}</em>
             </button>
+            <button type="button" :class="{ on: page === 'memo' }" @click="page = 'memo'">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 2.6h9.2v10.8H3.4z"/><path d="M5.8 6h4.4M5.8 8.6h4.4M5.8 11.2h2.6"/></svg>
+              随记
+              <em v-if="memos.length">{{ memos.length }}</em>
+            </button>
             <button type="button" :class="{ on: page === 'msg' }" @click="page = 'msg'">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 4.2h10.8v7.2H6.8l-3 2.2v-2.2H2.6z"/></svg>
               消息
               <em v-if="msgUnread">{{ msgUnread }}</em>
             </button>
             <button type="button" :class="{ on: page === 'music' }" @click="page = 'music'">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="11.4" r="1.9"/><circle cx="11.6" cy="9.6" r="1.9"/><path d="M6.9 11.4V4.2l6.6-1.8v7.2"/></svg>
               音乐
             </button>
           </nav>
           <div class="head-actions">
-            <button type="button" title="打开计算器" @click="openCalculator">算</button>
+            <button type="button" title="打开计算器" @click="openCalculator">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3.4" y="2.2" width="9.2" height="11.6" rx="1.8" />
+                <path d="M5.4 5h5.2M5.4 8h1.6M9 8h1.6M5.4 10.8h1.6M9 10.8h1.6" />
+              </svg>
+            </button>
+            <!-- 工作台整体停用（用户要求不渲染任何工作台入口），恢复时放开这行
             <button type="button" title="打开工作台" @click="openWorkbench">台</button>
-            <button type="button" title="翻译剪贴板" @click="translate">译</button>
-            <button type="button" title="灵动岛设置" @click="openSettings">⚙</button>
-            <button type="button" title="收起（Esc）" @click="collapse">⌃</button>
+            -->
+            <button type="button" title="翻译剪贴板" @click="translate">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8" cy="8" r="5.6" />
+                <path d="M2.4 8h11.2M8 2.4c1.5 1.7 2.2 3.5 2.2 5.6S9.5 12.3 8 13.6M8 2.4C6.5 4.1 5.8 5.9 5.8 8s.7 3.9 2.2 5.6" />
+              </svg>
+            </button>
+            <button type="button" title="灵动岛设置" @click="openSettings">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+                <path d="M2.8 5.4h10.4M2.8 10.6h10.4" />
+                <circle cx="6" cy="5.4" r="1.8" fill="var(--isl-btn-bg, #17181f)" />
+                <circle cx="10.4" cy="10.6" r="1.8" fill="var(--isl-btn-bg, #17181f)" />
+              </svg>
+            </button>
+            <button type="button" title="收起（Esc）" @click="collapse">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3.6 10.2l4.4-4.4 4.4 4.4" />
+              </svg>
+            </button>
           </div>
         </header>
 
@@ -755,7 +984,7 @@ onUnmounted(() => {
               <button type="button" :disabled="!draft.trim()" @click="addTodo">添加</button>
             </div>
             <ul class="todos">
-              <li v-for="t in todos" :key="t.id" :class="{ done: t.done }">
+              <li v-for="t in todayTodos" :key="t.id" :class="{ done: t.done }">
                 <button type="button" class="check" :class="{ on: t.done }" @click="toggleTodo(t)">
                   ✓
                 </button>
@@ -764,39 +993,80 @@ onUnmounted(() => {
                 <button type="button" class="del" title="删除" @click="removeTodo(t)">×</button>
               </li>
             </ul>
-            <p v-if="!todos.length" class="empty">还没有待办，和工作台共用同一份列表。</p>
+            <p v-if="!todayTodos.length" class="empty">今天还没有待办。</p>
           </div>
 
-          <!-- 剪贴板 -->
+          <!-- 剪贴板：全部 / 收藏 两个板块；每条内容是一行胶囊，右侧三个操作胶囊 -->
           <div v-else-if="page === 'clip'" class="page">
-            <div class="add-row">
-              <input v-model="clipQuery" placeholder="搜索剪贴板历史" spellcheck="false" />
-              <button v-if="clips.length" type="button" @click="clearClips">
+            <div class="clip-bar">
+              <div class="clip-tabs">
+                <button
+                  type="button"
+                  :class="{ on: clipTab === 'all' }"
+                  @click="clipTab = 'all'"
+                >
+                  全部 <em>{{ clips.length }}</em>
+                </button>
+                <button
+                  type="button"
+                  :class="{ on: clipTab === 'fav' }"
+                  @click="clipTab = 'fav'"
+                >
+                  收藏 <em>{{ favCount }}</em>
+                </button>
+              </div>
+              <input v-model="clipQuery" placeholder="搜索剪贴板" spellcheck="false" />
+              <button v-if="clips.length" type="button" class="clip-clear" @click="clearClips">
                 {{ clearLabel }}
               </button>
             </div>
             <p v-if="!clipEnabled" class="empty">剪贴板记录已关闭，可在灵动岛设置里重新打开。</p>
             <ul v-else class="clips">
-              <li v-for="it in filteredClips" :key="it.id">
+              <li v-for="it in visibleClips" :key="it.id" class="clip-row">
                 <button type="button" class="clip-main" @click="copyClip(it)">
                   <img v-if="it.kind === 'image'" :src="it.thumb" alt="" />
                   <span v-else class="clip-text">{{ it.text }}</span>
+                  <span class="clip-time">{{ fmtTime(it.createdAt) }}</span>
                 </button>
-                <span class="time">{{ fmtTime(it.createdAt) }}</span>
-                <button
-                  type="button"
-                  class="star"
-                  :class="{ on: it.favorite }"
-                  title="收藏"
-                  @click="favClip(it)"
-                >
-                  ★
-                </button>
-                <button type="button" class="del" title="删除" @click="delClip(it)">×</button>
+                <div class="clip-acts">
+                  <button type="button" class="clip-act" title="复制" @click="copyClip(it)">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="5.6" y="5.6" width="7.9" height="7.9" rx="2.2" />
+                      <path d="M10.4 5.6V4.3A2.3 2.3 0 0 0 8.1 2H4.3A2.3 2.3 0 0 0 2 4.3v3.8a2.3 2.3 0 0 0 2.3 2.3h1.3" />
+                    </svg>
+                    复制
+                  </button>
+                  <button
+                    type="button"
+                    class="clip-act"
+                    :class="{ on: it.favorite }"
+                    title="收藏"
+                    @click="favClip(it)"
+                  >
+                    <svg viewBox="0 0 16 16" :fill="it.favorite ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">
+                      <path d="M8 2.3l1.75 3.55 3.92.57-2.84 2.77.67 3.9L8 11.25l-3.5 1.84.67-3.9-2.84-2.77 3.92-.57z" />
+                    </svg>
+                    {{ it.favorite ? '已收藏' : '收藏' }}
+                  </button>
+                  <button type="button" class="clip-act danger" title="删除" @click="delClip(it)">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M2.8 4.6h10.4" />
+                      <path d="M6.2 4.6V3.3a1 1 0 0 1 1-1h1.6a1 1 0 0 1 1 1v1.3" />
+                      <path d="M4.5 4.6l.68 8a1.2 1.2 0 0 0 1.2 1.1h3.24a1.2 1.2 0 0 0 1.2-1.1l.68-8" />
+                    </svg>
+                    删除
+                  </button>
+                </div>
               </li>
             </ul>
-            <p v-if="clipEnabled && !filteredClips.length" class="empty">
-              {{ clipQuery ? '没有匹配的记录' : '复制文字或图片后会出现在这里。' }}
+            <p v-if="clipEnabled && !visibleClips.length" class="empty">
+              {{
+                clipQuery
+                  ? '没有匹配的记录'
+                  : clipTab === 'fav'
+                    ? '还没有收藏的剪贴项。'
+                    : '复制文字或图片后会出现在这里。'
+              }}
             </p>
           </div>
 
@@ -889,6 +1159,61 @@ onUnmounted(() => {
               </div>
               <p class="hint">只检测微信是否请求了任务栏提醒，不读取聊天内容、联系人或未读数。</p>
             </template>
+          </div>
+
+          <!-- 随记：与桌面随记面板共用 memos.json；富文本 HTML 用 contenteditable 编辑 -->
+          <div v-else-if="page === 'memo'" class="page">
+            <div class="clip-bar">
+              <span class="memo-count">{{ memos.length }} 条随记</span>
+              <span class="msg-spacer" />
+              <button type="button" class="memo-add" @click="addMemo">＋ 新建</button>
+            </div>
+            <ul class="clips memo-list">
+              <li
+                v-for="n in orderedMemos"
+                :key="n.id"
+                class="clip-row memo-row"
+                :class="{ editing: memoEditingId === n.id }"
+              >
+                <template v-if="memoEditingId !== n.id">
+                  <button type="button" class="memo-main" title="点击编辑" @click="startMemoEdit(n)">
+                    <span v-if="n.pinned" class="memo-pin" title="已固定">◆</span>
+                    <span class="memo-text">{{ memoPreview(n) }}</span>
+                    <span class="memo-time">{{ fmtTime(n.updatedAt || n.createdAt) }}</span>
+                  </button>
+                  <div class="clip-acts">
+                    <button
+                      type="button"
+                      class="clip-act"
+                      :class="{ on: n.pinned }"
+                      title="固定"
+                      @click="pinMemo(n)"
+                    >
+                      {{ n.pinned ? '取消固定' : '固定' }}
+                    </button>
+                    <button type="button" class="clip-act" title="复制正文" @click="copyMemo(n)">
+                      复制
+                    </button>
+                    <button type="button" class="clip-act danger" title="删除" @click="delMemo(n)">
+                      删除
+                    </button>
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="memo-edit-wrap">
+                    <div
+                      class="memo-editor"
+                      contenteditable="true"
+                      spellcheck="false"
+                      @input="onMemoInput"
+                      @keydown.esc.stop="doneMemoEdit"
+                    />
+                    <button type="button" class="clip-act" @click="doneMemoEdit">完成</button>
+                  </div>
+                </template>
+              </li>
+            </ul>
+            <p v-if="!memos.length" class="empty">还没有随记。点右上角「＋ 新建」写一条。</p>
           </div>
 
           <!-- 音乐 -->

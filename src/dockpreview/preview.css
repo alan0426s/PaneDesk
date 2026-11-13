@@ -328,3 +328,45 @@ body,
     transition-duration: 0.001ms !important;
   }
 }
+
+/* 单个窗口右上角的关闭 ×（.pv-win 是 div 才能合法嵌套 button） */
+.pv-win {
+  position: relative;
+  outline: none;
+}
+
+.pv-win:focus-visible {
+  border-color: var(--dlg-accent-line);
+}
+
+.pv-win-close {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  z-index: 2;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background: rgba(12, 12, 16, 0.62);
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  /* 常驻半透明：完全隐藏会让人以为没这个按钮，hover 再提亮 */
+  opacity: 0.45;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+
+.pv-win:hover .pv-win-close,
+.pv-win-close:focus-visible {
+  opacity: 1;
+}
+
+.pv-win-close:hover {
+  background: rgba(248, 113, 113, 0.9);
+  color: #fff;
+}

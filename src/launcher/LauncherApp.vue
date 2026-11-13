@@ -13,6 +13,8 @@ import {
 import { useFileIcons } from '@/shared/file-icon'
 
 const opened = ref(false)
+/** 面板最近一次显示的时间戳：失焦关窗要留 600ms 缓冲，躲开 show()+set_focus() 的焦点抖动 */
+let shownAt = 0
 const config = ref<LauncherConfig>(structuredClone(DEFAULT_LAUNCHER_CONFIG))
 const dragActive = ref(false)
 /** 外部拖文件时，悬停着的分类胶囊 id（高亮 + 松手归属那个分类） */
@@ -636,9 +638,65 @@ function closeMenus() {
 // 切分类时把残留的下拉一起收掉：否则它会在新分类里继续吞掉按下事件
 watch(activeTab, () => closeMenus())
 
+/** 最近一次按下拖拽条的时间：拖窗口期间一律不做「关闭」判定 */
+let grabDownAt = 0
+let blurTimer = 0
+
+function onGrabPointerDown() {
+  grabDownAt = Date.now()
+  // 上一次失焦留下的延迟关闭判定，拖窗口前先撤掉
+  window.clearTimeout(blurTimer)
+}
+
 function onWindowPointerDown(e: PointerEvent) {
   const el = e.target as HTMLElement | null
-  if (!el?.closest('.l-menu') && !el?.closest('.l-cat-menu')) closeMenus()
+  const onGrab = !!el?.closest('.launcher-grab')
+  if (onGrab && e.button === 0) grabDownAt = Date.now()
+  const inMenu = !!el?.closest('.l-menu') || !!el?.closest('.l-cat-menu')
+  if (!inMenu) closeMenus()
+  // 左键点在面板以外的留白（窗口四周 120px 透明区）=「点其他地方」，收起面板。
+  // 菜单浮层挂在 .launcher-stage 上、不属于 .launcher-panel，要先排除；
+  // 右键是弹分类菜单，同样不能关。
+  // 拖拽条虽然本就在 .launcher-panel 内，仍显式排除：Tauri 的原生拖动循环
+  // (ReleaseCapture + WM_NCLBUTTONDOWN) 会让事件目标漂移，别把它误判成点在面板外。
+  if (
+    e.button === 0 &&
+    !onGrab &&
+    !inMenu &&
+    !el?.closest('.launcher-panel') &&
+    opened.value
+  ) {
+    void close()
+  }
+}
+
+/**
+ * 点击别的窗口 → 本窗口失焦时收起。
+ *
+ * **不能立刻关**：按住拖拽条拖窗口时，Tauri 走的是系统原生模态拖动循环，
+ * WebView 会短暂收到一次 blur（而且 pointerup 被循环吞掉），旧代码把它当成
+ * 「点了别处」直接 close() —— 表现就是「一点拖拽条面板就关了」。
+ * 这里延迟 300ms 再判：拖动时窗口其实仍在前台，focus 会马上回来。
+ */
+function onWindowBlur() {
+  if (!opened.value || Date.now() - shownAt <= 600) return
+  window.clearTimeout(blurTimer)
+  blurTimer = window.setTimeout(async () => {
+    if (document.hasFocus()) return // 瞬时失焦又聚焦 = 在拖窗口
+    if (Date.now() - grabDownAt < 1200) return // 连点一下没真拖也不该关
+    // 长距离拖动时窗口可能一直没回来 focus，前端又收不到原生循环的 pointerup；
+    // 直接问 Rust 真实按键状态：左键还按着就一定是在拖窗口。
+    try {
+      if (await invoke<boolean>('launcher_left_button_down')) return
+    } catch {
+      /* 非 Tauri 预览环境按上面的判定走 */
+    }
+    void close()
+  }, 300)
+}
+
+function onWindowFocus() {
+  window.clearTimeout(blurTimer)
 }
 
 /** 点磁贴下方的分类标签：在标签处弹出分组下拉（贴边，上下自适应） */
@@ -699,7 +757,43 @@ async function menuRemove() {
   closeMenus()
   if (!m) return
   await removeAt(m.groupId, m.index)
-  flash('已移除')
+  flash('已删除磁贴')
+}
+
+/** 删除文件：丢回收站 + 移除磁贴；两段式确认 */
+const deleteFileLabel = ref('删除文件')
+let deleteFileArmed = false
+let deleteFileTimer = 0
+
+async function menuDeleteFile() {
+  const m = menu.value
+  if (!m) return
+  const tile = groupById(m.groupId)?.items[m.index]
+  const target = tile && 'target' in tile ? String(tile.target ?? '') : ''
+  if (!target) return
+  if (!deleteFileArmed) {
+    deleteFileArmed = true
+    deleteFileLabel.value = '再点一次删除文件'
+    window.clearTimeout(deleteFileTimer)
+    deleteFileTimer = window.setTimeout(() => {
+      deleteFileArmed = false
+      deleteFileLabel.value = '删除文件'
+    }, 3000)
+    return
+  }
+  window.clearTimeout(deleteFileTimer)
+  deleteFileArmed = false
+  deleteFileLabel.value = '删除文件'
+  closeMenus()
+  try {
+    // Rust 的 trash_delete 成功后会同步移除所有指向该路径的磁贴
+    // （Dock / 桌面整理 / 整理格子）并广播 launcher-config-changed，
+    // 这里再按 index removeAt 一遍会抢同一个下标、删错相邻磁贴。
+    await invoke('trash_delete', { paths: [target] })
+    flash('文件已移到回收站，对应磁贴已同步删除')
+  } catch (e) {
+    flash(String(e))
+  }
 }
 
 async function menuGroupRename() {
@@ -708,10 +802,25 @@ async function menuGroupRename() {
   if (g) await startGroupRename(g.id)
 }
 
+/** 删除分类的两段式确认：第一次点变成「再点一次确认」，3 秒内再点才执行。
+ *  面板没有 antd 的 Modal，用这种轻确认最贴合自绘菜单的交互。 */
+let groupRemoveArmed = ''
+let groupRemoveTimer = 0
+
 async function menuGroupRemove() {
   const g = groupMenu.value
+  if (!g) return
+  if (groupRemoveArmed !== g.id) {
+    groupRemoveArmed = g.id
+    flash(`再点一次「删除分类」确认删除「${g.name}」`)
+    window.clearTimeout(groupRemoveTimer)
+    groupRemoveTimer = window.setTimeout(() => (groupRemoveArmed = ''), 3000)
+    return
+  }
+  groupRemoveArmed = ''
+  window.clearTimeout(groupRemoveTimer)
   closeMenus()
-  if (g) await removeGroup(g.id)
+  await removeGroup(g.id)
 }
 
 /* ---------------- 新建文件夹 ----------------
@@ -869,8 +978,12 @@ async function tryListen(ev: string, fn: (e: never) => void) {
 
 onMounted(async () => {
   await load()
+  // 外部把原文件删了时磁贴要跟着消失。后续由 Dock 的 5s 扫描广播
+  // launcher-config-changed 触发 load() 刷新，这里只需补启动时这一次。
+  void invoke('prune_missing_tiles').catch(() => {})
   unlistenShown = await tryListen('launcher-shown', () => {
     opened.value = false
+    shownAt = Date.now()
     nextTick(() => {
       opened.value = true
       // 面板先挂上 DOM，再把 Rust 在 show 之前截好的背景画上去
@@ -902,15 +1015,19 @@ onMounted(async () => {
   })
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('pointerdown', onWindowPointerDown)
+  window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('focus', onWindowFocus)
 
   // 兜底：窗口在 webview 就绪前已被显示时补播入场动画；
   // 非 Tauri 环境（浏览器里预览/无头截图）也把面板显示出来
   try {
     if (await getCurrentWindow().isVisible()) {
       opened.value = true
+      shownAt = Date.now()
     }
   } catch {
     opened.value = true
+    shownAt = Date.now()
   }
 })
 
@@ -924,6 +1041,9 @@ onUnmounted(() => {
   window.clearTimeout(noticeTimer)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pointerdown', onWindowPointerDown)
+  window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('focus', onWindowFocus)
+  window.clearTimeout(blurTimer)
 })
 </script>
 
@@ -947,7 +1067,14 @@ onUnmounted(() => {
       >
         重命名
       </button>
-      <button class="l-menu-item danger" @click="menuRemove">移除</button>
+      <button class="l-menu-item danger" @click="menuRemove">删除磁贴</button>
+      <button
+        v-if="groupById(menu.groupId)?.items[menu.index]?.target"
+        class="l-menu-item danger"
+        @click="menuDeleteFile"
+      >
+        {{ deleteFileLabel }}
+      </button>
     </div>
 
     <div v-if="groupMenu" class="l-menu" :style="{ left: groupMenu.x + 'px', top: groupMenu.y + 'px' }">
@@ -986,9 +1113,21 @@ onUnmounted(() => {
           <div class="launcher-sheen"></div>
         </div>
 
+        <!-- 顶部拖拽条：**唯一**能拖动整个面板的区域（跟 Dock 的 .dock-grab 同一思路）。
+             以前整块 header 挂 data-tauri-drag-region="deep"，点标题文字/空白处就会
+             误拖窗口；现在取消它，只留这条。deep 让中间的横杠 <i> 也能触发拖动，
+             条内没有按钮/输入框，不会误伤点击。 -->
+        <div
+          class="launcher-grab"
+          data-tauri-drag-region="deep"
+          title="按住这里拖动桌面整理"
+          @pointerdown="onGrabPointerDown"
+        >
+          <i></i>
+        </div>
+
         <div class="lg-content">
-        <!-- deep：子树内任意位置（含文字）都能拖动；BUTTON/INPUT 等可点元素自动不触发 -->
-        <div class="launcher-head" data-tauri-drag-region="deep">
+        <div class="launcher-head">
           <span class="launcher-title">桌面整理</span>
           <span class="launcher-sub">点击打开 · 拖拽排序 · 拖到上方胶囊换分类 · 拖入添加</span>
           <span class="launcher-count">{{ totalCount }} 项</span>

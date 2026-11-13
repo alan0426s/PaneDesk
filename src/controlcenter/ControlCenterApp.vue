@@ -64,6 +64,14 @@ const volumeLabel = computed(() => (state.value.muted ? '已静音' : `${Math.ro
 const wifiOn = computed(() => extra.value.wifiRadio === 'on')
 const btOn = computed(() => extra.value.btRadio === 'on')
 
+/** Atrium 式连接模块：点 Wi-Fi / 蓝牙进各自的页，投屏与设置交给系统 / Dock */
+function openCast() {
+  void invoke('open_url', { url: 'ms-settings:project' }).catch(() => {})
+}
+function openDockSettings() {
+  void invoke('toggle_dock_settings').catch(() => {})
+}
+
 function flashError(message: string) {
   error.value = message
   window.clearTimeout(errorTimer)
@@ -227,6 +235,58 @@ function hide() {
   void invoke('cc_hide').catch(() => {})
 }
 
+/* ---- Dock 置顶（拖拽模式）----
+ * 和 Dock 设置页共用 dock.config.json 的 settings.dockAlwaysOnTop。
+ * 开关读写都走 load_dock_config / save_dock_config，改完守护线程下一轮就换层级。 */
+type DockCfgForCc = { settings: Record<string, unknown> }
+const dockOnTop = ref(false)
+
+async function loadDockTop() {
+  try {
+    const cfg = await invoke<DockCfgForCc>('load_dock_config')
+    dockOnTop.value = !!cfg?.settings?.dockAlwaysOnTop
+  } catch {
+    /* 预览环境 */
+  }
+}
+
+async function toggleDockTop() {
+  const next = !dockOnTop.value
+  dockOnTop.value = next // 本地立刻反映，失败再回滚
+  try {
+    const cfg = await invoke<DockCfgForCc>('load_dock_config')
+    cfg.settings.dockAlwaysOnTop = next
+    await invoke('save_dock_config', { config: cfg })
+  } catch (e) {
+    dockOnTop.value = !next
+    flashError(String(e))
+  }
+}
+
+/** 顶部快捷操作：显示桌面（Win+D）、隐藏桌面图标（切换 DefView） */
+const iconsVisible = ref(true)
+
+async function loadIcons() {
+  try {
+    iconsVisible.value = await invoke<boolean>('desktop_icons_visible')
+  } catch {
+    /* 预览环境 */
+  }
+}
+
+async function toggleIcons() {
+  try {
+    iconsVisible.value = await invoke<boolean>('toggle_desktop_icons')
+  } catch (e) {
+    flashError(String(e))
+  }
+}
+
+async function showDesktop() {
+  await invoke('show_desktop').catch(() => {})
+  hide()
+}
+
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape') hide()
 }
@@ -250,6 +310,7 @@ onMounted(async () => {
       error.value = ''
       void refresh()
       void refreshExtra()
+      void loadDockTop()
       if (tab.value === 'bt') void loadBt()
     })
     unBlur = await winListen('cc-blur', () => {
@@ -264,6 +325,8 @@ onMounted(async () => {
     /* 浏览器预览 */
   }
   void refresh()
+  void loadIcons()
+  void loadDockTop()
   // 无线电状态要拉 PowerShell：生产环境只在窗口打开时拉；dev 预览先拉一次方便调样式
   if (import.meta.env.DEV) void refreshExtra()
   timer = window.setInterval(() => {
@@ -298,6 +361,74 @@ onUnmounted(() => {
         <span class="cc-title">控制中心</span>
         <button class="cc-close" type="button" aria-label="关闭" @click="hide">×</button>
       </header>
+
+      <!-- 顶部四个快捷操作：Wi-Fi / 蓝牙已有下面的 tab 分类，这里不再重复放开关 -->
+      <section class="cc-tiles">
+        <button class="cc-tile" type="button" @click="openCast">
+          <span class="cct-glyph">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="12" rx="2.4" />
+              <path d="M8 20h8M12 16v4" />
+              <path d="M7.8 9.4a6 6 0 0 1 8.4 0" />
+            </svg>
+          </span>
+          <span class="cct-name">投屏</span>
+          <span class="cct-sub">Win + P</span>
+        </button>
+        <button class="cc-tile" type="button" @click="openDockSettings">
+          <span class="cct-glyph">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <path d="M4 8.5h16M4 15.5h16" />
+              <circle cx="9" cy="8.5" r="2.1" fill="var(--cc-glyph-bg, #1c1d24)" />
+              <circle cx="15" cy="15.5" r="2.1" fill="var(--cc-glyph-bg, #1c1d24)" />
+            </svg>
+          </span>
+          <span class="cct-name">设置</span>
+          <span class="cct-sub">Dock 设置</span>
+        </button>
+        <button class="cc-tile" type="button" @click="showDesktop">
+          <span class="cct-glyph">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.2" y="4.6" width="17.6" height="12" rx="2.2" />
+              <path d="M2.6 20h18.8" />
+            </svg>
+          </span>
+          <span class="cct-name">显示桌面</span>
+          <span class="cct-sub">最小化所有窗口</span>
+        </button>
+        <button class="cc-tile" type="button" :class="{ on: !iconsVisible }" @click="toggleIcons">
+          <span class="cct-glyph">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.4 12s3.6-5 9.6-5 9.6 5 9.6 5-3.6 5-9.6 5-9.6-5-9.6-5z" />
+              <circle cx="12" cy="12" r="2.4" />
+              <path v-if="!iconsVisible" d="M3.4 3.4l17.2 17.2" />
+            </svg>
+          </span>
+          <span class="cct-name">隐藏桌面</span>
+          <span class="cct-sub">{{ iconsVisible ? '显示图标中' : '图标已隐藏' }}</span>
+        </button>
+      </section>
+
+      <!-- Dock 置顶（仅拖拽模式有效；触底滑出模式本来就置顶） -->
+      <section class="cc-sec">
+        <div class="cc-sec-head">
+          <span class="cc-sec-name">Dock 置顶</span>
+          <span class="cc-sec-val">{{ dockOnTop ? '已置顶' : '桌面层' }}</span>
+        </div>
+        <div class="cc-dock-row">
+          <button
+            class="cc-switch"
+            :class="{ on: dockOnTop }"
+            type="button"
+            :aria-pressed="dockOnTop"
+            title="拖拽模式下让 Dock 盖在其他窗口上"
+            @click="toggleDockTop"
+          >
+            <i></i>
+          </button>
+          <span class="cc-dock-hint">拖拽模式下让 Dock 盖在其他窗口上（触底滑出模式天生置顶）</span>
+        </div>
+      </section>
 
       <!-- 音量 -->
       <section class="cc-sec">

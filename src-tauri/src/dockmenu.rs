@@ -14,10 +14,6 @@ pub const LABEL: &str = "dock-menu";
 /// 横向 pill 菜单（Dock 磁贴）尺寸（逻辑 px）。
 const MENU_W: f64 = 300.0;
 const MENU_H: f64 = 56.0;
-/// 竖向列表菜单（AirDeck 托盘组件右键）尺寸：行高 26、上下内边距各 8。
-const LIST_W: f64 = 208.0;
-const LIST_ROW_H: f64 = 26.0;
-const LIST_PAD: f64 = 8.0;
 /// 菜单窗底边到 Dock 面板上沿的距离；页面里菜单条再高出 PAD_BOTTOM(2px)
 const MENU_GAP: f64 = 18.0;
 
@@ -158,55 +154,6 @@ pub fn dock_menu_show(app: AppHandle, index: i32, cx: f64, top: f64, items: Vec<
         crate::sys::ensure_tool_window(h.0 as isize);
     }
     // 让菜单窗拿到焦点：之后点任何外部区域都会失焦并自动收起
-    let _ = menu.set_focus();
-}
-
-/// AirDeck 托盘组件的竖向列表菜单。`x`/`y` 是菜单左上角的**屏幕逻辑坐标**，
-/// 由组件窗口自己按鼠标位置算好；菜单动作会发回 `tray-widget`。
-#[tauri::command]
-pub fn tray_menu_show(app: AppHandle, index: i32, x: f64, y: f64, items: Vec<MenuEntry>) {
-    let Some(menu) = app.get_webview_window(LABEL) else {
-        let handle = app.clone();
-        std::thread::spawn(move || init(&handle));
-        return;
-    };
-    let scale = app
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| m.scale_factor())
-        .unwrap_or(1.0);
-    let h = LIST_PAD * 2.0 + LIST_ROW_H * items.len() as f64;
-    let mut lx = x;
-    let mut ly = y;
-    if let Some(a) = crate::commands::primary_work_area(&app) {
-        let left = a.x as f64 / scale + 8.0;
-        let right = (a.x + a.width as i32) as f64 / scale - LIST_W - 8.0;
-        let top = a.y as f64 / scale + 8.0;
-        let bottom = (a.y + a.height as i32) as f64 / scale - h - 8.0;
-        lx = lx.clamp(left.min(right), right.max(left));
-        ly = ly.clamp(top.min(bottom), bottom.max(top));
-    }
-    let _ = menu.set_size(tauri::LogicalSize::new(LIST_W, h));
-    let _ = menu.set_position(tauri::LogicalPosition::new(lx, ly));
-
-    if let Ok(mut o) = OWNER.lock() {
-        *o = "tray-widget".to_string();
-    }
-    let data = MenuData {
-        index,
-        items,
-        layout: "list".to_string(),
-    };
-    if let Ok(mut last) = LAST.lock() {
-        *last = data.clone();
-    }
-    let _ = app.emit_to(LABEL, "dock-menu-data", data);
-    let _ = menu.show();
-    VISIBLE.store(true, Ordering::Relaxed);
-    if let Ok(hwnd) = menu.hwnd() {
-        crate::sys::ensure_tool_window(hwnd.0 as isize);
-    }
     let _ = menu.set_focus();
 }
 

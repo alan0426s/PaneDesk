@@ -477,13 +477,18 @@ fn recycle(paths: &[String]) -> Result<usize, String> {
 }
 
 #[tauri::command]
-pub fn trash_delete(paths: Vec<String>) -> Result<usize, String> {
+pub fn trash_delete(app: tauri::AppHandle, paths: Vec<String>) -> Result<usize, String> {
     let items: Vec<String> = paths
         .into_iter()
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty())
         .collect();
-    recycle(&items)
+    let n = recycle(&items)?;
+    // 文件已经移到回收站，Dock / 桌面整理 / 整理格子里指向它的磁贴一起删掉。
+    // 放在 Rust 侧统一做，前端就不用再按索引删一遍（两边抢下标会删错相邻磁贴），
+    // 也顺带覆盖了「把桌面文件拖进回收站挂件」这种没有磁贴菜单的删除入口。
+    crate::commands::sync_remove_tiles(&app, &items);
+    Ok(n)
 }
 
 #[cfg(test)]

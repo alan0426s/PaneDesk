@@ -52,9 +52,19 @@ export interface DockSettings {
    * 嫌空白太大就手动调小（代价是放大时图标顶部会被裁一点）。
    */
   dockHeight: number
+  /** Dock 右侧时间的颜色（CSS 颜色）。默认纯白，浅色壁纸下可换深色 */
+  clockColor: string
   /** 拖动后的锚点（逻辑 px，屏幕绝对坐标）：水平中心 + 顶边；缺省 = 底部居中 */
   anchorX?: number | null
   anchorY?: number | null
+  /** "drag" = 桌面层（可拖动、会被其他窗口挡住）；"edge" = 触底滑出（置顶、与灵动岛同层） */
+  mode?: 'drag' | 'edge'
+  /** edge 模式：Dock 距工作区底边的距离（CSS px） */
+  bottomOffset?: number
+  /** 拖拽模式下让 Dock 置顶（盖在其他窗口上）；触底滑出模式天生置顶 */
+  dockAlwaysOnTop?: boolean
+  /** 触底滑出：鼠标离开 Dock 后延迟多久开始收起（ms），默认 500 */
+  edgeHideDelayMs?: number
 }
 
 export interface DockConfig {
@@ -95,7 +105,11 @@ export interface LauncherConfig {
 
 export const DEFAULT_DOCK_CONFIG: DockConfig = {
   tiles: [{ kind: 'launcher' }],
-  settings: { iconSize: 48, peak: 1.6, spacing: 12, glassTransparency: 84, showRunningApps: true, dockHeight: 0 },
+  settings: {
+    iconSize: 48, peak: 1.6, spacing: 12, glassTransparency: 84,
+    showRunningApps: true, dockHeight: 0, clockColor: '#ffffff',
+    mode: 'drag', bottomOffset: 12, dockAlwaysOnTop: false, edgeHideDelayMs: 500,
+  },
 }
 
 export const DEFAULT_LAUNCHER_CONFIG: LauncherConfig = {

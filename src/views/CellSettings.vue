@@ -27,7 +27,7 @@ interface CellConfig {
   layout?: string
 }
 
-const { message } = AntApp.useApp()
+const { message, modal } = AntApp.useApp()
 
 const KINDS = [
   { value: 'clock', label: '时钟' },
@@ -184,14 +184,23 @@ async function clearItems(id: string) {
   }
 }
 
-async function remove(id: string) {
-  try {
-    await invoke('remove_cell', { id })
-    await load()
-    message.success('已删除格子')
-  } catch (e) {
-    message.error(String(e))
-  }
+function remove(id: string) {
+  modal.confirm({
+    title: '删除格子',
+    content: '如果它是整理格子，桌面整理里对应的分类也会一并删除。确定删除？',
+    okText: '删除',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: async () => {
+      try {
+        await invoke('remove_cell', { id })
+        await load()
+        message.success('已删除格子')
+      } catch (e) {
+        message.error(String(e))
+      }
+    },
+  })
 }
 
 let unlisten: (() => void) | undefined

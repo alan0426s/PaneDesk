@@ -24,36 +24,68 @@ body,
   overflow: visible;
 }
 
-/* ---- 便签卡片：深色玻璃（透明度由 --memo-alpha 控制，设置页可调） ---- */
+/* ---- 便签卡片：黑色透明玻璃（透明度由 --memo-alpha 控制，设置页可调） ---- */
 .memo-card {
   position: absolute;
   inset: 0;
   display: flex;
   flex-direction: column;
-  /* 玻璃面：rgb 与 alpha 都走主题令牌，亮/暗切换由 --dlg-glass-rgb 决定；
-     不透明度仍由设置滑杆 --memo-alpha 控制。 */
-  /* 启动台同款奶白玻璃：白色奶白渐变，不透明度仍由设置滑杆 --memo-alpha 控制 */
+  /* 统一黑色透明玻璃：基色与前景令牌钉死在本作用域，亮色主题也不变白 */
+  --dlg-glass-rgb: 8, 10, 16;
+  --dlg-fg: rgba(255, 255, 255, 0.94);
+  --dlg-fg-2: rgba(255, 255, 255, 0.7);
+  --dlg-fg-3: rgba(255, 255, 255, 0.42);
+  --dlg-border: rgba(255, 255, 255, 0.12);
+  --dlg-field: rgba(255, 255, 255, 0.06);
+  --dlg-row: rgba(255, 255, 255, 0.06);
+  --dlg-row-hover: rgba(255, 255, 255, 0.12);
   background:
-    radial-gradient(130% 100% at 50% -18%, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 58%),
-    radial-gradient(120% 55% at 12% 0%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 62%),
+    radial-gradient(130% 100% at 50% -18%, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0) 58%),
+    radial-gradient(120% 55% at 12% 0%, rgba(126, 158, 226, 0.1), rgba(126, 158, 226, 0) 62%),
     linear-gradient(
       180deg,
-      rgba(255, 255, 255, calc(var(--memo-alpha, 0.88) * 0.5 + 0.2)),
-      rgba(255, 255, 255, calc(var(--memo-alpha, 0.88) * 0.36 + 0.14))
+      rgba(9, 11, 18, calc(var(--memo-alpha, 0.88) * 0.58)),
+      rgba(5, 7, 12, calc(var(--memo-alpha, 0.88) * 0.76))
     );
-  -webkit-backdrop-filter: blur(var(--dlg-blur)) saturate(160%);
-  backdrop-filter: blur(var(--dlg-blur)) saturate(160%);
+  -webkit-backdrop-filter: blur(var(--dlg-blur)) saturate(150%);
+  backdrop-filter: blur(var(--dlg-blur)) saturate(150%);
   border-radius: 12px;
-  /* 1px 白高光边 + 内侧漫光 + short 档外投影（窗口留白 12px） */
+  /* 1px 冷白细描边 + 内侧暗角 + short 档外投影（窗口留白 12px） */
   box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.52),
-    inset 0 1px 0 rgba(255, 255, 255, 0.72),
-    inset 0 0 26px rgba(255, 255, 255, 0.14),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 0 26px rgba(0, 0, 0, 0.2),
     var(--dlg-shadow-short);
   overflow: hidden;
   /* 收起/展开时随窗口尺寸一起淡入淡出，盖掉「窗口还没长宽」的那几帧 */
   transition: opacity 0.14s linear;
 }
+
+/* 拖拽条：整张便签只有顶部这 9px 能拖（头部其余区域留给按钮，
+   以前整条 memo-head 都是拖动区，点「收起 / 菜单」时容易误拖） */
+.memo-grab {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 9px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+}
+.memo-grab:active { cursor: grabbing; }
+.memo-grab i {
+  width: 30px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.24);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  pointer-events: none;
+}
+.memo-card:hover .memo-grab i { opacity: 1; }
 
 /* ---- 头部（拖动区：自定义拖动 + 吸附，见 MemoApp 的 onHeadDown） ---- */
 .memo-head {

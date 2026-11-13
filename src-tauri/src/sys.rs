@@ -3,7 +3,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr;
 
 #[repr(C)]
-#[derive(Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct Rect {
     pub left: i32,
     pub top: i32,
@@ -47,15 +47,44 @@ extern "system" {
         cy: i32,
         flags: u32,
     ) -> i32;
+    fn SetForegroundWindow(hwnd: isize) -> i32;
+    fn BringWindowToTop(hwnd: isize) -> i32;
+    fn SetFocus(hwnd: isize) -> isize;
+    fn AttachThreadInput(id_attach: u32, id_attach_to: u32, attach: i32) -> i32;
+    fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    fn GetAncestor(hwnd: isize, flags: u32) -> isize;
+    // 注意：POINT 是**按值**传的结构体（x64 上 8 字节塞进一个寄存器），
+    // 拆成两个 i32 参数会让 callee 读到 pt.y=0、dwFlags=你传的 y 坐标，
+    // 结果是「点不在任何显示器上」→ 返回 0。踩过：探针直接打印出 None。
+    fn MonitorFromPoint(pt: Point, flags: u32) -> isize;
+    fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfoW) -> i32;
+}
+
+/// `MONITORINFO`（RECT 4 字节对齐，别加 align(8)，否则 cbSize 对不上直接返回 0）
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct MonitorInfoW {
+    cb_size: u32,
+    rc_monitor: Rect,
+    rc_work: Rect,
+    flags: u32,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentThreadId() -> u32;
 }
 
 const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
 const SW_SHOWNOACTIVATE: i32 = 4;
+const SW_RESTORE: i32 = 9;
 const GWL_EXSTYLE: i32 = -20;
 const GWLP_HWNDPARENT: i32 = -8;
 const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
 const WS_EX_NOACTIVATE: isize = 0x0800_0000;
+const WS_EX_TOPMOST: isize = 0x0000_0008;
+const HWND_TOPMOST: isize = -1;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
@@ -590,6 +619,44 @@ pub fn set_window_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
     }
 }
 
+/// 确保窗口处于置顶带（幂等：只有缺少 `WS_EX_TOPMOST` 时才发一次 SetWindowPos）。
+///
+/// 为什么不能只在切模式时置顶一次：tao 的 `set_always_on_top` 是一次性动作，
+/// 之后窗口被 hide/show、被 explorer 重排、或者 owner 关系被动过，都会掉出置顶带。
+/// 掉出去的表现就是「桌面上触底能滑出来，别的窗口开着就滑不出来 —— 其实滑了，
+/// 只是被那个窗口盖住了」。所以每轮守护都要核对一次。
+///
+/// 有 owner 的窗口 `SetWindowPos(HWND_TOPMOST)` 会被系统忽略，
+/// 所以先把 owner 清掉（edge 模式本来就不该挂在桌面层）。
+pub fn ensure_topmost(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe {
+        if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0 {
+            return true;
+        }
+        if GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != 0 {
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+        }
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0
+    }
+}
+
+/// 窗口当前是否处于置顶带（`WS_EX_TOPMOST`），仅用于诊断日志。
+pub fn is_topmost(hwnd: isize) -> bool {
+    hwnd != 0 && unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0 }
+}
+
 /// 仅在缺少 WS_EX_TOOLWINDOW 时补上（幂等，可高频调用），返回是否发生了补写。
 pub fn ensure_tool_window(hwnd: isize) -> bool {
     unsafe {
@@ -624,6 +691,89 @@ pub fn restore_if_minimized(hwnd: isize) -> bool {
         } else {
             false
         }
+    }
+}
+
+/// 把窗口真正叫到最前面并抢到前台焦点。
+///
+/// 只调 `ShowWindow + SetForegroundWindow` 是不够的：Windows 有「前台锁」，
+/// 只有**当前前台进程**或者刚收到用户输入的那个进程才有资格调
+/// `SetForegroundWindow`，其它进程调用会被静默忽略 —— 窗口只是任务栏按钮闪一下。
+/// PaneDesk 的入口（Dock、托盘菜单、灵动岛、桌面挂件）全都跑在
+/// `WS_EX_NOACTIVATE` / 桌面层窗口里，点它们的时候前台进程是别人，
+/// 所以「点 Dock 的设置，设置窗还在别的窗口后面」这个现象是必现的。
+///
+/// 绕法是把本线程 attach 到当前前台线程的输入队列：attach 期间两个线程共享输入状态，
+/// 系统就认为我们「本来就是前台」，`SetForegroundWindow` 才会生效。
+pub fn bring_to_front(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        // 最小化的窗口要先真正还原（SW_SHOWNOACTIVATE 只是显示，任务栏按钮还压着）
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else if IsWindowVisible(hwnd) == 0 {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+
+        let fg = GetForegroundWindow();
+        let tid_self = GetCurrentThreadId();
+        let tid_fg = if fg != 0 {
+            GetWindowThreadProcessId(fg, ptr::null_mut())
+        } else {
+            0
+        };
+        // 前台窗口本来就是我们自己的线程时不需要 attach（也 attach 不了）
+        let attached =
+            tid_fg != 0 && tid_fg != tid_self && AttachThreadInput(tid_self, tid_fg, 1) != 0;
+
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
+
+        if attached {
+            AttachThreadInput(tid_self, tid_fg, 0);
+        }
+    }
+}
+
+/// 光标所在那块显示器的整块矩形（物理像素）。
+///
+/// 副屏 / DPI 缩放下 `primary_monitor()` 给的是主屏，用它的 bottom 判定
+/// 「有没有压到屏幕最下面」在副屏上永远是错的。这里按光标位置取 monitor。
+pub fn monitor_rect_at_cursor() -> Option<Rect> {
+    let (x, y) = cursor_pos();
+    unsafe {
+        // MONITOR_DEFAULTTONEAREST = 2
+        let m = MonitorFromPoint(Point { x, y }, 2);
+        if m == 0 {
+            return None;
+        }
+        let mut mi = MonitorInfoW {
+            cb_size: std::mem::size_of::<MonitorInfoW>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(m, &mut mi) == 0 {
+            return None;
+        }
+        Some(mi.rc_monitor)
+    }
+}
+
+/// 该窗口是不是当前前台窗口。
+/// 无边框自绘窗口里，前台有可能落在 WebView2 的子窗口上，所以用根祖先比较。
+pub fn is_foreground_window(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    const GA_ROOT: u32 = 2;
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg == 0 {
+            return false;
+        }
+        fg == hwnd || GetAncestor(fg, GA_ROOT) == hwnd
     }
 }
 
@@ -1067,6 +1217,7 @@ pub struct Point {
 #[link(name = "user32")]
 extern "system" {
     fn GetCursorPos(p: *mut Point) -> i32;
+    fn GetAsyncKeyState(vkey: i32) -> i16;
 }
 
 /// 当前光标屏幕坐标（物理像素）
@@ -1076,4 +1227,91 @@ pub fn cursor_pos() -> (i32, i32) {
         GetCursorPos(&mut p);
     }
     (p.x, p.y)
+}
+
+/// 鼠标左键当前是否按住。
+///
+/// 拖 Dock 走的是系统原生拖动循环（ReleaseCapture + WM_NCLBUTTONDOWN/HTCAPTION），
+/// 那个模态循环跑在别的消息泵里，WebView 收不到 pointerup，前端没法自己解除
+/// 「拖动中」标记 —— 只能由守护线程轮询真实按键状态兜底。
+pub fn left_button_down() -> bool {
+    // 高字节最高位（0x8000）= 当前按下
+    unsafe { (GetAsyncKeyState(0x01) as u16 & 0x8000) != 0 }
+}
+
+#[cfg(test)]
+mod probe_dock {
+    use super::*;
+    use std::sync::Mutex;
+
+    static HITS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowTextW(hwnd: isize, out: *mut u16, max: i32) -> i32;
+        fn EnumWindows(cb: Option<extern "system" fn(isize, isize) -> i32>, lparam: isize) -> i32;
+        fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindowRect(hwnd: isize, out: *mut Rect) -> i32;
+    }
+
+    extern "system" fn collect(hwnd: isize, _l: isize) -> i32 {
+        let mut buf = [0u16; 256];
+        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), 256) };
+        let title = String::from_utf16_lossy(&buf[..len.max(0) as usize]);
+        if title == "dock" {
+            if let Ok(mut v) = HITS.lock() {
+                v.push(hwnd);
+            }
+        }
+        1
+    }
+
+    /// 运行时探针（只读）：cargo test --bin desk dump_dock_window -- --nocapture
+    /// 找标题为 dock 的顶层窗口，打印 ex-style / 置顶位 / 矩形。
+    #[test]
+    fn dump_dock_window() {
+        if let Ok(mut v) = HITS.lock() {
+            v.clear();
+        }
+        unsafe { EnumWindows(Some(collect), 0) };
+        let hits = HITS.lock().map(|v| v.clone()).unwrap_or_default();
+        if hits.is_empty() {
+            println!("no window titled 'dock' (PaneDesk 没在跑？)");
+            return;
+        }
+        for h in hits {
+            let ex = unsafe { GetWindowLongPtrW(h, -20) };
+            let mut r = Rect::default();
+            unsafe { GetWindowRect(h, &mut r) };
+            let owner = unsafe { GetWindowLongPtrW(h, -8) };
+            println!(
+                "hwnd=0x{h:X} visible={} topmost={} toolwindow={} noactivate={} owner=0x{owner:X} rect=({},{},{},{})",
+                unsafe { IsWindowVisible(h) } != 0,
+                ex & WS_EX_TOPMOST != 0,
+                ex & WS_EX_TOOLWINDOW != 0,
+                ex & WS_EX_NOACTIVATE != 0,
+                r.left,
+                r.top,
+                r.right,
+                r.bottom
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod probe_monitor {
+    use super::*;
+
+    /// 运行时探针：cargo test --bin desk dump_cursor_monitor -- --nocapture
+    /// 打印光标坐标和按光标取的显示器矩形（不修改任何东西）。
+    #[test]
+    fn dump_cursor_monitor() {
+        let (x, y) = cursor_pos();
+        println!("cursor=({x},{y})");
+        println!("monitor_rect_at_cursor={:?}", monitor_rect_at_cursor());
+        let (fgc, fgr) = foreground_info();
+        println!("fg={fgc} rect=({},{},{},{})", fgr.left, fgr.top, fgr.right, fgr.bottom);
+    }
 }

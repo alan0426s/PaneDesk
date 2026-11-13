@@ -122,6 +122,7 @@ extern "system" {
     fn SetForegroundWindow(hwnd: isize) -> i32;
     fn ShowWindowAsync(hwnd: isize, cmd: i32) -> i32;
     fn PrintWindow(hwnd: isize, hdc: isize, flags: u32) -> i32;
+    fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
     fn GetDC(hwnd: isize) -> isize;
     fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
 }
@@ -378,12 +379,11 @@ fn scan() -> Vec<RunningGroup> {
         // 组内：未最小化在前，其次按句柄稳定排序
         g.windows.sort_by_key(|w| (w.minimized, w.handle));
     }
-    // 前台应用排最前，其余按名字
-    list.sort_by(|a, b| {
-        b.foreground
-            .cmp(&a.foreground)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    // 只按名字稳定排序，**不要按 foreground 把当前窗口提到最前**。
+    // groups 是 HashMap，不排序本身也是乱序；按 foreground 排的结果是
+    // 「点开/激活某个应用 → 它的图标瞬间跳到临时区第一个位置」，用户明确不要这种移动。
+    // `foreground` 字段仍保留给前端画高亮，但不参与排序。
+    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     list
 }
 
@@ -458,6 +458,26 @@ pub fn running_activate(handle: i64) -> Result<(), String> {
             return Err("窗口已关闭".into());
         }
         activate_impl(hwnd);
+    }
+    Ok(())
+}
+
+/// 预览里点某个窗口右上角的 ×：只关掉**这一个**窗口。
+///
+/// 发 `WM_CLOSE` 让应用自己走关闭/保存确认流程，不动同进程的其它窗口，
+/// 更不会 TerminateProcess。必须用 `PostMessageW`（异步）：
+/// 应用可能弹「是否保存」对话框，`SendMessage` 会把 Tauri 主线程堵死。
+#[tauri::command]
+pub fn running_close(handle: i64) -> Result<(), String> {
+    const WM_CLOSE: u32 = 0x0010;
+    let hwnd = handle as isize;
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return Err("窗口已关闭".into());
+        }
+        if PostMessageW(hwnd, WM_CLOSE, 0, 0) == 0 {
+            return Err("无法向窗口发送关闭消息".into());
+        }
     }
     Ok(())
 }

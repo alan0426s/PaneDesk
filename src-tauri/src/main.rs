@@ -1,12 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod account;
+mod todo_card;
 mod config;
 mod clock;
 mod cells;
 mod backdrop;
 mod docktip;
 mod dockmenu;
+mod dock_popup;
 mod dockpreview;
 mod imgcomp;
 mod videodl;
@@ -20,8 +23,6 @@ mod media;
 mod messenger;
 mod notify_apps;
 mod taskbar;
-// AirDeck 式原生托盘：系统通知区剪裁搬运（独立模块，可一键还原）
-mod native_tray;
 mod toolbox;
 mod snap;
 mod running;
@@ -30,6 +31,11 @@ mod ccx;
 mod translate;
 mod ccwindow;
 mod workbench;
+// Atrium 式开始栏：Windows 开始菜单固定项 + 全应用搜索 + 独立玻璃面板
+mod start_menu;
+// Atrium 式右侧面板：托盘图标枚举 + 托盘/日历/通知三窗 + 状态圆环电量
+mod tray_ui;
+mod atrium_panels;
 // 异地组网隧道：iroh（QUIC）应用层 TCP 转发，纯用户态、不需要管理员
 mod tunnel;
 // 桌面收入组件：常驻桌面层的小玻璃卡，显示今日已挣（开关在工作台设置里）
@@ -131,10 +137,6 @@ fn main() {
             }
         })
         .setup(|app| {
-            // 必须最早：上次进程若被强杀，任务栏会一直停在 Dock 坐标上。
-            // 先无条件还原，再按配置决定是否重新接管。
-            native_tray::init(app.handle());
-
             // 托盘菜单：打开工作台 + 退出；左键单击不弹菜单，设置走双击
             let open_workbench_item =
                 MenuItem::with_id(app, "workbench-open", "打开工作台", true, None::<&str>)?;
@@ -196,11 +198,18 @@ fn main() {
             dockpreview::init(app.handle());
             // 控制中心（音量 + Wi-Fi）：启动即建好隐藏窗口
             ccwindow::init(app.handle());
+            // Atrium 式开始栏：启动即建好隐藏窗口
+            start_menu::init(app.handle());
+            // Atrium 式右侧三块面板：启动即建好隐藏窗口
+            atrium_panels::init(app.handle());
+            // Atrium 式托盘 UIA 工作线程（STA）：读取/真点击都由它独占 COM
+            tray_ui::init();
             // Dock 右键菜单窗：同上，浮在 Dock 上方
             dockmenu::init(app.handle());
             spawn_dock_keeper(app.handle());
                         // 随记：按 memos.json 恢复单窗口面板（常驻/隐藏两种状态）
             memo::init(app.handle());
+            todo_card::init(app.handle());
             // 桌面时钟挂件：按 clock.json 决定是否创建
             clock::init(app.handle());
             // 桌面格子：按 cells.json 恢复所有可见格子（每格一个窗口）
@@ -257,6 +266,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            account::account_profile,
             commands::load_dock_config,
             commands::save_dock_config,
             commands::dock_resize,
@@ -314,6 +324,13 @@ fn main() {
             commands::open_url,
             commands::list_browsers,
             commands::toggle_desktop_icons,
+            commands::show_desktop,
+            commands::prune_missing_tiles,
+            commands::launcher_left_button_down,
+            commands::dock_edge_hide_done,
+            commands::dock_drag_begin,
+            commands::dock_drag_end,
+            commands::open_notification_source,
             commands::set_desktop_icons,
             commands::desktop_icons_visible,
             commands::autostart_enabled,
@@ -330,17 +347,8 @@ fn main() {
             commands::import_configs,
             commands::load_app_settings,
             commands::set_theme,
-            taskbar::set_taskbar_transparency,
-            taskbar::set_taskbar_opacity,
-            taskbar::taskbar_state,
-            native_tray::native_tray_status,
-            native_tray::set_native_tray,
-            native_tray::native_tray_full_taskbar,
-            native_tray::native_tray_app_icons_only,
-            native_tray::tray_widget_move,
-            native_tray::tray_widget_save_pos,
-            native_tray::tray_widget_set_glass,
-            dockmenu::tray_menu_show,
+            taskbar::set_hide_taskbar,
+            taskbar::taskbar_hidden_state,
             commands::load_launcher_config,
             commands::save_launcher_config,
             commands::toggle_launcher,
@@ -414,9 +422,23 @@ fn main() {
             workbench::load_workbench_settings,
             workbench::save_workbench_settings,
             workbench::save_workbench_todos,
+            workbench::todo_add,
+            workbench::todo_toggle,
+            workbench::todo_remove,
+            workbench::todo_update,
+            todo_card::todo_card_state,
+            todo_card::todo_card_set_visible,
+            todo_card::todo_card_move,
+            todo_card::todo_card_move_end,
+            todo_card::todo_card_close,
+            todo_card::todo_card_open_settings,
+            todo_card::todo_card_drag_start,
+            todo_card::todo_card_drag_move,
+            todo_card::todo_card_drag_end,
             running::running_snapshot,
             running::running_toggle,
             running::running_activate,
+            running::running_close,
             running::running_thumb,
             running::resolve_shortcuts,
             dockpreview::dock_preview_show,
@@ -464,14 +486,28 @@ fn main() {
             pay_widget::pay_widget_open_settings,
             pay_widget::pay_widget_drag,
             pay_widget::pay_widget_save_pos,
+            start_menu::start_apps,
+            start_menu::start_pins,
+            start_menu::start_launch,
+            start_menu::start_power,
+            start_menu::start_toggle,
+            start_menu::start_hide,
+            tray_ui::tray_icons,
+            tray_ui::tray_click,
+            tray_ui::tray_open_system,
+            tray_ui::tray_uia_probe,
+            atrium_panels::panel_toggle,
+            atrium_panels::panel_hide,
+            atrium_panels::tray_toggle,
+            atrium_panels::atrium_battery,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
+        .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
                 videodl::stop_server();
-                // 系统任务栏属于全局状态：退出前必须还原，配置保持用户原样
-                native_tray::shutdown(app);
+                // 任务栏是我们藏起来的，退出必须还原，否则用户没有任何入口救回来
+                taskbar::restore();
             }
         });
 }
@@ -494,17 +530,9 @@ fn show_main_unless_autostart(app: &tauri::AppHandle) {
 }
 
 fn open_settings(app: &tauri::AppHandle) {
-    // 工作台是置顶覆盖层：不收起的话设置窗会被它整个盖住
-    if let Some(wb) = app.get_webview_window(workbench::LABEL) {
-        let _ = wb.hide();
-    }
-    if let Some(w) = app.get_webview_window("main") {
-        if let Ok(hwnd) = w.hwnd() {
-            sys::restore_if_minimized(hwnd.0 as isize);
-        }
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
+    // 托盘菜单点进来时前台是 explorer，直接 set_focus 会被前台锁吃掉；
+    // focus_main_window 里做的是「收覆盖层 + 还原最小化 + 强抢前台」。
+    commands::focus_main_window(app);
     if let Err(e) = app.emit("app-open-settings", "dock") {
         eprintln!("[tray] emit app-open-settings failed: {e}");
     }
@@ -619,6 +647,12 @@ fn hide_main_instead_of_close(app: &tauri::AppHandle) {
     }
 }
 
+/// 「触底滑出」的触发阈值：光标离屏幕物理底边不超过这么多像素才算触底。
+///
+/// 只留 2px —— 用户要的是「顶到屏幕最下面那条边才弹」，给 10px 会在离底还有
+/// 一小段距离时就滑出来，手感是「还没到底就冒出来」。
+const EDGE_TRIGGER_PX: i32 = 2;
+
 /// Dock 常驻桌面层的守护线程（照 DeskBox 的 DesktopPinned 方案）。
 ///
 /// 核心是**把 Explorer 桌面图标宿主 SHELLDLL_DefView 设为窗口 owner**：
@@ -634,6 +668,14 @@ fn spawn_dock_keeper(app: &tauri::AppHandle) {
         let mut def_view: isize = 0;
         let mut placed = false;
         let mut last_log = Instant::now() - Duration::from_secs(5);
+        // 上一次生效的层级组合 (edge, topmost)。只在组合变化时改层级，
+        // 避免每 80ms 重发 SetWindowPos 闪烁。
+        // 之所以不是只记 edge：拖拽模式新增了「Dock 置顶」开关，开/关也要换一套层级。
+        let mut last_layer: Option<(bool, bool)> = None;
+        // 触底滑出的上一次「该显示」状态，避免每 80ms 反复发事件
+        let mut last_should: Option<bool> = None;
+        // 触底滑出：鼠标离开 Dock 范围的起始时刻（收起延迟计时，见 edge 分支）
+        let mut left_since: Option<Instant> = None;
 
         loop {
             std::thread::sleep(Duration::from_millis(80));
@@ -641,29 +683,202 @@ fn spawn_dock_keeper(app: &tauri::AppHandle) {
                 return;
             };
 
-            let visible = dock.is_visible().unwrap_or(false);
+            let cfg = crate::config::load(&app).unwrap_or_default();
+            let edge = cfg.settings.mode == "edge";
+            // edge 模式天生置顶；拖拽模式只有在「Dock 置顶」开关打开时才置顶。
+            // 置顶的窗口**不能挂桌面 owner**，否则 SetWindowPos(HWND_TOPMOST) 会被系统忽略。
+            let want_top = edge || (!edge && cfg.settings.dock_always_on_top);
+            let layer = (edge, want_top);
             let hwnd = dock.hwnd().map(|h| h.0 as isize).ok();
+
+            // ---------- 模式 / 置顶开关切换：调整层级 ----------
+            if last_layer != Some(layer) {
+                // 两套模式的状态互相污染是「切换后 Dock 消失」的根源：
+                // - last_should 停在 Some(false) / EDGE_WANTED 还是 false，切回来时不发 enter 事件；
+                // - 前端面板上残留的 .edge-leave（opacity:0 + translateY(120%)），
+                //   窗口明明 show 了，画面却是空的。
+                // 所以切换时一律复位，并让前端把动画类摘掉。
+                last_should = None;
+                left_since = None;
+                commands::EDGE_WANTED.store(false, Ordering::Relaxed);
+                commands::EDGE_DRAG.store(false, Ordering::Relaxed);
+                let _ = app.emit_to("dock", "dock-edge-reset", ());
+                if let Some(raw) = hwnd {
+                    if want_top {
+                        // 有桌面 owner 的窗口无法置顶，必须先脱离桌面层
+                        sys::detach_from_desktop_layer(raw);
+                        // ★ 必须先清掉 tao 的 ALWAYS_ON_BOTTOM flag（tauri.conf 里
+                        //   dock 是 alwaysOnBottom: true）：tao 的 WM_WINDOWPOSCHANGING
+                        //   处理里写着 `if flags.contains(ALWAYS_ON_BOTTOM) {
+                        //   hwndInsertAfter = HWND_BOTTOM }`，会把我们每一次
+                        //   SetWindowPos(HWND_TOPMOST) 的 z 序参数强行改成 HWND_BOTTOM。
+                        let _ = dock.set_always_on_bottom(false);
+                        let _ = dock.set_always_on_top(true);
+                        // tao 的 set_always_on_top 走异步队列，这里同步兜底；
+                        // 守护线程每轮还会再核对一次。
+                        sys::ensure_topmost(raw);
+                        if edge {
+                            let _ = dock.hide(); // 初始收起，等鼠标触底
+                        } else {
+                            // 拖拽 + 置顶：窗口要一直显示，只是不再挂桌面层
+                            let _ = dock.show();
+                            sys::show_no_activate(raw);
+                        }
+                    } else {
+                        let _ = dock.set_always_on_top(false);
+                        // 回到桌面层：tao 的 flag 要装回去，否则 attach 压到底部后
+                        // 任意一次 SetWindowPos 都会把它掀到 z 序顶层
+                        let _ = dock.set_always_on_bottom(true);
+                        // 触底滑出模式里窗口可能正处在 hide 状态，这里必须显式 show
+                        let _ = dock.show();
+                        sys::show_no_activate(raw);
+                        placed = false; // 下一轮重新 attach 桌面层
+                    }
+                    // 只有真的改过层级才算切换完成：hwnd 还没就绪时不记，
+                    // 否则会永远停在「以为切过了」，桌面层 owner 和置顶都补不上。
+                    last_layer = Some(layer);
+                }
+            }
+
+            if let Some(raw) = hwnd {
+                // tao 会绝对赋值重写 GWL_EXSTYLE，tool-window 位要周期保活
+                sys::ensure_tool_window(raw);
+                // 置顶同样要保活：掉出置顶带时 Dock 会被别的窗口整个盖住，
+                // 表现就是「桌面上触底能滑出来，开着别的窗口就滑不出来」。
+                // 幂等，只有真掉了才发一次 SetWindowPos，不会闪。
+                if want_top {
+                    sys::ensure_topmost(raw);
+                }
+            }
+
+            // ---------- 触底滑出模式：置顶 + 鼠标碰屏幕底部才出现 ----------
+            if edge {
+                let (cx, cy) = sys::cursor_pos();
+                // 触发点是**屏幕物理最底部那条边**（任务栏底边），不是工作区底
+                // （那是任务栏上沿）。用光标所在那块显示器算 —— 副屏 / DPI 缩放时
+                // `primary_monitor()` 的高度和光标根本不在一套坐标里。
+                // 阈值只留 2px：鼠标要真的顶到屏幕最下面的像素才滑出，
+                // 之前给 10px 会在离底还有一小段时就弹出来，手感是「还没到底就冒出来」。
+                let screen_bottom = sys::monitor_rect_at_cursor()
+                    .map(|r| r.bottom)
+                    // 取不到（远程桌面 / 显示器热插拔瞬间）就退回主屏：宁可
+                    // 边界算得糙一点，也不能让整个「触底滑出」直接失效。
+                    .or_else(|| {
+                        app.primary_monitor()
+                            .ok()
+                            .flatten()
+                            .map(|m| m.position().y + m.size().height as i32)
+                    })
+                    .unwrap_or(i32::MAX);
+                let near_bottom = cy >= screen_bottom.saturating_sub(EDGE_TRIGGER_PX);
+                // 只有 Dock 已经显示时才认「鼠标在 Dock 上」。
+                // 隐藏状态下窗口还停在原位，不判可见性就等于「手一进到 Dock 本该
+                // 出现的那片区域就弹出来」，同样不够触底。
+                let in_dock = dock.is_visible().unwrap_or(false)
+                    && match (dock.outer_position(), dock.outer_size()) {
+                    (Ok(p), Ok(sz)) => {
+                        cx >= p.x - 8
+                            && cx <= p.x + sz.width as i32 + 8
+                            && cy >= p.y - 8
+                            && cy <= p.y + sz.height as i32 + 8
+                    }
+                    _ => false,
+                };
+                // 拖动中不能收起：原生拖动循环里鼠标会短暂离开窗口矩形，
+                // 一旦按 in_dock 判定就会「拖到一半面板消失」。
+                // pointerup 会被拖动循环吞掉，所以用真实按键状态兜底解除。
+                if commands::EDGE_DRAG.load(Ordering::Relaxed) && !sys::left_button_down() {
+                    commands::EDGE_DRAG.store(false, Ordering::Relaxed);
+                }
+                let dragging = commands::EDGE_DRAG.load(Ordering::Relaxed);
+                // 弹窗（控制中心 / 多窗口预览）自己管显隐，Dock 不再为它们的
+                // 矩形开特例 —— 互相知道对方矩形就是「打补丁」，改一边必然牵动另一边。
+                let should_show = near_bottom || in_dock || dragging;
+                crate::commands::EDGE_WANTED.store(should_show, Ordering::Relaxed);
+
+                // ---- 收起延迟 ------------------------------------------------
+                // 常驻应用有多个窗口时，鼠标要从 Dock 移到它弹出的窗口预览/菜单上去点，
+                // 只要一离开 Dock 矩形就立刻发 leave，面板会在半路沉下去，根本点不到。
+                // 这里要求「持续离开超过 delay_ms」才允许收起；中途回来就取消计时。
+                // 0 = 保持原来的立刻收起（老配置没这个字段时默认 500ms）。
+                let delay_ms = cfg.settings.edge_hide_delay_ms.clamp(0.0, 5000.0) as u64;
+                let hide_ready = if should_show {
+                    left_since = None;
+                    false
+                } else {
+                    match left_since {
+                        None => {
+                            left_since = Some(Instant::now());
+                            delay_ms == 0
+                        }
+                        Some(t) => t.elapsed() >= Duration::from_millis(delay_ms),
+                    }
+                };
+                let target_show = should_show || !hide_ready;
+
+                // 显隐一律走 tao（绕过它裸 ShowWindow 会让后续 hide() 被跳过）
+                if last_should != Some(target_show) {
+                    if target_show {
+                        // 先发事件让前端把面板摆到窗口下方，再 show，
+                        // 这样第一帧就是从底部往上弹，不会先闪一下完整 Dock
+                        let _ = app.emit_to("dock", "dock-edge-enter", ());
+                        let _ = dock.show();
+                        // tao 的 show 会重放窗口 flag（dock 在 tauri.conf 里是
+                        // alwaysOnBottom），显示完立刻把置顶补回来，否则会被
+                        // 前面那个窗口盖住，表现就是「滑出来了但看不见」。
+                        if let Some(raw) = hwnd {
+                            sys::ensure_topmost(raw);
+                        }
+                    } else {
+                        // 收起动画播完，前端调 dock_edge_hide_done 才真正 hide
+                        let _ = app.emit_to("dock", "dock-edge-leave", ());
+                    }
+                    last_should = Some(target_show);
+                    // 打印的是动作之后的状态，方便现场核对「到底弹没弹、是不是置顶」
+                    eprintln!(
+                        "[dock-edge] show={target_show} cursor=({cx},{cy}) screen_bottom={screen_bottom} trigger<= {} topmost={} visible={} in_dock={in_dock} delay_ms={delay_ms}",
+                        screen_bottom.saturating_sub(EDGE_TRIGGER_PX),
+                        hwnd.map(sys::is_topmost).unwrap_or(false),
+                        dock.is_visible().unwrap_or(false),
+                    );
+                }
+                continue;
+            }
+
+            // ---------- 拖拽模式 ----------
+            let visible = dock.is_visible().unwrap_or(false);
             let minimized = hwnd.map(sys::is_minimized).unwrap_or(false);
             let mut owner_ok = false;
 
             if let Some(raw) = hwnd {
-                // Explorer 重启后旧的桌面图标宿主会失效，重新寻找
-                if def_view == 0 || !sys::is_window(def_view) {
-                    def_view = sys::find_desktop_icon_view();
-                    placed = false;
-                }
-                // 桌面层 owner 附加（只给最低位置约束 + 扛过「显示桌面」）
-                if def_view != 0 && (!placed || sys::owner_of(raw) != def_view) {
-                    placed = sys::attach_to_desktop_layer(raw, def_view);
-                }
-                owner_ok = def_view != 0 && sys::owner_of(raw) == def_view;
+                if want_top {
+                    // 「Dock 置顶」开着：**不能挂桌面 owner**（有 owner 的窗口
+                    // SetWindowPos(HWND_TOPMOST) 会被系统忽略）。层级已经在上面的
+                    // 切换块里设好、每轮 ensure_topmost 保活，这里只负责显隐。
+                    // 代价是 Win+D 时不再靠桌面层扛，但置顶窗本来就在所有窗口之上。
+                    if minimized {
+                        sys::restore_if_minimized(raw);
+                    }
+                    if !visible {
+                        sys::show_no_activate(raw);
+                    }
+                } else {
+                    // 默认：常驻桌面层（SHELLDLL_DefView 作 owner + HWND_BOTTOM）
+                    if def_view == 0 || !sys::is_window(def_view) {
+                        def_view = sys::find_desktop_icon_view();
+                        placed = false;
+                    }
+                    if def_view != 0 && (!placed || sys::owner_of(raw) != def_view) {
+                        placed = sys::attach_to_desktop_layer(raw, def_view);
+                    }
+                    owner_ok = def_view != 0 && sys::owner_of(raw) == def_view;
 
-                sys::ensure_tool_window(raw);
-                if minimized {
-                    sys::restore_if_minimized(raw);
-                }
-                if !visible {
-                    sys::show_no_activate(raw);
+                    if minimized {
+                        sys::restore_if_minimized(raw);
+                    }
+                    if !visible {
+                        sys::show_no_activate(raw);
+                    }
                 }
             }
 
@@ -671,7 +886,7 @@ fn spawn_dock_keeper(app: &tauri::AppHandle) {
                 last_log = Instant::now();
                 let (fg_class, fg_rect) = sys::foreground_info();
                 eprintln!(
-                    "[dock] visible={visible} minimized={minimized} owner_ok={owner_ok} def_view=0x{def_view:X} fg={fg_class} fg_rect=({},{},{},{})",
+                    "[dock] mode=drag top={want_top} visible={visible} minimized={minimized} owner_ok={owner_ok} def_view=0x{def_view:X} fg={fg_class} fg_rect=({},{},{},{})",
                     fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom
                 );
             }

@@ -46,6 +46,10 @@ pub struct WorkbenchTodo {
     /// 创建时间 HH:mm（工作台卡片右侧展示）
     #[serde(default)]
     pub time: String,
+    /// 归属日期 `YYYY-MM-DD`（本地时区，由前端算好传进来）。
+    /// 空串 = 老数据（不分日期），前端一律当作「今天」。
+    #[serde(default)]
+    pub date: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -434,6 +438,101 @@ pub fn save_workbench_todos(app: AppHandle, todos: Vec<WorkbenchTodo>) {
     // 设置页的「待办」与工作台卡片共用这份列表：任何一侧改动都广播，
     // 另一侧（若开着）立即刷新，避免两边各自持有旧副本。
     let _ = app.emit("workbench-todos", &s.todos);
+}
+
+/* ---------------- 细粒度待办命令 ----------------
+ * 现在待办被四处同时读写（设置页日历 / 桌面待办格子 / 灵动岛 / 工作台），
+ * 「整表覆盖」会互相冲掉对方的改动。这里统一在 Rust 侧读改写 + 广播全量列表，
+ * 前端只发起动作、不自己算新表。日期由前端算好（本地时区）传进来。 */
+
+fn save_todos_and_broadcast(app: &AppHandle, mut s: WorkbenchSettings) -> Vec<WorkbenchTodo> {
+    s.todos.sort_by(|a, b| {
+        // 同一天内：未完成在前，其次新加的在前
+        a.date
+            .cmp(&b.date)
+            .then(a.done.cmp(&b.done))
+            .then(b.time.cmp(&a.time))
+    });
+    if let Err(e) = save(app, &s) {
+        eprintln!("[workbench] save todos failed: {e}");
+    }
+    let _ = app.emit("workbench-todos", &s.todos);
+    s.todos
+}
+
+fn now_id() -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("t{ms}")
+}
+
+/// 新增一条待办。`date` = `YYYY-MM-DD`，`time` = `HH:mm`（都从前端来）。
+#[tauri::command]
+pub fn todo_add(
+    app: AppHandle,
+    date: String,
+    text: String,
+    time: String,
+) -> Vec<WorkbenchTodo> {
+    let mut s = load(&app);
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return s.todos;
+    }
+    s.todos.insert(
+        0,
+        WorkbenchTodo {
+            id: now_id(),
+            text,
+            done: false,
+            time,
+            date,
+        },
+    );
+    save_todos_and_broadcast(&app, s)
+}
+
+#[tauri::command]
+pub fn todo_toggle(app: AppHandle, id: String) -> Vec<WorkbenchTodo> {
+    let mut s = load(&app);
+    if let Some(t) = s.todos.iter_mut().find(|t| t.id == id) {
+        t.done = !t.done;
+    }
+    save_todos_and_broadcast(&app, s)
+}
+
+#[tauri::command]
+pub fn todo_remove(app: AppHandle, id: String) -> Vec<WorkbenchTodo> {
+    let mut s = load(&app);
+    s.todos.retain(|t| t.id != id);
+    save_todos_and_broadcast(&app, s)
+}
+
+/// 改文字 / 改归属日期（桌面格子里把待办挪到别的日子用）。
+#[tauri::command]
+pub fn todo_update(
+    app: AppHandle,
+    id: String,
+    text: Option<String>,
+    date: Option<String>,
+) -> Vec<WorkbenchTodo> {
+    let mut s = load(&app);
+    if let Some(t) = s.todos.iter_mut().find(|t| t.id == id) {
+        if let Some(x) = text {
+            let x = x.trim().to_string();
+            if !x.is_empty() {
+                t.text = x;
+            }
+        }
+        if let Some(d) = date {
+            if !d.is_empty() {
+                t.date = d;
+            }
+        }
+    }
+    save_todos_and_broadcast(&app, s)
 }
 
 #[cfg(test)]

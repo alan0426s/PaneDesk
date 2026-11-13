@@ -15,6 +15,17 @@ const { message } = AntApp.useApp()
 
 const FIXED_KINDS = ['launcher', 'thispc', 'desktopicons']
 
+/** 时间颜色预设：纯白（默认）/ 冷蓝 / 暖金 / 墨黑；右侧 + 可以自己取色 */
+const CLOCK_COLORS = ['#ffffff', '#3d5680', '#b7791f', '#1f2328']
+
+function sameColor(a: string | undefined, b: string): boolean {
+  return (a || '').toLowerCase() === b.toLowerCase()
+}
+
+function pickClockColor(e: Event) {
+  styleDraft.value.clockColor = (e.target as HTMLInputElement).value
+}
+
 const config = ref<DockConfig>(structuredClone(DEFAULT_DOCK_CONFIG))
 const styleDraft = ref<DockSettings>({ ...DEFAULT_DOCK_CONFIG.settings })
 const loading = ref(true)
@@ -155,6 +166,29 @@ async function load() {
   }
 }
 
+/** Dock 模式是行为开关，改完立刻落盘生效，不走外观草稿的「确认」 */
+async function setDockMode(v: 'drag' | 'edge') {
+  config.value.settings.mode = v
+  await persist('已切换 Dock 模式')
+}
+
+async function setBottomOffset(v: number) {
+  config.value.settings.bottomOffset = v
+  await persist('离底部距离已更新')
+}
+
+/** 拖拽模式：让 Dock 置顶（盖在其他窗口上）。守护线程下一轮就换层级。 */
+async function setDockAlwaysOnTop(v: boolean) {
+  config.value.settings.dockAlwaysOnTop = v
+  await persist(v ? 'Dock 已置顶' : 'Dock 已回到桌面层')
+}
+
+/** 触底滑出：鼠标移出 Dock 后延迟多久才开始收起。0 = 立刻收起。 */
+async function setEdgeHideDelay(v: number) {
+  config.value.settings.edgeHideDelayMs = v
+  await persist('收起延迟已更新')
+}
+
 /** 点「确认」才把样式草稿写入配置并实时生效 */
 async function applyStyle() {
   config.value.settings = { ...styleDraft.value }
@@ -211,6 +245,64 @@ function removeTile(i: number) {
   <div class="page">
     <a-spin :spinning="loading">
       <SettingsSection
+        title="Dock 模式"
+        desc="拖拽模式 = 按住 Dock 顶部边缘可拖到任意位置，默认常驻桌面层（会被其他窗口盖住），可打开「Dock 置顶」盖在窗口上；触底滑出 = 与灵动岛同一层级、鼠标碰屏幕底部才从底部弹出，此模式不能拖拽 Dock，纵向位置由「离底部距离」控制。"
+      >
+        <SettingsRow title="显示模式" subtitle="切换后立即生效，不需要点下面的「确认」">
+          <a-radio-group
+            :value="config.settings.mode || 'drag'"
+            button-style="solid"
+            @change="(e: any) => setDockMode(e?.target?.value ?? 'drag')"
+          >
+            <a-radio-button value="drag">拖拽模式</a-radio-button>
+            <a-radio-button value="edge">触底滑出</a-radio-button>
+          </a-radio-group>
+        </SettingsRow>
+        <SettingsRow
+          v-if="(config.settings.mode || 'drag') === 'drag'"
+          title="Dock 置顶"
+          subtitle="打开后 Dock 会盖在其他窗口上；关闭则常驻桌面层（能扛 Win+D，但会被窗口挡住）"
+        >
+          <a-switch
+            :checked="config.settings.dockAlwaysOnTop ?? false"
+            @change="(v: boolean) => setDockAlwaysOnTop(v)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          v-if="(config.settings.mode || 'drag') === 'edge'"
+          title="离底部距离"
+          subtitle="Dock 底边到屏幕底部的距离，越大越靠上（触底滑出模式不能拖拽，只能调这里）"
+        >
+          <a-slider
+            :value="config.settings.bottomOffset ?? 12"
+            :min="0"
+            :max="200"
+            :step="4"
+            style="width: 180px"
+            @after-change="(v: number) => setBottomOffset(v)"
+          />
+          <span class="mode-off">{{ config.settings.bottomOffset ?? 12 }} px</span>
+        </SettingsRow>
+
+        <SettingsRow
+          v-if="(config.settings.mode || 'drag') === 'edge'"
+          title="收起延迟"
+          subtitle="鼠标移出 Dock 后等多久才收起；常驻应用有多个窗口时，留点时间移过去点选。0 = 立刻收起"
+        >
+          <a-slider
+            :value="config.settings.edgeHideDelayMs ?? 500"
+            :min="0"
+            :max="2000"
+            :step="100"
+            style="width: 180px"
+            @after-change="(v: number) => setEdgeHideDelay(v)"
+          />
+          <span class="mode-off">{{ config.settings.edgeHideDelayMs ?? 500 }} ms</span>
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection
         title="外观"
         desc="拖动滑杆只改草稿，点「确认」后才保存并实时生效；Dock 常驻桌面层，其他窗口会盖在它上面。"
       >
@@ -249,6 +341,27 @@ function removeTile(i: number) {
             unit="%"
             :ends="['不透明', '透明']"
           />
+        </SettingsRow>
+
+        <SettingsRow
+          title="时间颜色"
+          subtitle="Dock 右侧时钟数字的颜色，默认纯白；浅色壁纸下白字会糊，换深色更清楚"
+        >
+          <div class="clock-colors">
+            <button
+              v-for="c in CLOCK_COLORS"
+              :key="c"
+              class="cc-dot"
+              :class="{ on: sameColor(styleDraft.clockColor, c) }"
+              :style="{ background: c }"
+              :title="c"
+              @click="styleDraft.clockColor = c"
+            />
+            <label class="cc-custom" title="自定义颜色">
+              <span class="cc-plus" :style="{ color: styleDraft.clockColor }">+</span>
+              <input type="color" :value="styleDraft.clockColor" @input="pickClockColor" />
+            </label>
+          </div>
         </SettingsRow>
 
         <SettingsRow
@@ -356,6 +469,73 @@ function removeTile(i: number) {
 </template>
 
 <style scoped>
+.mode-off {
+  min-width: 46px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 时间颜色选择：预设色块 + 自定义取色 */
+.clock-colors {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cc-dot {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+  transition:
+    transform 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+.cc-dot:hover {
+  transform: translateY(-1px);
+}
+
+.cc-dot.on {
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.72),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+}
+
+.cc-custom {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  border-radius: 9px;
+  border: 1px dashed rgba(255, 255, 255, 0.34);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.cc-custom input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.cc-plus {
+  font-size: 13px;
+  line-height: 1;
+  pointer-events: none;
+}
+
 .badge {
   font-size: 11.5px;
   color: #fdba74;

@@ -199,10 +199,108 @@ pub fn save_dock_config(
     config: crate::config::DockConfig,
 ) -> Result<(), String> {
     crate::config::save(&app, &config)?;
+    // 模式 / 底部距离改了要立刻重新摆位（守护线程下一轮会切层级）
+    apply_dock_window(&app);
     if let Err(e) = app.emit("dock-config-changed", ()) {
         eprintln!("[config] emit dock-config-changed failed: {e}");
     }
     Ok(())
+}
+
+/// 触底滑出模式：守护线程当前是否希望 Dock 可见（收起动画结束后前端来问）
+pub static EDGE_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 正在被用户拖动（按住拖拽带）。拖动中原生拖动循环会吞掉 WebView 的 pointerup，
+/// 所以由守护线程用 `GetAsyncKeyState` 兜底解除，见 main.rs。
+pub static EDGE_DRAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 前端播完收起动画才调：期间鼠标若又回到底部，守护线程已把 EDGE_WANTED 置回 true，
+/// 这时就不 hide，避免闪一下。
+///
+/// **必须再校验一次模式**：切到拖拽模式时前端那个 220ms 定时器可能刚好在途，
+/// 要是不看模式就 hide，会出现「切到拖拽模式 Dock 直接没了」。
+#[tauri::command]
+pub fn dock_edge_hide_done(app: tauri::AppHandle) {
+    if crate::config::load(&app)
+        .map(|c| c.settings.mode != "edge")
+        .unwrap_or(true)
+    {
+        return;
+    }
+    if !EDGE_WANTED.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Some(w) = app.get_webview_window("dock") {
+            let _ = w.hide();
+        }
+    }
+}
+
+/// 开始拖动 Dock：触底滑出模式下拖动期间禁止收起
+/// （拖动时鼠标会短暂离开窗口矩形，不禁止的话面板会在手心里消失）。
+#[tauri::command]
+pub fn dock_drag_begin() {
+    EDGE_DRAG.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 结束拖动：原生拖动循环结束、位置已落盘后调用。
+#[tauri::command]
+pub fn dock_drag_end() {
+    EDGE_DRAG.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 带参数的 ShellExecuteW（`explorer.exe shell:AppsFolder\<AUMID>` 用）
+fn shell_open_args(file: &str, params: &str) -> Result<(), String> {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            verb: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    fn wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+    let f = wide(file);
+    let p = wide(params);
+    let verb = wide("open");
+    let rc = unsafe {
+        ShellExecuteW(0, verb.as_ptr(), f.as_ptr(), p.as_ptr(), std::ptr::null(), 1)
+    };
+    if rc > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecute 返回 {rc}"))
+    }
+}
+
+/// 点通知里的某一条 → 唤起它的来源应用。
+/// AUMID（打包应用）走 `explorer.exe shell:AppsFolder\<AUMID>`；
+/// app 是路径/exe 名就直接 ShellExecute；都失败返回 false，前端再退回通知设置。
+#[tauri::command]
+pub fn open_notification_source(aumid: String, app: String) -> bool {
+    let aumid = aumid.trim();
+    let app = app.trim();
+    if !aumid.is_empty() {
+        let param = format!("shell:AppsFolder\\{}", aumid);
+        if shell_open_args("explorer.exe", &param).is_ok() {
+            return true;
+        }
+    }
+    if !app.is_empty()
+        && (app.contains('\\')
+            || app.contains('/')
+            || app.to_ascii_lowercase().ends_with(".exe"))
+    {
+        if shell_open(app, None).is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 /// 用系统 shell 打开一个本地路径 / URL（`ShellExecuteW`）。
@@ -382,6 +480,42 @@ pub fn rename_target(path: String, name: String) -> Result<RenameResult, String>
     })
 }
 
+/// 把主窗（设置窗）叫到最前面并抢到前台焦点。
+///
+/// 所有「打开设置」的入口都必须走这里：
+/// - `w.show()` 只对 hide 掉的窗口有用，对**最小化**的窗口无效；
+/// - `w.set_focus()` 走的是 `SetForegroundWindow`，而 Windows 前台锁会让
+///   非前台进程的调用静默失败 —— 点 Dock / 托盘 / 挂件的时候前台是别的程序，
+///   所以旧代码会出现「窗口显示了，但还压在别的窗口下面」。
+/// 真正能生效的是 `sys::bring_to_front`（AttachThreadInput 绕前台锁）。
+pub fn focus_main_window(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager;
+    // 先收掉所有 always_on_top 的覆盖层（控制中心 / 工作台 / 启动台 / Atrium 面板）。
+    // 它们都是置顶窗，光把设置窗 bring_to_front 是压不过去的 —— 用户看到的就是
+    // 「点了 Dock 的设置，什么都没发生」。这些覆盖层本来就是「点别处就收」的语义。
+    crate::ccwindow::close(app);
+    crate::atrium_panels::close_all(app);
+    for label in [crate::workbench::LABEL, "launcher"] {
+        if let Some(win) = app.get_webview_window(label) {
+            if win.is_visible().unwrap_or(false) {
+                let _ = win.hide();
+            }
+        }
+    }
+
+    let Some(w) = app.get_webview_window("main") else {
+        return false;
+    };
+    let _ = w.show();
+    match w.hwnd() {
+        Ok(h) => crate::sys::bring_to_front(h.0 as isize),
+        Err(_) => {
+            let _ = w.set_focus();
+        }
+    }
+    true
+}
+
 /// Dock 背景右键 →「Dock 设置」：显示主窗并让它切到 Dock 页
 /// Dock 系统区的「Dock 设置」磁贴：点一次打开，再点一次收起（最小化时先还原）
 #[tauri::command]
@@ -394,17 +528,25 @@ pub fn toggle_dock_settings(app: AppHandle) {
         .hwnd()
         .map(|h| crate::sys::is_minimized(h.0 as isize))
         .unwrap_or(false);
-    if w.is_visible().unwrap_or(false) && !minimized {
+    // 只有「真的在眼前」才收起。被别的窗口盖住时不收起 —— 用户点它的
+    // 意思就是要看它，直接 hide 会变成「点了反而没了」。
+    if w.is_visible().unwrap_or(false) && !minimized && is_foreground(w.hwnd().ok().map(|h| h.0 as isize))
+    {
         let _ = w.hide();
         return;
     }
-    if let Ok(h) = w.hwnd() {
-        crate::sys::restore_if_minimized(h.0 as isize);
-    }
-    let _ = w.show();
-    let _ = w.set_focus();
+    focus_main_window(&app);
     use tauri::Emitter;
     let _ = app.emit("app-open-settings", "dock");
+}
+
+/// 该窗口（或它的子窗口）是不是当前前台窗口。
+/// 自绘标题栏 + 无边框窗口里点进去时前台可能落在子窗口上，所以用根窗口比较。
+fn is_foreground(hwnd: Option<isize>) -> bool {
+    let Some(h) = hwnd else {
+        return false;
+    };
+    crate::sys::is_foreground_window(h)
 }
 
 /// Dock 托盘菜单的「退出 PaneDesk」：和托盘右键退出一致
@@ -415,15 +557,8 @@ pub fn quit_app(app: AppHandle) {
 
 #[tauri::command]
 pub fn open_dock_settings(app: AppHandle) {
-    use tauri::Manager;
     eprintln!("[dock] open_dock_settings");
-    if let Some(w) = app.get_webview_window("main") {
-        if let Ok(h) = w.hwnd() {
-            crate::sys::restore_if_minimized(h.0 as isize);
-        }
-        let _ = w.show();
-        let _ = w.set_focus();
-    } else {
+    if !focus_main_window(&app) {
         eprintln!("[dock] main window missing");
     }
     use tauri::Emitter;
@@ -432,12 +567,176 @@ pub fn open_dock_settings(app: AppHandle) {
 
 #[tauri::command]
 pub fn show_main_window(app: AppHandle) -> Result<(), String> {
-    use tauri::Manager;
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
+    focus_main_window(&app);
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 删除文件时同步清理磁贴
+// ---------------------------------------------------------------------------
+
+/// 取磁贴指向的本地目标。Web 磁贴的 target 是 URL，不参与按路径清理。
+fn tile_target_of(t: &crate::config::Tile) -> Option<&str> {
+    match t {
+        crate::config::Tile::App { target, .. }
+        | crate::config::Tile::File { target, .. }
+        | crate::config::Tile::Folder { target, .. } => Some(target.as_str()),
+        _ => None,
+    }
+}
+
+/// 路径归一：去引号、统一分隔符、去尾部反斜杠、转小写。
+/// 磁贴里存的路径和用户拖进回收站的路径，大小写 / 斜杠方向常常不一致。
+fn norm_tile_path(p: &str) -> String {
+    p.trim()
+        .trim_matches('"')
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// 文件被删除后，把所有指向它的磁贴一起移除。
+///
+/// 三份数据：Dock 固定磁贴（dock.config.json）、桌面整理分类（launcher.config.json，
+/// 磁贴的唯一数据源）、整理格子（由 `cells::apply_launcher_groups` 从分类同步过去）。
+/// 只按**精确路径**匹配，不做全量 exists 扫描 —— 网络盘 / U 盘临时离线时
+/// 全量扫描会把用户好好的磁贴误删掉。
+///
+/// 由 `trashcan::trash_delete` 在回收站操作成功后调用，覆盖所有删除入口
+/// （回收站挂件 / 桌面整理右键 / 整理格子右键）。前端因此**不再按索引删一遍**：
+/// 两边抢同一个下标会删错相邻磁贴。
+pub fn sync_remove_tiles(app: &tauri::AppHandle, paths: &[String]) -> usize {
+    use tauri::Emitter;
+    let gone: std::collections::HashSet<String> = paths
+        .iter()
+        .map(|p| norm_tile_path(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if gone.is_empty() {
+        return 0;
+    }
+    let hits = |t: &crate::config::Tile| {
+        tile_target_of(t)
+            .map(|p| gone.contains(&norm_tile_path(p)))
+            .unwrap_or(false)
+    };
+    let mut removed = 0usize;
+
+    // 1) Dock 固定磁贴
+    if let Ok(mut cfg) = crate::config::load(app) {
+        let before = cfg.tiles.len();
+        cfg.tiles.retain(|t| !hits(t));
+        let n = before - cfg.tiles.len();
+        if n > 0 && crate::config::save(app, &cfg).is_ok() {
+            removed += n;
+            apply_dock_window(app); // 少一个图标，窗口宽度要重算
+            let _ = app.emit("dock-config-changed", ());
+        }
+    }
+
+    // 2) 桌面整理分类（唯一数据源）→ 再同步到整理格子
+    if let Ok(previous) = crate::config::load_launcher(app) {
+        let mut cfg = previous.clone();
+        let mut n = 0usize;
+        for g in &mut cfg.groups {
+            let before = g.items.len();
+            g.items.retain(|t| !hits(t));
+            n += before - g.items.len();
+        }
+        if n > 0 && crate::config::save_launcher(app, &cfg).is_ok() {
+            removed += n;
+            crate::cells::apply_launcher_groups(app, &cfg, &previous);
+            let _ = app.emit("launcher-config-changed", ());
+        }
+    }
+
+    if removed > 0 {
+        eprintln!("[tiles] removed {removed} tile(s) for {} deleted path(s)", gone.len());
+    }
+    removed
+}
+
+/// 判断磁贴指向的本地文件是不是**真的没了**。
+///
+/// 只认绝对路径：URL / UWP AUMID / 相对路径一律不碰。
+/// 防误删的关键是「父目录必须还在」——U 盘拔出、网络盘断连时父目录也不存在，
+/// 那只是盘暂时不在，不是文件被删，磁贴要留着；本地文件被删时父目录仍在。
+fn missing_local_target(p: &str) -> bool {
+    let raw = p.trim().trim_matches('"');
+    let path = std::path::Path::new(raw);
+    if !path.is_absolute() || path.exists() {
+        return false;
+    }
+    path.parent().map(|d| d.exists()).unwrap_or(false)
+}
+
+/// 只读解析配置，收集所有磁贴的本地 target。
+/// **不调用 `config::load`**：它会顺手 save 一次盘，而 Dock 守护线程每 80ms
+/// 也在写同一个 tmp 文件，两个写者会互相覆盖。这里只读，真要删时才由
+/// `sync_remove_tiles` 落盘。
+fn collect_tile_targets(app: &AppHandle) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(path) = crate::config::config_path(app) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(cfg) = serde_json::from_str::<crate::config::DockConfig>(&text) {
+                for t in &cfg.tiles {
+                    if let Some(p) = tile_target_of(t) {
+                        out.push(p.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(path) = crate::config::launcher_path(app) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(cfg) = serde_json::from_str::<crate::config::LauncherConfig>(&text) {
+                for g in &cfg.groups {
+                    for t in &g.items {
+                        if let Some(p) = tile_target_of(t) {
+                            out.push(p.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 扫描并清除「原文件已经在别处被删」的磁贴。
+///
+/// `trashcan::trash_delete` 只能覆盖 PaneDesk 内部的删除；用户在资源管理器里
+/// 直接删、别的程序删、把文件移走，都不会走那条路径。这里按磁盘现状兜底，
+/// 三处（Dock 磁贴 / 桌面整理分类 / 整理格子）经 `sync_remove_tiles` 一起清掉。
+///
+/// 无失效项时**完全不写盘**，可以安全地被前端每几秒调一次。
+#[tauri::command]
+pub fn prune_missing_tiles(app: AppHandle) -> usize {
+    let mut gone: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for p in collect_tile_targets(&app) {
+        if !missing_local_target(&p) {
+            continue;
+        }
+        if seen.insert(norm_tile_path(&p)) {
+            gone.push(p);
+        }
+    }
+    if gone.is_empty() {
+        return 0;
+    }
+    eprintln!("[tiles] prune missing: {gone:?}");
+    sync_remove_tiles(&app, &gone)
+}
+
+/// 桌面整理失焦时用来区分「正在拖窗口」和「真的点了别处」。
+///
+/// 按住拖拽条时 Tauri 走的是系统原生模态拖动循环，WebView 收不到 `pointerup`，
+/// 前端没法自己判断左键是否松开；只能从 Rust 侧问真实按键状态。
+/// 复用 `sys::left_button_down`（`GetAsyncKeyState(VK_LBUTTON) & 0x8000`）。
+#[tauri::command]
+pub fn launcher_left_button_down() -> bool {
+    crate::sys::left_button_down()
 }
 
 #[tauri::command]
@@ -452,9 +751,8 @@ pub fn save_launcher_config(
 ) -> Result<(), String> {
     // 快捷键变了就先试注册：失败直接返回错误且**不落盘**，让用户换一个 ——
     // 否则会存下一个用不了的值，下次启动才发现。失败时把旧的注册回去。
-    let previous = crate::config::load_launcher(&app)
-        .map(|c| c.shortcut)
-        .unwrap_or_default();
+    let previous_full = crate::config::load_launcher(&app)?;
+    let previous = previous_full.shortcut.clone();
     if config.shortcut != previous {
         if let Err(e) = apply_launcher_shortcut(&app, &config.shortcut) {
             let _ = apply_launcher_shortcut(&app, &previous);
@@ -462,6 +760,8 @@ pub fn save_launcher_config(
         }
     }
     crate::config::save_launcher(&app, &config)?;
+    // 分类 = 格子：分类的增删改/磁贴变化同步到对应的整理格子
+    crate::cells::apply_launcher_groups(&app, &config, &previous_full);
     // 面板尺寸已固定为屏幕比例；这里只处理透明度/内容变化带来的窗口校准
     crate::place_launcher_window(&app, false);
     if let Err(e) = app.emit("launcher-config-changed", ()) {
@@ -878,12 +1178,21 @@ pub struct WorkArea {
 
 pub fn primary_work_area(app: &tauri::AppHandle) -> Option<WorkArea> {
     let monitor = app.primary_monitor().ok().flatten()?;
-    let area = monitor.work_area();
+    // 「关闭系统默认任务栏」会把任务栏 appbar 设成 ABS_AUTOHIDE，shell 就该把
+    // 那一条还给工作区（rcWork 等于整块屏幕）。但状态刚翻转的一瞬间 shell 可能
+    // 还没重算，Dock 就会悬在离屏幕底四五十像素的半空 —— 隐藏时直接按屏幕算，
+    // 不等它。
+    let (pos, size) = if crate::taskbar::is_hidden() {
+        (*monitor.position(), *monitor.size())
+    } else {
+        let a = monitor.work_area();
+        (a.position, a.size)
+    };
     Some(WorkArea {
-        x: area.position.x,
-        y: area.position.y,
-        width: area.size.width,
-        height: area.size.height,
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
         scale: monitor.scale_factor(),
     })
 }
@@ -898,12 +1207,30 @@ fn dock_saved_anchor(app: &AppHandle) -> Option<(f64, f64)> {
 }
 
 /// 保存 Dock 锚点（前端在拖动结束后调用）。只改锚点字段，顺带落盘。
+///
+/// 触底滑出模式不吃 `anchor_y`（摆位只认「离底部距离」），如果照原样存，
+/// 用户拖上去松手后会被 `apply_dock_window` 拉回原位 —— 表现就是「不能拖拽」。
+/// 这里把落点换算成 `bottomOffset`：往上拖 = 离底部更远，拖拽和滑杆共用一套数据。
 #[tauri::command]
 pub fn dock_save_position(app: AppHandle, x: f64, y: f64) -> Result<(), String> {
     let mut cfg = crate::config::load(&app)?;
     cfg.settings.anchor_x = Some(x);
-    cfg.settings.anchor_y = Some(y);
-    crate::config::save(&app, &cfg)
+    if cfg.settings.mode == "edge" {
+        if let (Some(area), Ok((_, base_h))) = (primary_work_area(&app), DOCK_BASE_SIZE.lock().map(|b| *b)) {
+            let scale = area.scale;
+            let bottom = area.y as f64 / scale + area.height as f64 / scale;
+            // 窗口顶边 y 已含阴影留白，底边 = y + base_h
+            let off = bottom - (y + base_h);
+            cfg.settings.bottom_offset = off.clamp(0.0, 300.0);
+        }
+    } else {
+        cfg.settings.anchor_y = Some(y);
+    }
+    crate::config::save(&app, &cfg)?;
+    // 落点已经变了，立刻按新参数重摆（拖拽中途窗口是被系统挪的，尺寸没变不会自动重排）
+    apply_dock_window(&app);
+    let _ = tauri::Emitter::emit(&app, "dock-config-changed", ());
+    Ok(())
 }
 
 /// 按「底边固定」重新摆放 Dock；用户拖过之后改用保存的位置，不再拉回底部居中。
@@ -936,6 +1263,14 @@ fn apply_dock_window(app: &tauri::AppHandle) -> Option<(f64, f64)> {
     let max_y = (area.y + area.height as i32 - hpx).max(area.y);
     xpx = xpx.clamp(area.x, max_x);
     ypx = ypx.clamp(area.y, max_y);
+    // 「触底滑出」模式：忽略拖出来的 anchor_y，按设置里的底部距离摆
+    if let Ok(cfg) = crate::config::load(app) {
+        if cfg.settings.mode == "edge" {
+            let off = cfg.settings.bottom_offset.clamp(0.0, 300.0);
+            ypx = area.y + (area.height as f64 - (base_h + off) * scale).round() as i32;
+            ypx = ypx.clamp(area.y, max_y);
+        }
+    }
     if let Ok(h) = dock.hwnd() {
         crate::sys::set_window_rect(h.0 as isize, xpx, ypx, wpx, hpx);
     } else {
@@ -1051,4 +1386,23 @@ pub fn create_folder(
         name: trimmed.to_string(),
         target: target.to_string_lossy().to_string(),
     })
+}
+
+/// 显示桌面：最小化所有窗口（等价于 Win+D）。
+/// 控制中心的「显示桌面」按钮用；控制中心本身是 tool-window，不受 Win+D 影响。
+#[tauri::command]
+pub fn show_desktop() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
+    }
+    const VK_LWIN: u8 = 0x5b;
+    const VK_D: u8 = 0x44;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    unsafe {
+        keybd_event(VK_LWIN, 0, 0, 0);
+        keybd_event(VK_D, 0, 0, 0);
+        keybd_event(VK_D, 0, KEYEVENTF_KEYUP, 0);
+        keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
+    }
 }

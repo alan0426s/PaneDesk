@@ -18,21 +18,18 @@ import {
 
 const VERTICAL_PADDING = 4
 
-/* ---------------- 原生托盘组件 ----------------
- * AirDeck 式独立桌面挂件（src/tray/TrayWidget.vue），**不占 Dock 布局**。
- * 这里只留一个开关入口：托盘磁贴右键菜单；状态由 Rust 广播同步。 */
-const nativeEnabled = ref(false)
-let unlistenNativeStatus: (() => void) | undefined
-
-async function setNativeTray(enabled: boolean) {
-  try {
-    await invoke('set_native_tray', { enabled })
-  } catch (err) {
-    flash(String(err))
-  }
-}
-
 const config = ref<DockConfig>(structuredClone(DEFAULT_DOCK_CONFIG))
+
+/**
+ * 触底滑出模式禁止拖拽。
+ *
+ * 这个模式下窗口的纵向位置是「底边贴屏幕底 − bottomOffset」算出来的（apply_dock_window
+ * 根本不读 anchor_y），用户拖上去松手只会被立刻拉回原位；更糟的是拖动期间鼠标会离开
+ * 窗口矩形，守护线程判定「不在 Dock 上」就触发收起 —— 手感是「拖一下就没了」。
+ * 所以干脆不给拖：拖拽带整块不渲染（`data-tauri-drag-region` 是原生拖动，
+ * 只靠 JS 拦不住），纵向位置只由设置里的「离底部距离」滑杆控制。
+ */
+const isEdgeMode = computed(() => config.value.settings.mode === 'edge')
 const geometry = ref<TileGeometry[]>([])
 
 const stripRef = ref<HTMLElement>()
@@ -60,6 +57,8 @@ interface RunningGroup {
 const runningGroups = ref<RunningGroup[]>([])
 const exeByTarget = ref<Record<string, string>>({})
 let runTimer = 0
+/** 失效磁贴扫描：原文件在资源管理器里被删时，Dock 磁贴要跟着消失 */
+let pruneTimer = 0
 
 /** 面板左右 padding（10×2） */
 const PAD_X = 20
@@ -353,17 +352,58 @@ const runningExtras = computed<RunningGroup[]>(() => {
   return runningGroups.value.filter((g) => !used.has(g.key))
 })
 
-/** 右侧系统区：托盘按钮（左键运行列表 / 右键托盘菜单）+ 设置 */
+/** 右侧系统区（照抄 Atrium bar.cpp:770）：[tray][status ring][clock][bell] */
 const SYSTEM_ITEMS = [
-  { id: 'cc', label: '控制中心' },
-  { id: 'settings', label: 'Dock 设置' },
+  { id: 'tray', label: '系统托盘' },
+  { id: 'status', label: '状态与控制中心' },
+  { id: 'clock', label: '时间日历' },
+  { id: 'bell', label: '通知' },
 ] as const
 const SYSTEM_COUNT = SYSTEM_ITEMS.length
 const TRAY_MENU_INDEX = 200000
 
+/* ---- Atrium 状态圆环 / 时钟 / 铃铛的数据 ---- */
+const barStatus = ref({
+  volume: 0,
+  muted: false,
+  wifiConnected: false,
+  signal: 0,
+  battery: -1,
+  charging: false,
+})
+const clockNow = ref(new Date())
+const statusOverride = ref('')
+const noticeCount = ref(0)
+let statusTimer = 0
+let clockTimer = 0
+let overrideTimer = 0
+
+const RING_R = 19
+const RING_C = 2 * Math.PI * RING_R
+/** 圆环平时显示电量，调音量/亮度后 1.5s 内显示音量刻度（Atrium DESIGN.md §3.4） */
+const ringPercent = computed(() => {
+  if (statusOverride.value === 'volume') return barStatus.value.volume
+  return barStatus.value.battery >= 0 ? barStatus.value.battery : barStatus.value.volume
+})
+const ringDash = computed(() => `${(ringPercent.value / 100) * RING_C} ${RING_C}`)
+const timeText = computed(() =>
+  clockNow.value.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+)
+const dateText = computed(() =>
+  clockNow.value.toLocaleDateString([], { month: 'numeric', day: 'numeric' }),
+)
+/** WiFi 三弧按信号点亮的格数（Atrium bar_painter.cpp:609 WifiSteps） */
+const wifiLit = computed(() => {
+  if (!barStatus.value.wifiConnected) return 0
+  return Math.max(1, Math.min(3, Math.ceil(barStatus.value.signal / 34)))
+})
+
+/** 栏最左端的开始按钮占 1 个几何槽位（Atrium 的 logo），所有磁贴索引整体后移 */
+const START_SLOTS = 1
+
 /** 应用区（固定 + 运行区）数量；系统区永远排在最右 */
 const appCount = computed(() => tiles.value.length + runningExtras.value.length)
-const dockCount = computed(() => appCount.value + SYSTEM_COUNT)
+const dockCount = computed(() => appCount.value + SYSTEM_COUNT + START_SLOTS)
 
 const runningIcons = ref<Record<string, string>>({})
 watch(
@@ -445,7 +485,7 @@ function schedulePreview(i: number, el: HTMLElement) {
 
 /* ---- 运行区图标 ---- */
 function runStyle(k: number) {
-  return tileStyle(tiles.value.length + k)
+  return tileStyle(tiles.value.length + k + START_SLOTS)
 }
 
 function onRunEnter(k: number, e: PointerEvent) {
@@ -504,13 +544,13 @@ function separatorAt(boundary: number) {
 const separatorStyle = computed(() => {
   const n = tiles.value.length
   if (!runningExtras.value.length || n === 0) return { display: 'none' }
-  return separatorAt(n)
+  return separatorAt(n + START_SLOTS)
 })
 
 /** 应用区与右侧系统区之间的分隔线（常驻应用右边那条） */
 const systemSepStyle = computed(() => {
   if (appCount.value === 0) return { display: 'none' }
-  return separatorAt(appCount.value)
+  return separatorAt(appCount.value + START_SLOTS)
 })
 
 async function onTileClick(i: number) {
@@ -638,6 +678,9 @@ async function load() {
     console.error('load dock config failed', e)
   }
   recompute(null)
+  // 原文件可能在资源管理器里被删（不走 trash_delete），这里按磁盘现状兜底。
+  // fire-and-forget：不要阻塞首帧；有删除时 Rust 会广播 dock-config-changed 再重载。
+  void invoke('prune_missing_tiles').catch(() => {})
 }
 
 /* ---------------- 名称提示（tooltip） ----------------
@@ -779,8 +822,81 @@ async function openRunningListAt(el: HTMLElement | null) {
   }).catch(() => {})
 }
 
+/** 状态圆环数据：cc_state（音量/WiFi）+ atrium_battery（电量），2s 一次 */
+async function refreshBarStatus() {
+  try {
+    const [cc, bat] = await Promise.all([
+      invoke<{ volume: number; muted: boolean; wifi: { connected: boolean; signal: number } }>(
+        'cc_state',
+      ).catch(() => null),
+      invoke<{ present: boolean; percent: number; charging: boolean }>('atrium_battery').catch(
+        () => null,
+      ),
+    ])
+    if (cc) {
+      barStatus.value.volume = Math.round(cc.volume ?? 0)
+      barStatus.value.muted = !!cc.muted
+      barStatus.value.wifiConnected = !!cc.wifi?.connected
+      barStatus.value.signal = cc.wifi?.signal ?? 0
+    }
+    if (bat) {
+      barStatus.value.battery = bat.present ? bat.percent : -1
+      barStatus.value.charging = !!bat.charging
+    }
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+  try {
+    const snap = await invoke<{ notifications?: { items?: unknown[] } }>('messenger_state')
+    noticeCount.value = snap?.notifications?.items?.length ?? 0
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** 圆环上滚轮直接调音量，并让圆环临时切成音量刻度 1.5s 后回弹 */
+function onStatusWheel(e: WheelEvent) {
+  e.preventDefault()
+  const delta = e.deltaY > 0 ? -2 : 2
+  const next = Math.max(0, Math.min(100, barStatus.value.volume + delta))
+  barStatus.value.volume = next
+  statusOverride.value = 'volume'
+  window.clearTimeout(overrideTimer)
+  // 1500 = Atrium MS.statusHold（DESIGN.md §3.4）
+  overrideTimer = window.setTimeout(() => (statusOverride.value = ''), 1500)
+  void invoke('cc_set_volume', { volume: next }).catch(() => {})
+}
+
+function onSysWheel(k: number, e: WheelEvent) {
+  if (SYSTEM_ITEMS[k]?.id === 'status') onStatusWheel(e)
+}
+
 function sysStyle(k: number) {
-  return tileStyle(appCount.value + k)
+  return tileStyle(appCount.value + START_SLOTS + k)
+}
+
+/** 栏最左端的开始按钮：Atrium 的 Windows 徽标，点开自绘开始菜单 */
+function startStyle() {
+  return tileStyle(0)
+}
+
+function onStartEnter(e: PointerEvent) {
+  const el = e.currentTarget as HTMLElement | null
+  if (el) paintTipLabel('开始', el.getBoundingClientRect())
+  if (previewKey) hidePreview()
+}
+
+function onStartClick(e: MouseEvent) {
+  const el = e.currentTarget as HTMLElement | null
+  const r = el?.getBoundingClientRect()
+  const panel = stripRef.value?.closest('.dock-panel') as HTMLElement | null
+  const top = panel?.getBoundingClientRect().top ?? r?.top ?? 0
+  if (!r) return
+  hideTip()
+  hidePreview()
+  void invoke('start_toggle', { cx: r.left + r.width / 2, top }).catch((err) =>
+    console.error('[dock] start_toggle failed', err),
+  )
 }
 
 function onSysEnter(k: number, e: PointerEvent) {
@@ -792,60 +908,28 @@ function onSysEnter(k: number, e: PointerEvent) {
   if (previewKey) hidePreview()
 }
 
+/** 右侧四个按钮统一在这里分发到各自的独立玻璃面板 */
 function onSysClick(k: number, e: MouseEvent) {
   const it = SYSTEM_ITEMS[k]
-  if (!it) return
-  if (it.id === 'settings') {
-    // 打开 / 收起设置窗（再点一次收起来）
-    void invoke('toggle_dock_settings').catch(() => {})
-    return
-  }
-  if (it.id === 'cc') {
-    const el = e.currentTarget as HTMLElement | null
-    const r = el?.getBoundingClientRect()
-    const panel = stripRef.value?.closest('.dock-panel') as HTMLElement | null
-    const top = panel?.getBoundingClientRect().top ?? r?.top ?? 0
-    if (!r) return
-    hideTip()
-    hidePreview()
-    void invoke('cc_toggle', { cx: r.left + r.width / 2, top }).catch((err) =>
-      console.error('[dock] cc_toggle failed', err),
-    )
-    return
-  }
-  // 托盘：左键打开运行列表
-  openRunningListAt(e.currentTarget as HTMLElement)
-}
-
-/** 托盘右键：GlassBoard 式的托盘菜单（打开工作台 / 设置 / 退出） */
-function onSysContext(k: number, e: MouseEvent) {
-  e.preventDefault()
-  e.stopPropagation()
-  const it = SYSTEM_ITEMS[k]
   const el = e.currentTarget as HTMLElement | null
-  if (!it || it.id !== 'tray' || !el) return
-  hideTip()
-  hidePreview()
-  menuOpen.value = true
-  const r = el.getBoundingClientRect()
+  const r = el?.getBoundingClientRect()
+  if (!it || !r) return
   const panel = stripRef.value?.closest('.dock-panel') as HTMLElement | null
   const top = panel?.getBoundingClientRect().top ?? r.top
-  void invoke('dock_menu_show', {
-    index: TRAY_MENU_INDEX,
-    cx: r.left + r.width / 2,
-    top,
-    items: [
-      {
-        action: nativeEnabled.value ? 'trayNativeOff' : 'trayNativeOn',
-        label: nativeEnabled.value ? '关闭桌面托盘组件' : '打开桌面托盘组件',
-      },
-      { action: 'trayWorkbench', label: '打开工作台' },
-      { action: 'traySettings', label: 'Dock 设置' },
-      { action: 'trayQuit', label: '退出 PaneDesk' },
-    ],
-  }).catch(() => {
-    menuOpen.value = false
-  })
+  const cx = r.left + r.width / 2
+  hideTip()
+  hidePreview()
+  const which =
+    it.id === 'tray' ? 'tray' : it.id === 'clock' ? 'calendar' : it.id === 'bell' ? 'notice' : ''
+  const cmd = it.id === 'status' ? 'cc_toggle' : 'panel_toggle'
+  const args = it.id === 'status' ? { cx, top } : { which, cx, top }
+  void invoke(cmd, args).catch((err) => console.error('[dock] panel failed', err))
+}
+
+/** 右侧系统区右键：面板各自处理，不再弹旧的托盘菜单 */
+function onSysContext(_k: number, e: MouseEvent) {
+  e.preventDefault()
+  e.stopPropagation()
 }
 
 
@@ -875,9 +959,7 @@ async function removeTile(i: number) {
 function onMenuAction(payload: { action: string; index: number }) {
   const { action, index } = payload
   if (index === TRAY_MENU_INDEX) {
-    if (action === 'trayNativeOn') void setNativeTray(true)
-    else if (action === 'trayNativeOff') void setNativeTray(false)
-    else if (action === 'trayWorkbench') void invoke('open_workbench').catch(() => {})
+    if (action === 'trayWorkbench') void invoke('open_workbench').catch(() => {})
     else if (action === 'traySettings') void invoke('open_dock_settings').catch(() => {})
     else if (action === 'trayQuit') void invoke('quit_app').catch(() => {})
     return
@@ -1001,6 +1083,11 @@ async function persistDockPosition() {
 
 /** 第一次按住拖拽带时才挂 onMoved，避免启动阶段的程序化定位被当成用户拖动 */
 async function onGrabPointerDown() {
+  // 触底滑出模式一律不拖（模板里已经不给拖拽带，这里是兜底）
+  if (isEdgeMode.value) return
+  // 拖拽模式下拖动期间同样禁止收起：鼠标会短暂离开窗口矩形
+  void invoke('dock_drag_begin').catch(() => {})
+  window.addEventListener('pointerup', endDockDrag, { once: true })
   if (moveOff) return
   try {
     moveOff = await getCurrentWindow().onMoved(() => {
@@ -1012,24 +1099,49 @@ async function onGrabPointerDown() {
   }
 }
 
+/**
+ * 拖动结束。
+ *
+ * 原生拖动循环（ReleaseCapture + WM_NCLBUTTONDOWN/HTCAPTION）跑在系统消息泵里，
+ * WebView 通常收不到 pointerup，所以 Rust 守护线程还会用 GetAsyncKeyState 兜底解除；
+ * 这里能收到就立刻解除，并顺手落盘一次位置。
+ */
+function endDockDrag() {
+  void invoke('dock_drag_end').catch(() => {})
+  window.clearTimeout(posTimer)
+  posTimer = window.setTimeout(() => void persistDockPosition(), 120)
+}
+
 onMounted(async () => {
   await load()
-  // 托盘组件是独立窗口，这里只同步它的开关状态
-  try {
-    const st = await invoke<{ enabled: boolean }>('native_tray_status')
-    nativeEnabled.value = !!st?.enabled
-  } catch {
-    /* 非 Tauri 环境 */
-  }
   // 配置读完再报一次：load() 是异步的，首帧时 tiles 还是空的
   await reportSize()
   await resolveTileLinks()
   await pollRunning()
   runTimer = window.setInterval(() => void pollRunning(), 2000)
+  // 5s 扫一次失效磁贴；Rust 侧无失效项时完全不写盘，只做几十次 Path::exists
+  pruneTimer = window.setInterval(
+    () => void invoke('prune_missing_tiles').catch(() => {}),
+    5000,
+  )
+  // Atrium 状态圆环 / 时钟 / 铃铛：2s 拉一次系统状态，1s 走一次时钟
+  void refreshBarStatus()
+  statusTimer = window.setInterval(() => void refreshBarStatus(), 2000)
+  clockTimer = window.setInterval(() => (clockNow.value = new Date()), 1000)
   try {
     unlisten = await listen('dock-config-changed', () => {
       console.log('[dock] config-changed, reloading')
-      void load().then(() => resolveTileLinks()).then(() => pollRunning())
+      resetEdgeAnimation()
+      void load().then(() => {
+        // 切到触底滑出后要摘掉 onMoved：它只该服务于用户拖动，
+        // 留着的话程序化摆位（apply_dock_window）也会被当成拖动去回写位置，
+        // 1px 级的取整差就可能来回抖。
+        if (isEdgeMode.value) {
+          moveOff?.()
+          moveOff = undefined
+        }
+        return resolveTileLinks()
+      }).then(() => pollRunning())
     })
     // 窗口失焦（用户点了 dock 外面）：菜单窗已由 Rust 收起，这里补收提示
     unlistenBlur = await listen('dock-blur', () => {
@@ -1057,14 +1169,65 @@ onMounted(async () => {
       dropActive.value = false
       void addPaths(e.payload?.paths ?? [])
     })
-    unlistenNativeStatus = await listen<{ enabled: boolean }>('native-tray-status', (e) => {
-      nativeEnabled.value = !!e.payload?.enabled
-    })
     console.log('[dock] config listener ready')
   } catch (err) {
     console.error('[dock] listen failed', err)
   }
+  void initEdgeAnimation()
 })
+/* ---------------- 触底滑出模式的弹出动画 ----------------
+ * Rust 守护线程只负责 show/hide，动画由这两个事件驱动：
+ * 从窗口最下方 translateY(120%) 弹上来（弹出） / 沉下去（收起），
+ * 跟灵动岛的展开收起同一套 easing。收起动画播完再叫 Rust 真正 hide，
+ * 否则窗口瞬间消失看不到动画。 */
+let unlistenEdgeEnter: (() => void) | undefined
+let unlistenEdgeLeave: (() => void) | undefined
+let unlistenEdgeReset: (() => void) | undefined
+let unlistenTaskbar: (() => void) | undefined
+let edgeHideTimer = 0
+
+/**
+ * 摘掉两套动画类。
+ *
+ * `.edge-leave` 用 `both` 填充，摘掉之前面板一直是 `opacity: 0 + translateY(120%)`：
+ * 切到拖拽模式时窗口是 show 的，但画面完全空白 —— 「切模式后 Dock 消失」就是它。
+ */
+function resetEdgeAnimation() {
+  window.clearTimeout(edgeHideTimer)
+  const panel = document.querySelector<HTMLElement>('.dock-panel')
+  panel?.classList.remove('edge-enter', 'edge-leave')
+}
+
+async function initEdgeAnimation() {
+  try {
+    unlistenEdgeEnter = await listen('dock-edge-enter', () => {
+      window.clearTimeout(edgeHideTimer)
+      const panel = document.querySelector<HTMLElement>('.dock-panel')
+      if (!panel) return
+      panel.classList.remove('edge-enter', 'edge-leave')
+      void panel.offsetWidth // 强制回流，让同一个动画能连续重播
+      panel.classList.add('edge-enter')
+    })
+    unlistenEdgeLeave = await listen('dock-edge-leave', () => {
+      const panel = document.querySelector<HTMLElement>('.dock-panel')
+      if (!panel) return
+      panel.classList.remove('edge-enter')
+      panel.classList.add('edge-leave')
+      window.clearTimeout(edgeHideTimer)
+      edgeHideTimer = window.setTimeout(() => {
+        void invoke('dock_edge_hide_done').catch(() => {})
+      }, 220)
+    })
+    // 模式切换：Rust 已经把窗口层级/显隐调好了，这里只负责把残留动画类摘掉
+    unlistenEdgeReset = await listen('dock-edge-reset', () => resetEdgeAnimation())
+    // 系统任务栏一隐一显，工作区口径就变了（少了/多了一条任务栏高度），
+    // 要重新上报尺寸才会走 apply_dock_window 重摆
+    unlistenTaskbar = await listen('taskbar-hidden-changed', () => void reportSize())
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+
 onUnmounted(() => {
   unlisten?.()
   unlistenBlur?.()
@@ -1073,9 +1236,17 @@ onUnmounted(() => {
   unlistenDrop?.()
   unlistenMenuAction?.()
   unlistenMenuClosed?.()
-  unlistenNativeStatus?.()
+  unlistenEdgeEnter?.()
+  unlistenEdgeLeave?.()
+  unlistenEdgeReset?.()
+  unlistenTaskbar?.()
+  window.clearTimeout(edgeHideTimer)
   menuOpen.value = false
   window.clearInterval(runTimer)
+  window.clearInterval(pruneTimer)
+  window.clearInterval(statusTimer)
+  window.clearInterval(clockTimer)
+  window.clearTimeout(overrideTimer)
   window.clearTimeout(posTimer)
   moveOff?.()
   hideTip()
@@ -1100,14 +1271,17 @@ onUnmounted(() => {
     <!-- 启动台同款奶白磨砂玻璃（先不接主题）；宽高/留白保持 Dock 原状，只把圆角加大。
          阴影由 lg-tabbar 变体给出：Dock 窗口下方仅留 18px，长投影会被裁出硬边 -->
     <LiquidGlass
-      class="dock-panel"
+      class="dock-panel shadow-short"
       :class="{ 'drag-active': dropActive }"
       :radius="22"
       :tint="glassTint"
-      variant="tabbar"
+      variant="dark"
     >
-      <!-- 顶部拖拽带：按住它可以把整个 Dock 拖到桌面任意位置 -->
+      <!-- 顶部拖拽带：按住它可以把整个 Dock 拖到桌面任意位置。
+           触底滑出模式（isEdgeMode）不渲染：那个模式下位置由「离底部距离」决定，
+           拖拽会被立即拉回，而且拖动时鼠标离开窗口会让面板收起。 -->
       <div
+        v-if="!isEdgeMode"
         class="dock-grab"
         data-tauri-drag-region
         title="按住拖动 Dock"
@@ -1121,6 +1295,22 @@ onUnmounted(() => {
         @pointerleave="onPointerLeave"
         @contextmenu.prevent="onDockContext"
       >
+        <!-- 栏最左端：Atrium 式开始按钮（Windows 四格徽标），点开 560×392 玻璃开始菜单 -->
+        <div
+          class="tile tile--start"
+          :style="startStyle()"
+          @pointerenter="onStartEnter($event)"
+          @click="onStartClick($event)"
+        >
+          <div class="dock-glass">
+            <svg viewBox="0 0 48 48" fill="none">
+              <rect x="7" y="7" width="15" height="15" rx="2" fill="currentColor" />
+              <rect x="26" y="7" width="15" height="15" rx="2" fill="currentColor" />
+              <rect x="7" y="26" width="15" height="15" rx="2" fill="currentColor" />
+              <rect x="26" y="26" width="15" height="15" rx="2" fill="currentColor" />
+            </svg>
+          </div>
+        </div>
         <div
           v-for="(t, i) in tiles"
           :key="tileKey(t)"
@@ -1129,13 +1319,13 @@ onUnmounted(() => {
             dragging: tileKey(t) === dragKey && dragging,
             'drag-over': dragOverIndex === i && dragging && dragOverIndex !== dragIndex,
           }"
-          :style="tileStyle(i)"
+          :style="tileStyle(i + START_SLOTS)"
           @pointerdown="onTilePointerDown(i, $event)"
           @pointerenter="onTileEnter(i, $event)"
           @click="onTileClick(i)"
           @contextmenu.prevent="onTileContext($event, i)"
         >
-          <div v-if="t.kind === 'launcher'" class="tile-fixed">
+          <div v-if="t.kind === 'launcher'" class="dock-glass">
             <svg viewBox="0 0 48 48">
               <rect x="6" y="6" width="36" height="36" rx="10" fill="none" stroke="currentColor" stroke-width="3.5" />
               <circle cx="18" cy="18" r="3" fill="currentColor" />
@@ -1212,46 +1402,58 @@ onUnmounted(() => {
           <i class="tile-run" aria-hidden="true"></i>
         </div>
 
-        <!-- 应用区右侧：系统区（托盘 + 设置） -->
+        <!-- 应用区右侧：[tray][status ring][clock][bell]（照抄 Atrium） -->
         <span class="dock-sep" :style="systemSepStyle" aria-hidden="true"></span>
         <div
           v-for="(it, k) in SYSTEM_ITEMS"
           :key="it.id"
           class="tile tile--sys"
+          :class="`tile--${it.id}`"
           :style="sysStyle(k)"
           @pointerenter="onSysEnter(k, $event)"
           @click="onSysClick(k, $event)"
+          @wheel="onSysWheel(k, $event)"
           @contextmenu.prevent="onSysContext(k, $event)"
         >
-          <div v-if="it.id === 'tray'" class="tile-fixed tile-sys-glyph">
+          <!-- 托盘：^ 溢出图标 -->
+          <div v-if="it.id === 'tray'" class="dock-glass">
             <svg viewBox="0 0 48 48" fill="none">
-              <path
-                d="M8 10.5h32v19H30.5l-3 4.5h-7l-3-4.5H8v-19Z"
-                stroke="currentColor"
-                stroke-width="3"
-                stroke-linejoin="round"
+              <path d="M14 29l10-10 10 10" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M14 36h20" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" />
+            </svg>
+          </div>
+          <!-- 状态圆环：电量外圈（底部开口）+ WiFi 三弧 + 音量临时刻度 -->
+          <div v-else-if="it.id === 'status'" class="dock-glass">
+            <svg viewBox="0 0 48 48" fill="none">
+              <circle :cx="24" :cy="24" :r="RING_R" stroke="currentColor" stroke-opacity="0.22" stroke-width="3" />
+              <circle
+                :cx="24" :cy="24" :r="RING_R"
+                stroke="currentColor" stroke-width="3" stroke-linecap="round"
+                :stroke-dasharray="ringDash" transform="rotate(135 24 24)"
               />
-              <path d="M8 24h8.5l2.5 3.5h10l2.5-3.5H40" stroke="currentColor" stroke-width="3" stroke-linejoin="round" />
+              <path v-for="(d, i) in ['M21 30 A4 4 0 0 1 27 30', 'M18 30 A8 8 0 0 1 30 30', 'M15 30 A12 12 0 0 1 33 30']"
+                    :key="i" :d="d" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"
+                    :opacity="wifiLit > i ? 1 : 0.22" />
+              <circle cx="24" cy="31" r="1.8" fill="currentColor" :opacity="wifiLit > 0 ? 1 : 0.3" />
+              <path v-if="barStatus.charging" d="M25 8l-4 9h4l-3 7 7-10h-4l2-6z" fill="currentColor" opacity="0.9" />
             </svg>
           </div>
-          <div v-else-if="it.id === 'cc'" class="tile-fixed tile-sys-glyph">
-            <!-- 控制中心：四个快捷开关方块 -->
-            <svg viewBox="0 0 48 48" fill="none">
-              <rect x="8" y="8" width="13" height="13" rx="4.5" stroke="currentColor" stroke-width="3" />
-              <rect x="27" y="8" width="13" height="13" rx="4.5" fill="currentColor" />
-              <rect x="8" y="27" width="13" height="13" rx="4.5" fill="currentColor" />
-              <rect x="27" y="27" width="13" height="13" rx="4.5" stroke="currentColor" stroke-width="3" />
-            </svg>
+          <!-- 时钟：等宽数字，时间取栏高的 0.25、日期 0.19；颜色来自设置（默认纯白） -->
+          <div v-else-if="it.id === 'clock'" class="tile-fixed tile-clock" :style="{ color: s.clockColor || '#fff' }">
+            <span class="tc-time">{{ timeText }}</span>
+            <span class="tc-date">{{ dateText }}</span>
           </div>
-          <div v-else class="tile-fixed tile-sys-glyph">
-            <!-- 设置：滑杆图标，小尺寸下比齿轮更好认 -->
-            <svg viewBox="0 0 48 48" fill="none">
-              <path d="M8 15h32M8 24h32M8 33h32" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
-              <circle cx="18" cy="15" r="4" fill="none" stroke="currentColor" stroke-width="3" />
-              <circle cx="31" cy="24" r="4" fill="none" stroke="currentColor" stroke-width="3" />
-              <circle cx="21" cy="33" r="4" fill="none" stroke="currentColor" stroke-width="3" />
-            </svg>
-          </div>
+          <!-- 铃铛 + 未读角标：角标必须是 .tile--bell 的直接子元素，
+               放进玻璃卡片会变成相对 94% 的卡片定位，往内缩且不再贴磁贴右上角 -->
+          <template v-else>
+            <div class="dock-glass">
+              <svg viewBox="0 0 48 48" fill="none">
+                <path d="M24 9a11 11 0 0 0-11 11v7l-3 5h28l-3-5v-7a11 11 0 0 0-11-11Z" stroke="currentColor" stroke-width="3" stroke-linejoin="round" />
+                <path d="M20 36a4 4 0 0 0 8 0" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+              </svg>
+            </div>
+            <span v-if="noticeCount" class="tile-badge">{{ noticeCount > 9 ? '9+' : noticeCount }}</span>
+          </template>
         </div>
 
       </div>

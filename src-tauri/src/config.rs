@@ -6,7 +6,7 @@ pub struct DockConfig {
     pub settings: DockSettings,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Tile {
     Launcher,
@@ -43,16 +43,51 @@ pub struct DockSettings {
     /// Dock 面板高度（CSS px）。0 = 自动（图标大小 × 放大峰值 + 8）
     #[serde(default)]
     pub dock_height: f64,
+    /// Dock 右侧时间的颜色（CSS 颜色）。默认纯白，浅色壁纸可在设置里换深色
+    #[serde(default = "default_clock_color")]
+    pub clock_color: String,
     /// 用户拖动后的锚点（逻辑 px，屏幕绝对坐标）：水平中心 + 顶边。
     /// None = 底部居中。宽度变化时围绕中心向两侧生长。
     #[serde(default)]
     pub anchor_x: Option<f64>,
     #[serde(default)]
     pub anchor_y: Option<f64>,
+    /// "drag" = 桌面层（默认，会被其他窗口挡住，可拖动）；
+    /// "edge" = 触底滑出（置顶，与灵动岛同一层级，鼠标碰屏幕底部才出现）
+    #[serde(default = "default_dock_mode")]
+    pub mode: String,
+    /// edge 模式：Dock 距工作区底边的距离（CSS px），设置页可调
+    #[serde(default = "default_bottom_offset")]
+    pub bottom_offset: f64,
+    /// 拖拽模式下让 Dock 置顶（盖在其他窗口上）。默认 false = 常驻桌面层，会被别的窗口挡住。
+    /// edge 模式天然置顶，不受这个开关影响。
+    #[serde(default)]
+    pub dock_always_on_top: bool,
+    /// edge 模式：鼠标离开 Dock 范围后延迟多久才开始收起（毫秒）。
+    /// 常驻应用有多个窗口时，鼠标要移到 Dock 外的窗口预览/菜单上去点，
+    /// 立刻收起就点不到；默认 500ms 给这段移动留余量。
+    #[serde(default = "default_edge_hide_delay")]
+    pub edge_hide_delay_ms: f64,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_clock_color() -> String {
+    "#ffffff".to_string()
+}
+
+fn default_dock_mode() -> String {
+    "drag".to_string()
+}
+
+fn default_bottom_offset() -> f64 {
+    12.0
+}
+
+fn default_edge_hide_delay() -> f64 {
+    500.0
 }
 
 impl Default for DockSettings {
@@ -64,8 +99,13 @@ impl Default for DockSettings {
             glass_transparency: default_transparency(),
             show_running_apps: true,
             dock_height: 0.0,
+            clock_color: default_clock_color(),
             anchor_x: None,
             anchor_y: None,
+            mode: default_dock_mode(),
+            bottom_offset: default_bottom_offset(),
+            dock_always_on_top: false,
+            edge_hide_delay_ms: default_edge_hide_delay(),
         }
     }
 }
@@ -340,16 +380,10 @@ pub struct AppSettings {
     /// 整理格子外观（全局设置，格子窗口启动时读它）
     #[serde(default)]
     pub cell_look: CellLook,
-    /// Windows 任务栏透明（对 Shell_TrayWnd 注入 AccentPolicy，见 taskbar.rs）
+    /// 关闭系统默认任务栏（ShowWindow(SW_HIDE) 掉 Shell_TrayWnd，见 taskbar.rs）。
+    /// 关掉即恢复；进程退出时也会无条件恢复。
     #[serde(default)]
-    pub taskbar_transparent: bool,
-    /// 任务栏不透明度 0–100（越大越不透；0 = 完全透明）
-    #[serde(default = "default_taskbar_opacity")]
-    pub taskbar_opacity: f64,
-    /// 接管任务栏（AirDeck 式原生托盘）：把通知区剪成圆角药丸搬到 Dock 右侧。
-    /// 默认关闭；关闭/退出/崩溃后启动自愈都会把系统任务栏还原。
-    #[serde(default)]
-    pub taskbar_takeover: bool,
+    pub hide_system_taskbar: bool,
     /// 显示 / 隐藏桌面图标的全局快捷键（空串 = 未设置）
     #[serde(default)]
     pub desktop_icons_shortcut: String,
@@ -379,18 +413,12 @@ fn default_calculator_shortcut() -> String {
     "Ctrl+Alt+C".into()
 }
 
-fn default_taskbar_opacity() -> f64 {
-    12.0
-}
-
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: default_theme(),
             cell_look: CellLook::default(),
-            taskbar_transparent: false,
-            taskbar_opacity: default_taskbar_opacity(),
-            taskbar_takeover: false,
+            hide_system_taskbar: false,
             desktop_icons_shortcut: String::new(),
             translate_shortcut: default_translate_shortcut(),
             workbench_shortcut: default_workbench_shortcut(),
@@ -411,6 +439,8 @@ fn normalize_theme(v: &str) -> String {
 /// 只给不需要 AppHandle 的地方读（比如 taskbar 的保活线程）。
 static THEME_CACHE: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 
+/// 目前没有调用方（原任务栏透明功能用的），保留给需要「无 AppHandle 读主题」的新模块。
+#[allow(dead_code)]
 pub fn theme_cache() -> String {
     THEME_CACHE
         .read()

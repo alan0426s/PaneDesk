@@ -20,7 +20,11 @@
     "trash",
     "island",
     "pay-widget",
-    "tray-widget"
+    "atrium-start",
+    "atrium-tray",
+    "atrium-calendar",
+    "atrium-notice",
+    "todo-card"
   ],
   "permissions": [
     "core:default",

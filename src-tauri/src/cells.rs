@@ -217,6 +217,10 @@ pub fn add_cell(app: AppHandle, kind: String) -> Result<CellConfig, String> {
     };
     file.cells.push(c.clone());
     save(&app, &file)?;
+    // 分类 = 格子：新增整理格子就等于新增一个桌面整理分类
+    if c.kind == "launcher" {
+        sync_group_from_cell(&app, &c.id, &c.name, c.items.clone());
+    }
 
     let app2 = app.clone();
     let c2 = c.clone();
@@ -232,10 +236,23 @@ pub fn add_cell(app: AppHandle, kind: String) -> Result<CellConfig, String> {
 #[tauri::command]
 pub fn remove_cell(app: AppHandle, id: String) -> Result<(), String> {
     let mut file = load(&app);
+    let kind = file.cells.iter().find(|c| c.id == id).map(|c| c.kind.clone());
     file.cells.retain(|c| c.id != id);
     save(&app, &file)?;
     if let Some(w) = app.get_webview_window(&label(&id)) {
         let _ = w.close();
+    }
+    // 分类 = 格子：删整理格子连带删掉桌面整理里对应的分类
+    if kind.as_deref() == Some("launcher") && id != "default" {
+        if let Ok(mut cfg) = crate::config::load_launcher(&app) {
+            let before = cfg.groups.len();
+            cfg.groups.retain(|g| g.id != id);
+            cfg.tab_order.retain(|t| t != &id);
+            if cfg.groups.len() != before {
+                let _ = crate::config::save_launcher(&app, &cfg);
+                let _ = app.emit("launcher-config-changed", &cfg);
+            }
+        }
     }
     let _ = app.emit("cells-changed", ());
     Ok(())
@@ -305,7 +322,195 @@ fn tile_from_path(p: &str) -> Option<Tile> {
 fn items_changed(app: &AppHandle, id: &str, items: Vec<Tile>) -> Vec<Tile> {
     let _ = app.emit_to(&label(id), "cell-items-changed", items.clone());
     let _ = app.emit("cells-changed", ());
+    // 分类 = 格子：整理格子的磁贴变化要同步回桌面整理的分类
+    let name = load(app)
+        .cells
+        .iter()
+        .find(|c| c.id == id)
+        .map(|c| c.name.clone())
+        .unwrap_or_default();
+    sync_group_from_cell(app, id, &name, items.clone());
     items
+}
+
+/// 「整理格子（kind=launcher）」与「桌面整理分类」现在是**同一个东西**：
+/// 分类 id = 格子 id，磁贴唯一数据源是 launcher.json 的 groups。
+/// 格子侧的磁贴/改名变化都从这里写回分类（分类不存在就补建）。
+fn sync_group_from_cell(app: &AppHandle, cell_id: &str, cell_name: &str, items: Vec<Tile>) {
+    let Ok(mut cfg) = crate::config::load_launcher(app) else {
+        return;
+    };
+    let name = if cell_name.is_empty() {
+        "未命名分类"
+    } else {
+        cell_name
+    };
+    match cfg.groups.iter_mut().find(|g| g.id == cell_id) {
+        Some(g) => {
+            g.items = items;
+            if !g.name.is_empty() && g.name != name {
+                g.name = name.to_string();
+            }
+        }
+        None => cfg.groups.push(crate::config::LauncherGroup {
+            id: cell_id.to_string(),
+            name: name.to_string(),
+            items,
+        }),
+    }
+    if !cfg.tab_order.iter().any(|t| t == cell_id) {
+        cfg.tab_order.push(cell_id.to_string());
+    }
+    let _ = crate::config::save_launcher(app, &cfg);
+    let _ = app.emit("launcher-config-changed", &cfg);
+}
+
+/// 启动迁移：以 launcher.json 为准把每个整理格子的 items 对齐；
+/// 格子有内容但分类不存在的（老格子），把 items 迁成新分类。
+pub fn sync_cells_with_launcher(app: &AppHandle) {
+    let Ok(mut lcfg) = crate::config::load_launcher(app) else {
+        return;
+    };
+    let mut cfile = load(app);
+    let mut l_changed = false;
+    let mut c_changed = false;
+    for c in cfile.cells.iter_mut().filter(|c| c.kind == "launcher" && c.id != "default") {
+        match lcfg.groups.iter_mut().find(|g| g.id == c.id) {
+            Some(g) => {
+                if c.items != g.items {
+                    c.items = g.items.clone();
+                    c_changed = true;
+                }
+                if !g.name.is_empty() && g.name != c.name {
+                    c.name = g.name.clone();
+                    c_changed = true;
+                }
+            }
+            None => {
+                let name = if c.name.is_empty() {
+                    "未命名分类".to_string()
+                } else {
+                    c.name.clone()
+                };
+                lcfg.groups.push(crate::config::LauncherGroup {
+                    id: c.id.clone(),
+                    name,
+                    items: c.items.clone(),
+                });
+                if !lcfg.tab_order.iter().any(|t| t == &c.id) {
+                    lcfg.tab_order.push(c.id.clone());
+                }
+                l_changed = true;
+            }
+        }
+    }
+    if l_changed {
+        let _ = crate::config::save_launcher(app, &lcfg);
+        let _ = app.emit("launcher-config-changed", &lcfg);
+    }
+    if c_changed {
+        save(app, &cfile).ok();
+    }
+}
+
+/// 桌面整理保存后反向同步到格子：
+/// - 改名 / 磁贴变化 → 更新对应格子（并广播给格子窗口）；
+/// - 新增分类 → 新建一个同名格子（默认可见，级联摆放）；
+/// - 删除分类 → 删除对应格子。
+pub fn apply_launcher_groups(
+    app: &AppHandle,
+    cfg: &crate::config::LauncherConfig,
+    previous: &crate::config::LauncherConfig,
+) {
+    let mut cfile = load(app);
+    let mut changed = false;
+    let mut spawn_after: Vec<CellConfig> = Vec::new();
+    let (wa_x, wa_y, wa_w, wa_h) = work_area(app);
+    let mut slot_n = cfile.cells.len() as f64;
+
+    for g in &cfg.groups {
+        // 「未分类」(default) 是兜底桶、「全部」是前端虚拟页，都不做成桌面格子
+        if g.id == "default" {
+            continue;
+        }
+        match cfile
+            .cells
+            .iter_mut()
+            .find(|c| c.id == g.id && c.kind == "launcher")
+        {
+            Some(c) => {
+                if c.items != g.items {
+                    c.items = g.items.clone();
+                    changed = true;
+                    let _ = app.emit_to(&label(&g.id), "cell-items-changed", g.items.clone());
+                }
+                if c.name != g.name {
+                    c.name = g.name.clone();
+                    changed = true;
+                }
+            }
+            None => {
+                let (w, h) = default_size("launcher");
+                let step = 28.0;
+                let slot = (slot_n % 8.0) * step;
+                let x = (wa_x + wa_w - w - 40.0 - slot).max(wa_x + 8.0);
+                let y = (wa_y + 80.0 + slot).min((wa_y + wa_h - h - 8.0).max(wa_y + 8.0));
+                slot_n += 1.0;
+                let cell = CellConfig {
+                    id: g.id.clone(),
+                    kind: "launcher".into(),
+                    x,
+                    y,
+                    w,
+                    h,
+                    visible: true,
+                    items: g.items.clone(),
+                    name: g.name.clone(),
+                    expanded: false,
+                    restore: None,
+                    layout: "grid".into(),
+                };
+                spawn_after.push(cell.clone());
+                cfile.cells.push(cell);
+                changed = true;
+            }
+        }
+    }
+
+    // 删除的分类 → 删除对应格子
+    for pg in &previous.groups {
+        if pg.id == "default" {
+            continue;
+        }
+        if cfg.groups.iter().any(|g| g.id == pg.id) {
+            continue;
+        }
+        if let Some(pos) = cfile
+            .cells
+            .iter()
+            .position(|c| c.id == pg.id && c.kind == "launcher")
+        {
+            cfile.cells.remove(pos);
+            changed = true;
+            if let Some(w) = app.get_webview_window(&label(&pg.id)) {
+                let _ = w.close();
+            }
+        }
+    }
+
+    if !changed {
+        return;
+    }
+    save(app, &cfile).ok();
+    let _ = app.emit("cells-changed", ());
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        for c in spawn_after {
+            if let Err(e) = spawn(&app2, &c) {
+                eprintln!("[cells] spawn {} failed: {e}", c.id);
+            }
+        }
+    });
 }
 
 /// 往整理格子里加条目（拖文件进来 / 设置页加路径）。返回该格子的完整条目列表。
@@ -423,6 +628,12 @@ pub fn cell_rename(app: AppHandle, id: String, name: String) -> Result<String, S
     save(&app, &file)?;
     let _ = app.emit_to(&label(&id), "cell-renamed", trimmed.clone());
     let _ = app.emit("cells-changed", ());
+    // 分类 = 格子：改名同步到桌面整理的分类
+    if let Some(c) = load(&app).cells.iter().find(|c| c.id == id) {
+        if c.kind == "launcher" {
+            sync_group_from_cell(&app, &id, &trimmed, c.items.clone());
+        }
+    }
     Ok(trimmed)
 }
 
@@ -561,6 +772,8 @@ pub fn reload(app: &AppHandle) {
 
 /// setup：恢复所有可见格子
 pub fn init(app: &AppHandle) {
+    // 分类 = 格子：先把 launcher.json 与 cells.json 对齐（老格子迁移成分类）
+    sync_cells_with_launcher(app);
     let file = load(app);
     for c in file.cells.iter().filter(|c| c.visible) {
         if let Err(e) = spawn(app, c) {

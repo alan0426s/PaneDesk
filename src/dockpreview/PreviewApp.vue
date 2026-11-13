@@ -191,6 +191,23 @@ async function activate(handle: number) {
   }
 }
 
+/** 只关掉这一个窗口（WM_CLOSE），不关整个预览。
+ *  本地先摘掉这一项，避免等下一次 1.2s 轮询才看到消失；
+ *  应用若拒绝关闭（弹保存确认），refresh() 会把它拉回来。 */
+async function closeWindow(handle: number) {
+  groups.value = groups.value
+    .map((g) => ({ ...g, windows: g.windows.filter((w) => w.handle !== handle) }))
+    .filter((g) => g.windows.length > 0)
+  delete thumbs.value[handle]
+  thumbAt.delete(handle)
+  try {
+    await invoke('running_close', { handle })
+  } catch {
+    /* 窗口可能刚好关了 / 浏览器预览 */
+  }
+  void refresh()
+}
+
 function onRow(g: RunningGroup) {
   if (g.windows.length > 1) {
     drill.value = g.key
@@ -308,14 +325,25 @@ onUnmounted(() => {
 
         <!-- 某个应用的窗口缩略图 -->
         <div v-else-if="currentGroup" class="pv-grid">
-          <button
+          <div
             v-for="w in currentGroup.windows"
             :key="w.handle"
             class="pv-win"
-            type="button"
+            role="button"
+            tabindex="0"
             :class="{ 'is-min': w.minimized }"
             @click="activate(w.handle)"
+            @keydown.enter.self="activate(w.handle)"
           >
+            <!-- 右上角 ×：只关这一个窗口。.stop 防止冒泡到整块的「切换到前台」 -->
+            <button
+              class="pv-win-close"
+              type="button"
+              title="关闭这个窗口"
+              @click.stop="closeWindow(w.handle)"
+            >
+              ×
+            </button>
             <span class="pv-shot">
               <img v-if="thumbs[w.handle] && !w.minimized" :src="thumbs[w.handle]" alt="" />
               <span v-else class="pv-shot-empty">
@@ -324,14 +352,14 @@ onUnmounted(() => {
               </span>
             </span>
             <span class="pv-win-title">{{ w.title || currentGroup.name }}</span>
-          </button>
+          </div>
         </div>
 
         <p v-else class="pv-empty">应用已关闭</p>
       </div>
 
       <footer class="pv-foot">
-        <span>点击窗口切换到前台</span>
+        <span>点击切换到前台 · 右上角 × 关闭单个窗口</span>
         <span>移开鼠标自动收起</span>
       </footer>
     </section>

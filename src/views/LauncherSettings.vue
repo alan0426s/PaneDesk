@@ -24,7 +24,7 @@ import ShortcutRecorder from '@/components/settings/ShortcutRecorder.vue'
 import SortableTiles from '@/components/settings/SortableTiles.vue'
 import ValueSlider from '@/components/settings/ValueSlider.vue'
 
-const { message } = AntApp.useApp()
+const { message, modal } = AntApp.useApp()
 
 const config = ref<LauncherConfig>(structuredClone(DEFAULT_LAUNCHER_CONFIG))
 const panelDraft = ref<LauncherPanel>({ ...DEFAULT_LAUNCHER_CONFIG.panel })
@@ -150,9 +150,23 @@ async function commitGroupRename() {
   await persist('分类已重命名')
 }
 
-/** 删除分类：磁贴退回「未分类」，不丢数据 */
-async function removeGroup(id: string) {
+/** 删除分类：磁贴退回「未分类」，不丢数据；同时会删掉对应的桌面整理格子 */
+function removeGroup(id: string) {
   if (id === LAUNCHER_DEFAULT_GROUP) return
+  const idx = groups.value.findIndex((g) => g.id === id)
+  if (idx < 0) return
+  const g = groups.value[idx]
+  modal.confirm({
+    title: '删除分类',
+    content: `「${g.name}」同时是一个桌面整理格子，删除后这个格子也会从桌面移除（${g.items.length} 个磁贴退回未分类）。确定删除？`,
+    okText: '删除',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: () => doRemoveGroup(id),
+  })
+}
+
+async function doRemoveGroup(id: string) {
   const idx = groups.value.findIndex((g) => g.id === id)
   if (idx < 0) return
   const g = groups.value[idx]
@@ -200,9 +214,19 @@ let unlistenEnter: (() => void) | undefined
 let unlistenLeave: (() => void) | undefined
 let unlistenDropped: (() => void) | undefined
 
+/** 格子 / 面板改了分类或磁贴时刷新本页，避免本页保存时用过期快照覆盖别人的改动 */
+let unlistenCfg: (() => void) | undefined
+
 onMounted(async () => {
   await load()
   await checkShortcut()
+  try {
+    unlistenCfg = await winListen('launcher-config-changed', () => {
+      void load()
+    })
+  } catch {
+    /* 非 Tauri 环境 */
+  }
   try {
     browsers.value = await invoke<BrowserInfo[]>('list_browsers')
   } catch (e) {
@@ -231,6 +255,7 @@ onDeactivated(() => {
 })
 
 onUnmounted(() => {
+  unlistenCfg?.()
   unlistenEnter?.()
   unlistenLeave?.()
   unlistenDropped?.()
