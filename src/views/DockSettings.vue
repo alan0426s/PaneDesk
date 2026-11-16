@@ -28,6 +28,9 @@ function pickClockColor(e: Event) {
 
 const config = ref<DockConfig>(structuredClone(DEFAULT_DOCK_CONFIG))
 const styleDraft = ref<DockSettings>({ ...DEFAULT_DOCK_CONFIG.settings })
+/** 离底部距离 / 收起延迟的滑杆草稿（拖动时跟手，松手后防抖落盘） */
+const bottomDraft = ref(12)
+const delayDraft = ref(500)
 const loading = ref(true)
 const adding = ref(false)
 const dragActive = ref(false)
@@ -161,6 +164,8 @@ async function load() {
   try {
     config.value = await invoke<DockConfig>('load_dock_config')
     styleDraft.value = { ...DEFAULT_DOCK_CONFIG.settings, ...config.value.settings }
+    bottomDraft.value = config.value.settings.bottomOffset ?? 12
+    delayDraft.value = config.value.settings.edgeHideDelayMs ?? 500
   } finally {
     loading.value = false
   }
@@ -172,9 +177,26 @@ async function setDockMode(v: 'drag' | 'edge') {
   await persist('已切换 Dock 模式')
 }
 
-async function setBottomOffset(v: number) {
+/**
+ * antdv 4.2.6 的 `ASlider` **只发 change，不发 afterChange**
+ * （`es/slider/index.js` 里 emits 被注释掉，只接了 onChange），
+ * 所以原来绑 `@after-change` 的这两个滑杆怎么拖都不会落盘。
+ * 改成 change + 250ms 防抖：拖动时数值实时跟手，松手后只写一次盘。
+ */
+let persistTimer: ReturnType<typeof setTimeout> | undefined
+
+function laterPersist(tip: string) {
+  if (persistTimer) clearTimeout(persistTimer)
+  persistTimer = setTimeout(() => {
+    persistTimer = undefined
+    void persist(tip)
+  }, 250)
+}
+
+function onBottomChange(v: number) {
+  bottomDraft.value = v
   config.value.settings.bottomOffset = v
-  await persist('离底部距离已更新')
+  laterPersist('离底部距离已更新')
 }
 
 /** 拖拽模式：让 Dock 置顶（盖在其他窗口上）。守护线程下一轮就换层级。 */
@@ -184,9 +206,10 @@ async function setDockAlwaysOnTop(v: boolean) {
 }
 
 /** 触底滑出：鼠标移出 Dock 后延迟多久才开始收起。0 = 立刻收起。 */
-async function setEdgeHideDelay(v: number) {
+function onEdgeHideDelayChange(v: number) {
+  delayDraft.value = v
   config.value.settings.edgeHideDelayMs = v
-  await persist('收起延迟已更新')
+  laterPersist('收起延迟已更新')
 }
 
 /** 点「确认」才把样式草稿写入配置并实时生效 */
@@ -275,14 +298,14 @@ function removeTile(i: number) {
           subtitle="Dock 底边到屏幕底部的距离，越大越靠上（触底滑出模式不能拖拽，只能调这里）"
         >
           <a-slider
-            :value="config.settings.bottomOffset ?? 12"
+            :value="bottomDraft"
             :min="0"
             :max="200"
             :step="4"
             style="width: 180px"
-            @after-change="(v: number) => setBottomOffset(v)"
+            @change="(v: number) => onBottomChange(v)"
           />
-          <span class="mode-off">{{ config.settings.bottomOffset ?? 12 }} px</span>
+          <span class="mode-off">{{ bottomDraft }} px</span>
         </SettingsRow>
 
         <SettingsRow
@@ -291,14 +314,14 @@ function removeTile(i: number) {
           subtitle="鼠标移出 Dock 后等多久才收起；常驻应用有多个窗口时，留点时间移过去点选。0 = 立刻收起"
         >
           <a-slider
-            :value="config.settings.edgeHideDelayMs ?? 500"
+            :value="delayDraft"
             :min="0"
             :max="2000"
             :step="100"
             style="width: 180px"
-            @after-change="(v: number) => setEdgeHideDelay(v)"
+            @change="(v: number) => onEdgeHideDelayChange(v)"
           />
-          <span class="mode-off">{{ config.settings.edgeHideDelayMs ?? 500 }} ms</span>
+          <span class="mode-off">{{ delayDraft }} ms</span>
         </SettingsRow>
       </SettingsSection>
 

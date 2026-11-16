@@ -132,16 +132,14 @@ fn main() {
         .on_menu_event(|app, event| {
             if event.id().as_ref() == "clock-close" {
                 clock::set_clock_enabled(app.clone(), false);
-            } else if event.id().as_ref() == "workbench-open" {
-                workbench::open(app);
             }
         })
         .setup(|app| {
-            // 托盘菜单：打开工作台 + 退出；左键单击不弹菜单，设置走双击
-            let open_workbench_item =
-                MenuItem::with_id(app, "workbench-open", "打开工作台", true, None::<&str>)?;
+            // 托盘菜单：打开设置 + 退出；左键单击不弹菜单，双击也是打开设置
+            let open_settings_item =
+                MenuItem::with_id(app, "settings-open", "打开设置", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_workbench_item, &quit])?;
+            let menu = Menu::with_items(app, &[&open_settings_item, &quit])?;
 
             // 托盘用独立图标：默认窗口图标是「浅底 app 图标」，压深色任务栏会看不见。
             // tray-32.rgba 是 primary 变体（暖白 D + 金胶囊）裁到标体的裸 RGBA，
@@ -157,8 +155,10 @@ fn main() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| {
-                    if event.id().as_ref() == "quit" {
-                        app.exit(0);
+                    match event.id().as_ref() {
+                        "quit" => app.exit(0),
+                        "settings-open" => open_settings(app),
+                        _ => {}
                     }
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -222,7 +222,8 @@ fn main() {
             island::init(app.handle());
             // QQ / 微信消息提醒（系统通知 + 任务栏提醒）
             messenger::init(app.handle());
-            // 工作台：启动 2.5s 后在后台把窗口建好（隐藏），首次点击才不用现建
+            // 工作台已停用：预热的空调用做占位（内部 WINDOW_ENABLED=false 直接 return），
+            // 启动阶段不会再多出一份隐藏窗口 + WebView2 渲染进程的内存
             workbench::prewarm(app.handle());
             // 桌面收入组件（默认关；工作台设置里打开）
             pay_widget::init(app.handle());

@@ -398,6 +398,22 @@ body,
   z-index: 6;
 }
 
+/* 常驻磁贴的未读角标：几何与模板完全照抄通知铃铛的胶囊（同为 .tile-badge：
+ * 16px 高 / 8px 圆角 / 9.5px 字重 700），只换配色（红底白字），不额外加描边或投影
+ * —— 之前那圈 1.5px 深色描边会让它看起来比铃铛那颗胖一圈。
+ *
+ * 偏移只能取 -2px：磁贴放大时子元素跟着 scale，负偏移同样被放大。
+ * 顶棚余量恰好是 VERTICAL_PADDING=4px（strip 高 = icon×peak+8，磁贴只占底部
+ * 4+icon，顶部空出 4px），所以 overhang 必须满足 2×peak ≤ 4（peak 上限 2.0）。
+ * 取 -3 会在 peak>1.33 时开始被 .strip 裁掉一截，这正是上一版 -4px 的问题。 */
+.tile-badge--app {
+  top: -2px;
+  right: -2px;
+  background: #ff3b30;
+  color: #fff;
+  z-index: 6;
+}
+
 
 /* ---- 触底滑出模式的进出动画（由 dock-edge-enter / dock-edge-leave 驱动） ---- */
 .dock-panel.edge-enter {

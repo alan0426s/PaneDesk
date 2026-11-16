@@ -69,6 +69,78 @@ const tabOrder = computed(() => {
 
 const allItems = computed(() => groups.value.flatMap((g) => g.items))
 
+/* ---------------- 搜索 ----------------
+ * 磁贴全量在内存里，直接前端过滤：命中项带所属分类，点一下就把该分类切上来
+ * 并高亮定位（.hit 描边 + scrollIntoView）。 */
+interface Hit {
+  groupId: string
+  groupName: string
+  /** 与 `flatTiles` 的 key 同一口径（groupId\0tileKey），用来给磁贴加高亮 */
+  key: string
+  tileKey: string
+  t: Tile
+}
+
+const query = ref('')
+/** IME 组字中：这期间的回车是「上屏」，不能当成选中第一条 */
+const composing = ref(false)
+const hitKey = ref('')
+let hitTimer = 0
+
+const hits = computed<Hit[]>(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return []
+  const out: Hit[] = []
+  for (const g of groups.value) {
+    g.items.forEach((t, i) => {
+      const k = tileKey(t, i)
+      const hay = [t.name, t.target, tileLabelOf(t)].join('\u0000').toLowerCase()
+      if (hay.includes(q)) {
+        out.push({ groupId: g.id, groupName: g.name, key: `${g.id}\u0000${k}`, tileKey: k, t })
+      }
+    })
+  }
+  return out.slice(0, 40)
+})
+
+function tileLabelOf(t: Tile): string {
+  const base = (t.target || '').split(/[\\/]/).pop() ?? ''
+  return base
+}
+
+/** 输入框失焦就收起下拉：mousedown→blur→mouseup→click 的顺序决定了
+ *  必须延后一点清空，否则点结果的那一下还没触发列表就没了 */
+function onSearchBlur() {
+  window.setTimeout(() => {
+    if (!query.value.trim()) return
+    query.value = ''
+  }, 160)
+}
+
+/** 跳到命中磁贴所在分类并高亮它 */
+async function jumpTo(h: Hit) {
+  query.value = ''
+  activeTab.value = h.groupId
+  hitKey.value = h.key
+  window.clearTimeout(hitTimer)
+  hitTimer = window.setTimeout(() => (hitKey.value = ''), 3000)
+  // 分类切换是 <Transition mode="out-in">：旧网格要先离场，新磁贴才建出来，
+  // 所以这里轮询等元素，而不是 nextTick 一次就 scrollIntoView（会找不到）。
+  for (let i = 0; i < 20; i += 1) {
+    await new Promise((r) => setTimeout(r, 60))
+    // 用 dataset 逐个比对，不拼 CSS 选择器：tileKey 里可能带反斜杠/引号
+    const el = Array.from(
+      bodyRef.value?.querySelectorAll<HTMLElement>('.l-tile-wrap') ?? [],
+    ).find((n) => n.dataset.key === h.tileKey)
+    if (el) {
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      break
+    }
+  }
+}
+
+onUnmounted(() => window.clearTimeout(hitTimer))
+
 const glassTint = computed(() => glassAlpha(config.value.panel.glassTransparency))
 
 /* ---------------- 真实磨砂背景 ----------------
@@ -1131,6 +1203,30 @@ onUnmounted(() => {
           <span class="launcher-title">桌面整理</span>
           <span class="launcher-sub">点击打开 · 拖拽排序 · 拖到上方胶囊换分类 · 拖入添加</span>
           <span class="launcher-count">{{ totalCount }} 项</span>
+          <!-- 搜索：搜全部磁贴，命中后自动切分类 + 高亮定位 -->
+          <div class="launcher-search">
+            <input
+              v-model="query"
+              class="launcher-search-input"
+              placeholder="搜索磁贴"
+              spellcheck="false"
+              @compositionstart="composing = true"
+              @compositionend="composing = false"
+              @keydown.enter.prevent="!composing && hits.length && jumpTo(hits[0])"
+              @keydown.esc="query = ''"
+              @blur="onSearchBlur"
+            />
+            <button v-if="query" class="launcher-search-clear" title="清空" @click="query = ''">
+              ×
+            </button>
+            <div v-if="query.trim()" class="launcher-search-list">
+              <div v-if="!hits.length" class="ls-empty">没有匹配的磁贴</div>
+              <button v-for="h in hits" :key="h.key" class="ls-item" @click="jumpTo(h)">
+                <span class="ls-name">{{ h.t.name }}</span>
+                <span class="ls-group">{{ h.groupName }}</span>
+              </button>
+            </div>
+          </div>
           <button class="launcher-close" title="关闭" @click="close">×</button>
         </div>
 
@@ -1201,6 +1297,7 @@ onUnmounted(() => {
               v-for="(it, n) in flatTiles"
               :key="it.key"
               class="l-tile-wrap"
+              :class="{ hit: hitKey === it.key }"
               :data-group="it.groupId"
               :data-index="it.index"
               :data-key="it.tileKey"

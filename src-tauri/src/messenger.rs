@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::{engine::general_purpose, Engine as _};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
-use windows::core::{w, BOOL, HSTRING, PWSTR};
+use windows::core::{w, BOOL, GUID, HSTRING, Interface, PWSTR};
 use windows::ApplicationModel::AppInfo;
 use windows::Foundation::Size;
 use windows::Storage::Streams::DataReader;
@@ -26,18 +26,22 @@ use windows::UI::Notifications::{
     Management::{UserNotificationListener, UserNotificationListenerAccessStatus},
 };
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+    CloseHandle, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, PROPERTYKEY, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
-use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, AO_NONE};
+use windows::Win32::UI::Shell::{
+    ApplicationActivationManager, IShellItem, IShellItem2, IApplicationActivationManager,
+    SHCreateItemFromParsingName, AO_NONE, SIGDN_FILESYSPATH,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow,
     DispatchMessageW, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow,
@@ -120,6 +124,9 @@ pub struct WechatState {
 pub struct MessengerSnapshot {
     pub notifications: NotifyState,
     pub wechat: WechatState,
+    /// 未读条数：key = 规范化 exe 全路径（小写、`/` 统一成 `\\`），value = 条数。
+    /// Dock 常驻磁贴按自己的 target 查这张表画红点。
+    pub unread: HashMap<String, u32>,
 }
 
 struct Inner {
@@ -128,6 +135,11 @@ struct Inner {
     /// 上一次轮询到的通知集合（用于只收"新到"的）
     baseline: Option<HashMap<String, NotifyItem>>,
     wechat: WechatState,
+    /// 按 exe 统计的未读数（见 `MessengerSnapshot::unread`），由 `recount_unread` 从通知列表推导
+    unread: HashMap<String, u32>,
+    /// 已读水位：exe → 该应用被打开的时间（ms）。早于水位的通知不再计入红点，
+    /// 但仍留在通知列表里（点开应用不该把历史通知一起删掉）。
+    read_at: HashMap<String, i64>,
 }
 
 struct Service {
@@ -178,6 +190,7 @@ fn snapshot(service: &Service) -> MessengerSnapshot {
         .map(|i| MessengerSnapshot {
             notifications: i.notifications.clone(),
             wechat: i.wechat.clone(),
+            unread: i.unread.clone(),
         })
         .unwrap_or_default()
 }
@@ -205,6 +218,8 @@ pub fn init(app: &AppHandle) {
                 status: if settings.wechat_enabled { "waiting" } else { "disabled" }.into(),
                 ..Default::default()
             },
+            unread: HashMap::new(),
+            read_at: HashMap::new(),
         }),
     }));
     let _ = SERVICE.set(service);
@@ -253,6 +268,186 @@ static APP_NAMES: LazyLock<Mutex<HashMap<String, String>>> =
 
 pub fn cached_app_name(aumid: &str) -> Option<String> {
     APP_NAMES.lock().ok().and_then(|m| m.get(aumid).cloned())
+}
+
+/* ---------------------------------------------------------------------- *
+ * 未读数（Dock 常驻磁贴右上角红点）
+ *
+ * 通知只带 AUMID，磁贴存的是 exe 路径 → 这里维护「AUMID → exe」和
+ * 「exe → 未读条数」两张表。清空条件统一是「该应用变成前台窗口」，
+ * QQ 没有 ShellHook，所以靠 notify_loop 每秒查一次前台进程。
+ * ---------------------------------------------------------------------- */
+
+/// AUMID → 规范化 exe 路径（空串 = 解析失败，负缓存，避免每秒重读注册表）
+static AUMID_EXE: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+unsafe fn hwnd_exe(hwnd: HWND) -> Option<String> {
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+    let mut buf = [0u16; 32768];
+    let mut len = buf.len() as u32;
+    let ok = QueryFullProcessImageNameW(
+        process,
+        PROCESS_NAME_WIN32,
+        PWSTR(buf.as_mut_ptr()),
+        &mut len,
+    )
+    .is_ok();
+    let _ = CloseHandle(process);
+    if !ok {
+        return None;
+    }
+    Some(normalized_path(&String::from_utf16_lossy(&buf[..len as usize])))
+}
+
+fn exe_for_aumid(aumid: &str) -> Option<String> {
+    if let Ok(cache) = AUMID_EXE.lock() {
+        if let Some(hit) = cache.get(aumid) {
+            return if hit.is_empty() { None } else { Some(hit.clone()) };
+        }
+    }
+    let a = aumid.to_lowercase();
+    // "QQ" 是 QQNT 的 AUMID；QQ音乐之类是别的产品，别混进来
+    let resolved: Option<String> = if a.contains("weixin") || a.contains("wechat") {
+        wechat_executable()
+            .ok()
+            .map(|p| p.to_string_lossy().to_string())
+    } else if a == "qq" || a.contains("tencent.qq") {
+        qq_executable().ok().map(|p| p.to_string_lossy().to_string())
+    } else {
+        // 其它应用（WorkBuddy、Telegram、各种快捷方式注册的 AUMID）走 AppsFolder 解析。
+        // 通知里只有 AUMID，Dock 磁贴存的是桌面 .lnk，两边只能靠真实 exe 路径对齐。
+        match unsafe { shell_exe_for_aumid(aumid) } {
+            AumidExe::Exe(p) => Some(p),
+            // COM 没初始化（比如在微信 ShellHook 线程上）：解析不出来不代表没有，
+            // 这次直接返回，绝不能写负缓存，否则红点永远不出
+            AumidExe::NotInit => return None,
+            AumidExe::Missing => None,
+        }
+    };
+    let value = resolved
+        .map(|p| normalized_path(&p))
+        .unwrap_or_default();
+    if let Ok(mut cache) = AUMID_EXE.lock() {
+        cache.insert(aumid.to_string(), value.clone());
+    }
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+/// `PKEY_Link_TargetParsingPath`：快捷方式型 AUMID 指向的真实 exe
+const PKEY_LINK_TARGET: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
+    pid: 2,
+};
+/// `PKEY_AppUserModel_RelaunchCommand`：打包应用的重启命令行
+const PKEY_RELAUNCH_CMD: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+    pid: 2,
+};
+
+enum AumidExe {
+    Exe(String),
+    Missing,
+    /// 调用线程没初始化 COM（0x800401F0），结果不可信
+    NotInit,
+}
+
+/// 从命令行里抠出 exe 路径（`"C:\a b\x.exe" -flag` / `C:\x.exe`）
+fn exe_from_command(cmd: &str) -> Option<String> {
+    let cmd = cmd.trim();
+    if cmd.is_empty() {
+        return None;
+    }
+    let path = if let Some(rest) = cmd.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else if cmd.to_lowercase().ends_with(".exe") {
+        cmd
+    } else {
+        cmd.split_whitespace().next().unwrap_or("")
+    };
+    let path = path.trim();
+    if path.to_lowercase().ends_with(".exe") {
+        Some(path.to_string())
+    } else {
+        None
+    }
+}
+
+/// `shell:AppsFolder\<AUMID>` → 真实 exe。需要调用线程已初始化 COM。
+unsafe fn shell_exe_for_aumid(aumid: &str) -> AumidExe {
+    const CO_E_NOTINITIALIZED: i32 = 0x8004_01F0u32 as i32;
+    let parsing = HSTRING::from(format!("shell:AppsFolder\\{aumid}"));
+    let item: IShellItem = match SHCreateItemFromParsingName(&parsing, None) {
+        Ok(i) => i,
+        Err(e) => {
+            return if e.code().0 == CO_E_NOTINITIALIZED {
+                AumidExe::NotInit
+            } else {
+                AumidExe::Missing
+            }
+        }
+    };
+    if let Ok(item2) = item.cast::<IShellItem2>() {
+        for key in [PKEY_LINK_TARGET, PKEY_RELAUNCH_CMD] {
+            if let Ok(value) = item2.GetString(&key) {
+                let text = value.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(value.0 as *const core::ffi::c_void));
+                if let Some(exe) = exe_from_command(&text) {
+                    return AumidExe::Exe(exe);
+                }
+            }
+        }
+    }
+    if let Ok(value) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+        let text = value.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(value.0 as *const core::ffi::c_void));
+        if text.to_lowercase().ends_with(".exe") {
+            return AumidExe::Exe(text);
+        }
+    }
+    AumidExe::Missing
+}
+
+/// 红点数字 = 通知列表里「该应用未读」的条数（`created_at` 晚于该应用已读水位）。
+/// 不用累加计数器：累加量会跟列表实际条数漂移（清空列表、程序重发、同 id 去重都会错开），
+/// 用户看到的应该是「通知中心里有几条」，就必须直接数列表。
+fn recount_unread(inner: &mut Inner) -> bool {
+    let mut counts: HashMap<String, u32> = HashMap::new();
+    for item in &inner.notifications.items {
+        let Some(exe) = exe_for_aumid(&item.aumid) else {
+            continue;
+        };
+        let read = inner.read_at.get(&exe).copied().unwrap_or(0);
+        if item.created_at <= read {
+            continue;
+        }
+        let c = counts.entry(exe).or_insert(0);
+        *c = c.saturating_add(1).min(99);
+    }
+    if counts == inner.unread {
+        return false;
+    }
+    inner.unread = counts;
+    true
+}
+
+/// 某应用被打开（切到前台）→ 它的通知全部记为已读，红点清零
+fn mark_read_for(inner: &mut Inner, exe: &str) -> bool {
+    let now = now_ms();
+    if inner.read_at.get(exe).copied() == Some(now) {
+        return false;
+    }
+    inner.read_at.insert(exe.to_string(), now);
+    recount_unread(inner)
 }
 
 fn app_icon(info: &AppInfo, aumid: &str) -> String {
@@ -409,6 +604,7 @@ fn notify_loop(app: AppHandle) {
                     inner.notifications.error = None;
                     inner.notifications.items.clear();
                     inner.baseline = None;
+                    inner.unread.clear();
                 }
                 publish(&app, service);
             }
@@ -450,6 +646,7 @@ fn notify_loop(app: AppHandle) {
                                 );
                                 if !inner.notifications.items.is_empty() {
                                     inner.notifications.items.clear();
+                                    recount_unread(&mut inner);
                                     changed = true;
                                 }
                             }
@@ -466,6 +663,8 @@ fn notify_loop(app: AppHandle) {
                                         inner.notifications.items.insert(0, item);
                                     }
                                     inner.notifications.items.truncate(MAX_QQ_ITEMS);
+                                    // 红点直接按新列表重算（不累加），保证数字 = 通知条数
+                                    recount_unread(&mut inner);
                                     changed = true;
                                 }
                                 inner.baseline = Some(
@@ -477,6 +676,7 @@ fn notify_loop(app: AppHandle) {
                         inner.baseline = None;
                         if !inner.notifications.items.is_empty() {
                             inner.notifications.items.clear();
+                            recount_unread(&mut inner);
                             changed = true;
                         }
                     }
@@ -489,6 +689,13 @@ fn notify_loop(app: AppHandle) {
                         inner.notifications.error = Some(e);
                         changed = true;
                     }
+                }
+            }
+            // 应用被打开（切到前台）→ 它的红点清零。QQ 没有 ShellHook，只能这里轮询；
+            // 记的是水位不是删条目，历史通知仍然留在通知中心里。
+            if let Some(fg) = unsafe { hwnd_exe(GetForegroundWindow()) } {
+                if mark_read_for(&mut inner, &fg) {
+                    changed = true;
                 }
             }
         }
@@ -701,19 +908,31 @@ fn apply_wechat_signal(app: &AppHandle, service: &Service) {
         .ok()
         .and_then(|mut s| s.take());
     let Some(signal) = signal else { return };
+    let wechat_exe = exe_for_aumid("Weixin");
     let mut changed = false;
     if let Ok(mut inner) = service.inner.lock() {
         match signal {
-            WechatSignal::Attention if !inner.wechat.pending => {
-                inner.wechat.pending = true;
-                inner.wechat.last_attention_at = Some(now_ms() as u64);
-                changed = true;
+            WechatSignal::Attention => {
+                // HSHELL_FLASH 在用户切回来之前会反复来，按「进入 pending」计一次。
+                // 注意这里**不累加红点**：红点数字统一由 `recount_unread` 按通知条数算，
+                // 闪烁事件没有条数信息，混进来数字就会越滚越大。
+                if !inner.wechat.pending {
+                    inner.wechat.pending = true;
+                    inner.wechat.last_attention_at = Some(now_ms() as u64);
+                    changed = true;
+                }
             }
-            WechatSignal::Activated if inner.wechat.pending => {
-                inner.wechat.pending = false;
-                changed = true;
+            WechatSignal::Activated => {
+                if inner.wechat.pending {
+                    inner.wechat.pending = false;
+                    changed = true;
+                }
+                if let Some(exe) = &wechat_exe {
+                    if mark_read_for(&mut inner, exe) {
+                        changed = true;
+                    }
+                }
             }
-            _ => {}
         }
     }
     if changed {
@@ -1100,6 +1319,8 @@ pub fn set_notifications_enabled(app: AppHandle, enabled: bool) -> Result<(), St
         inner.notifications.items.clear();
         inner.notifications.error = None;
         inner.baseline = None;
+        inner.read_at.clear();
+        inner.unread.clear();
         inner.notifications.status = if enabled { "waiting" } else { "disabled" }.into();
         inner.settings.clone()
     };
@@ -1134,6 +1355,8 @@ pub fn clear_notifications(app: AppHandle) {
     let Some(service) = service() else { return };
     if let Ok(mut inner) = service.inner.lock() {
         inner.notifications.items.clear();
+        inner.read_at.clear();
+        inner.unread.clear();
     }
     publish(&app, service);
 }
@@ -1229,4 +1452,30 @@ pub async fn open_wechat(app: AppHandle) -> Result<(), String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    /// 只读探针：`cargo test --bin desk dump_aumid_exe -- --nocapture`
+    /// 打印通知 AUMID → 真实 exe 的解析结果，用来核对 Dock 磁贴能不能对上红点。
+    #[test]
+    fn dump_aumid_exe() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        for aumid in [
+            "WorkBuddy.WorkBuddy",
+            "Telegram.TelegramDesktop",
+            "QQ",
+            "Weixin",
+            "Microsoft.SkyDrive.Desktop",
+        ] {
+            eprintln!("[aumid] {aumid} -> {:?}", exe_for_aumid(aumid));
+        }
+        unsafe {
+            CoUninitialize();
+        }
+    }
 }

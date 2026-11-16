@@ -293,6 +293,32 @@ function colorOf(t: Tile): string {
   return EXT_COLORS[ext] ?? '#5f5e5a'
 }
 
+/** 磁贴未读角标：tile.target 与 messenger 的 exe 键都规范成「小写 + 反斜杠」 */
+function normalizeExe(p: string): string {
+  return p.replace(/\//g, '\\').replace(/^\\\\\?\\/, '').trim().toLowerCase()
+}
+
+/**
+ * 磁贴未读角标。
+ *
+ * 磁贴存的是桌面 `X.lnk`，消息侧拿到的是 AUMID 解出来的真实 exe —— 必须先过
+ * `exeForTile()`（`resolve_shortcuts` 解过 lnk 的那张表）才能对上。
+ * 完整路径不一致时再按 exe 文件名兜底（同一个程序可能有 Programs / WindowsApps 两份路径）。
+ */
+function badgeOf(t: Tile): number {
+  if (!t?.target || t.kind === 'web') return 0
+  // kind=file 的磁贴也可能直接指着 exe，此时 exeForTile 返回空，用 target 兜底
+  const exe = exeForTile(t) || (extOf(t.target) === 'exe' ? normalizeExe(t.target) : '')
+  if (!exe) return 0
+  const exact = unreadByExe.value[normalizeExe(exe)]
+  if (exact) return exact
+  const stem = fileStem(exe)
+  for (const [key, n] of Object.entries(unreadByExe.value)) {
+    if (n && fileStem(key) === stem) return n
+  }
+  return 0
+}
+
 function extOf(target: string): string {
   const base = target.split(/[\\/]/).pop() ?? target
   const idx = base.lastIndexOf('.')
@@ -374,6 +400,8 @@ const barStatus = ref({
 const clockNow = ref(new Date())
 const statusOverride = ref('')
 const noticeCount = ref(0)
+/** 常驻磁贴未读角标：key = 规范化 exe 全路径（小写、`/`→`\`），由 messenger 维护 */
+const unreadByExe = ref<Record<string, number>>({})
 let statusTimer = 0
 let clockTimer = 0
 let overrideTimer = 0
@@ -846,9 +874,18 @@ async function refreshBarStatus() {
   } catch {
     /* 非 Tauri 环境 */
   }
+  await refreshMessenger()
+}
+
+/** 消息变化（新通知到达 / 某应用被打开清零）立刻刷角标，不等 2s 轮询 */
+async function refreshMessenger() {
   try {
-    const snap = await invoke<{ notifications?: { items?: unknown[] } }>('messenger_state')
+    const snap = await invoke<{
+      notifications?: { items?: unknown[] }
+      unread?: Record<string, number>
+    }>('messenger_state')
     noticeCount.value = snap?.notifications?.items?.length ?? 0
+    unreadByExe.value = snap?.unread ?? {}
   } catch {
     /* 忽略 */
   }
@@ -1184,6 +1221,7 @@ let unlistenEdgeEnter: (() => void) | undefined
 let unlistenEdgeLeave: (() => void) | undefined
 let unlistenEdgeReset: (() => void) | undefined
 let unlistenTaskbar: (() => void) | undefined
+let unlistenMessenger: (() => void) | undefined
 let edgeHideTimer = 0
 
 /**
@@ -1223,6 +1261,7 @@ async function initEdgeAnimation() {
     // 系统任务栏一隐一显，工作区口径就变了（少了/多了一条任务栏高度），
     // 要重新上报尺寸才会走 apply_dock_window 重摆
     unlistenTaskbar = await listen('taskbar-hidden-changed', () => void reportSize())
+    unlistenMessenger = await winListen('messenger-changed', () => void refreshMessenger())
   } catch {
     /* 非 Tauri 环境 */
   }
@@ -1240,6 +1279,7 @@ onUnmounted(() => {
   unlistenEdgeLeave?.()
   unlistenEdgeReset?.()
   unlistenTaskbar?.()
+  unlistenMessenger?.()
   window.clearTimeout(edgeHideTimer)
   menuOpen.value = false
   window.clearInterval(runTimer)
@@ -1371,6 +1411,10 @@ onUnmounted(() => {
             }}</span>
           </div>
           <i v-if="runningGroupOf(t)" class="tile-run" aria-hidden="true"></i>
+          <!-- 未读消息红点（QQ / 微信等，数据来自 messenger）：贴磁贴右上角 -->
+          <span v-if="badgeOf(t)" class="tile-badge tile-badge--app">
+            {{ badgeOf(t) > 99 ? '99+' : badgeOf(t) }}
+          </span>
         </div>
 
         <!-- 运行区：未固定的运行中应用（macOS 逻辑） -->

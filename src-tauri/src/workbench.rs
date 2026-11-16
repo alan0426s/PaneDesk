@@ -24,6 +24,14 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const LABEL: &str = "workbench";
 
+/// 工作台窗口总开关。
+///
+/// 用户已经停用工作台界面（任务管理器里能看到它那份隐藏窗口 + WebView2 进程的
+/// 内存），所以 `prewarm` / `open` 直接返回，**启动阶段不再建窗、不再起渲染进程**。
+/// 建窗代码与 `workbench.html` 都保留着（配置读写、待办、收入组件仍走
+/// `workbench.json`），以后要恢复工作台把这里改成 `true` 即可。
+const WINDOW_ENABLED: bool = false;
+
 /// 用户已经点了「打开」，但页面还没画完 —— ready 一到就显形。
 static PENDING_SHOW: AtomicBool = AtomicBool::new(false);
 /// 正在建窗（预热线程与用户点击可能同时触发，防重复 build 同 label）。
@@ -345,6 +353,9 @@ fn show_now(app: &AppHandle) {
 /// 第一次打开慢在「建 WebView2 + 加载 workbench.html + Vue 挂载」上，这些
 /// 完全可以提前做完；预热之后首次点击只剩 show + 首帧合成。
 pub fn prewarm(app: &AppHandle) {
+    if !WINDOW_ENABLED {
+        return;
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         // 错开启动高峰（此刻 dock / 挂件 / 岛都在初始化，抢主线程只会一起变慢）
@@ -355,6 +366,9 @@ pub fn prewarm(app: &AppHandle) {
 
 /// 打开工作台（命令 / 托盘共用）。已存在就按当前工作区重新居中再亮出来。
 pub fn open(app: &AppHandle) {
+    if !WINDOW_ENABLED {
+        return;
+    }
     if app.get_webview_window(LABEL).is_some() {
         show_now(app);
         return;

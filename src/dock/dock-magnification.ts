@@ -3,8 +3,17 @@ export interface TileGeometry {
   scale: number
 }
 
+/**
+ * 两端额外留白：给磁贴右上角的「未读角标」留裁剪余量。
+ *
+ * `endPadding` 原本只吸收悬停时的放大增长（(peak-1)*iconSize/2），悬停时会被
+ * `compute()` 精确吃光 —— 最右磁贴正好贴死 `.strip` 的右沿，而 `.strip` 是
+ * overflow:hidden，角标往图标外探出的那 2px 就被切掉。所以两端再各多留 6px。
+ */
+const BADGE_ROOM = 6
+
 export function endPadding(iconSize: number, peak: number): number {
-  return ((peak - 1) * iconSize) / 2
+  return ((peak - 1) * iconSize) / 2 + BADGE_ROOM
 }
 
 export function slotCenter(

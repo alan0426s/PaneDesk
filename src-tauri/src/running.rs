@@ -817,6 +817,31 @@ mod tests {
         assert!(found > 0, "测试机上没有可用的 .lnk 样本");
     }
 
+    /// 只读探针：`cargo test --bin desk dump_desktop_links -- --nocapture`
+    /// 列出桌面上所有 .lnk 解析出的真实目标，对照 Dock 磁贴的红点匹配。
+    #[test]
+    fn dump_desktop_links() {
+        let mut paths = Vec::new();
+        for dir in [
+            r"C://Users//Administrator//Desktop",
+            r"C://Users//Public//Desktop",
+        ] {
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if p.to_string_lossy().to_lowercase().ends_with(".lnk") {
+                        paths.push(p.to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
+        paths.sort();
+        let out = resolve_all(paths.clone());
+        for (p, t) in paths.iter().zip(out) {
+            eprintln!("[link] {p} -> {t:?}");
+        }
+    }
+
     #[test]
     fn captures_a_thumbnail() {
         let groups = scan();
