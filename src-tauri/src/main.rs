@@ -5,6 +5,8 @@ mod account;
 mod todo_card;
 mod config;
 mod clock;
+mod weather;
+mod album;
 mod cells;
 mod backdrop;
 mod docktip;
@@ -25,6 +27,7 @@ mod notify_apps;
 mod taskbar;
 mod toolbox;
 mod snap;
+mod snap_guides;
 mod running;
 mod cc;
 mod ccx;
@@ -59,11 +62,12 @@ pub struct HotkeySuspended(pub AtomicBool);
 
 /// 启动台面板最近一次应用的尺寸（CSS px）。尺寸没变时不再重新居中，
 /// 以免把用户手动拖动过的位置拽回屏幕中央。
-pub struct LauncherPlacement(pub std::sync::Mutex<(f64, f64)>);
+/// 最近一次摆位结果：(面板宽, 面板高, 显示器序号)。多屏时换了屏必须重摆。
+pub struct LauncherPlacement(pub std::sync::Mutex<(f64, f64, usize)>);
 
 impl Default for LauncherPlacement {
     fn default() -> Self {
-        Self(std::sync::Mutex::new((0.0, 0.0)))
+        Self(std::sync::Mutex::new((0.0, 0.0, 0)))
     }
 }
 
@@ -106,6 +110,12 @@ fn main() {
                         Some(commands::HotkeyAction::Workbench) => {
                             workbench::toggle(app);
                         }
+                        Some(commands::HotkeyAction::TaskManager) => {
+                            // 没装 Argus 时会自己把用户带到下载中心
+                            if let Err(e) = start_menu::launch_task_manager(app) {
+                                eprintln!("[shortcut] {e}");
+                            }
+                        }
                         Some(commands::HotkeyAction::DesktopIcons) => {
                             match sys::toggle_desktop_icons() {
                                 Ok(visible) => {
@@ -113,6 +123,13 @@ fn main() {
                                     let _ = app.emit("desktop-icons-changed", visible);
                                 }
                                 Err(e) => eprintln!("[shortcut] toggle desktop icons failed: {e}"),
+                            }
+                        }
+                        Some(commands::HotkeyAction::Taskbar) => {
+                            // 开关系统任务栏：切完发事件，设置页的开关跟着变
+                            let hidden = crate::taskbar::is_hidden();
+                            if let Err(e) = taskbar::set_hide_taskbar(app.clone(), !hidden) {
+                                eprintln!("[shortcut] toggle taskbar failed: {e}");
                             }
                         }
                         Some(commands::HotkeyAction::Calculator) => {
@@ -175,14 +192,8 @@ fn main() {
             // dock 右键菜单兜底关闭：dock 是常驻桌面层窗口，**窗口之外的点击
             // 进不了页面**（window pointerdown 收不到），只能靠窗口失焦事件。
             // 用户点了别处 → dock 失焦 → 通知前端收起菜单/重命名态。
-            if let Some(dock) = app.get_webview_window("dock") {
-                let dock_app = app.handle().clone();
-                dock.on_window_event(move |event| {
-                    if let tauri::WindowEvent::Focused(false) = event {
-                        let _ = dock_app.emit_to("dock", "dock-blur", ());
-                    }
-                });
-            }
+            // 每条 Dock（主屏 + 副屏）都要挂，写死 "dock" 会让副屏菜单关不掉。
+            register_dock_channel(app.handle(), "dock");
             app.manage(LauncherPlacement::default());
             // 必须早于快捷键注册：handler 会读这个状态
             app.manage(HotkeySuspended(AtomicBool::new(false)));
@@ -206,7 +217,10 @@ fn main() {
             tray_ui::init();
             // Dock 右键菜单窗：同上，浮在 Dock 上方
             dockmenu::init(app.handle());
-            spawn_dock_keeper(app.handle());
+            // 多屏：按「副屏也显示 Dock」开关对齐 dock/dock1… 的窗口数量，
+            // 然后每条 Dock 各起一个守护线程（触底判定按各自屏幕隔离）
+            sync_docks(app.handle());
+            spawn_dock_keeper(app.handle(), "dock".to_string(), 0);
                         // 随记：按 memos.json 恢复单窗口面板（常驻/隐藏两种状态）
             memo::init(app.handle());
             todo_card::init(app.handle());
@@ -214,6 +228,7 @@ fn main() {
             clock::init(app.handle());
             // 桌面格子：按 cells.json 恢复所有可见格子（每格一个窗口）
             cells::init(app.handle());
+            snap_guides::init(app.handle());
             // 系统监控采样（灵动岛折叠条 / 工作台 / 监控格子共用）
             sysmon::init(app.handle());
             // 桌面回收站（默认关闭；设置里打开后建窗）
@@ -222,6 +237,8 @@ fn main() {
             island::init(app.handle());
             // QQ / 微信消息提醒（系统通知 + 任务栏提醒）
             messenger::init(app.handle());
+            // 窗口销毁/显示事件 → 立刻通知 Dock 重拉运行区（否则退出的图标要多留一会儿）
+            running::init(app.handle());
             // 工作台已停用：预热的空调用做占位（内部 WINDOW_ENABLED=false 直接 return），
             // 启动阶段不会再多出一份隐藏窗口 + WebView2 渲染进程的内存
             workbench::prewarm(app.handle());
@@ -388,6 +405,14 @@ fn main() {
             clock::clock_context_menu,
             clock::clock_weather,
             clock::weather_search,
+            weather::weather_provinces,
+            weather::weather_cities,
+            weather::weather_forecast,
+            weather::weather_bump_seq,
+            weather::weather_regions,
+            weather::weather_add_region,
+            weather::weather_remove_region,
+            weather::weather_set_active,
             clock::set_clock_city,
             cells::load_cells,
             cells::add_cell,
@@ -395,12 +420,20 @@ fn main() {
             cells::cell_save_bounds,
             cells::cell_drag_move,
             cells::cell_begin_resize,
+            cells::cell_apply_size,
             cells::cell_add_items,
             cells::cell_remove_item,
             cells::cell_clear_items,
             cells::cell_set_layout,
             cells::set_cell_look,
             cells::cell_rename,
+            cells::cell_set_data,
+            cells::widget_open_settings,
+            cells::widget_take_pending,
+            cells::widget_clear_pending,
+            snap::snap_hide_guides,
+            album::album_images,
+            album::file_thumb,
             cells::cell_set_visible,
             cells::cell_set_expanded,
             sysmon::sysmon_snapshot,
@@ -410,6 +443,8 @@ fn main() {
             toolbox::toolbox_cancel,
             toolbox::toolbox_download_dir,
             toolbox::toolbox_open_dir,
+            toolbox::toolbox_apps_dir,
+            toolbox::toolbox_open_apps_dir,
             toolbox::toolbox_save_file,
             toolbox::toolbox_read_image,
             imgcomp::pick_images,
@@ -463,11 +498,17 @@ fn main() {
             translate::translate_hide,
             translate::translate_toggle,
             commands::set_translate_shortcut,
+            commands::all_shortcuts,
+            commands::set_shortcut_slot,
             commands::load_translate_shortcut,
             commands::translate_shortcut_active,
             commands::set_workbench_shortcut,
             commands::load_workbench_shortcut,
             commands::workbench_shortcut_active,
+            commands::set_task_manager_shortcut,
+            commands::task_manager_shortcut_active,
+            commands::set_taskbar_shortcut,
+            commands::taskbar_shortcut_active,
             commands::set_calculator_shortcut,
             commands::load_calculator_shortcut,
             commands::calculator_shortcut_active,
@@ -490,6 +531,8 @@ fn main() {
             start_menu::start_apps,
             start_menu::start_pins,
             start_menu::start_launch,
+            start_menu::start_goto_download,
+            start_menu::open_task_manager,
             start_menu::start_power,
             start_menu::start_toggle,
             start_menu::start_hide,
@@ -549,7 +592,7 @@ fn position_dock(app: &tauri::AppHandle) {
     }
     // 常驻模式：确保窗口可交互（不穿透）
     let _ = dock.set_ignore_cursor_events(false);
-    let Some(area) = commands::primary_work_area(app) else {
+    let Some(area) = commands::work_area_at(app, 0) else {
         return;
     };
     let w = 800.0 * area.scale;
@@ -575,6 +618,94 @@ fn position_dock(app: &tauri::AppHandle) {
     });
 }
 
+/* ---------------- 多显示器 Dock ---------------- */
+
+/// 建一条副屏 Dock（`dock1`…）。**必须在线程里调用**：
+/// Windows 上同步建 WebView 窗口会死锁（同 clock / cells 的建窗约束）。
+fn build_dock_window(app: &tauri::AppHandle, idx: usize) -> Result<(), String> {
+    let label = commands::dock_label_of(idx);
+    if app.get_webview_window(&label).is_some() {
+        return Ok(());
+    }
+    let win = tauri::WebviewWindowBuilder::new(
+        app,
+        &label,
+        tauri::WebviewUrl::App("dock.html".into()),
+    )
+    .title(&label)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .skip_taskbar(true)
+    .resizable(false)
+    .focused(false)
+    // 与 tauri.conf.json 里那条 dock 完全一致：常驻桌面层 + 不进任务栏
+    .always_on_bottom(true)
+    .visible(false)
+    .inner_size(800.0, 144.0)
+    .build()
+    .map_err(|e| format!("{label} build failed: {e}"))?;
+
+    if let Ok(hwnd) = win.hwnd() {
+        sys::make_tool_window(hwnd.0 as isize);
+    }
+    let _ = win.set_ignore_cursor_events(false);
+    register_dock_channel(app, &label);
+    // 先摆一次（此时前端还没上报尺寸，apply 会跳过；等 dock_resize 再来一次）
+    commands::apply_dock_window(app, &label);
+    spawn_dock_keeper(app, label.clone(), idx);
+    eprintln!(
+        "[dock] 已创建副屏 Dock {label} → 显示器 #{idx} {:?}",
+        commands::monitor_bounds_at(app, idx)
+    );
+    Ok(())
+}
+
+/// 每条 Dock 都要挂「失焦 → 收起右键菜单」的通道（写死主屏那条会让副屏菜单关不掉）。
+fn register_dock_channel(app: &tauri::AppHandle, label: &str) {
+    let Some(dock) = app.get_webview_window(label) else {
+        return;
+    };
+    let dock_app = app.clone();
+    let own = label.to_string();
+    dock.on_window_event(move |event| {
+        if let tauri::WindowEvent::Focused(false) = event {
+            let _ = dock_app.emit_to(&own, "dock-blur", ());
+        }
+    });
+}
+
+/// 按设置里的「副屏也显示 Dock」对齐实际窗口数量：
+/// 开 → 每块屏一条；关 → 只留主屏那条，多余的关掉。
+pub fn sync_docks(app: &tauri::AppHandle) {
+    let want = match config::load(app) {
+        Ok(cfg) if cfg.settings.dock_multi_screen => commands::monitor_count(app),
+        _ => 1,
+    };
+    for idx in 1..want {
+        let label = commands::dock_label_of(idx);
+        if app.get_webview_window(&label).is_some() {
+            continue;
+        }
+        let handle = app.clone();
+        // 建窗必须在独立线程（同步命令 / 主线程里建窗会死锁）
+        std::thread::spawn(move || {
+            if let Err(e) = build_dock_window(&handle, idx) {
+                eprintln!("[dock] {e}");
+            }
+        });
+    }
+    // 关掉多余的（用户关掉开关 / 拔掉显示器）
+    for idx in want..8 {
+        let label = commands::dock_label_of(idx);
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.close();
+            eprintln!("[dock] 已移除多余 Dock {label}");
+        }
+    }
+    commands::apply_all_docks(app);
+}
+
 /// 桌面整理面板尺寸：工作区的 86% × 74%（设计稿的「超大玻璃卡」）。
 const LAUNCHER_W_RATIO: f64 = 0.86;
 const LAUNCHER_H_RATIO: f64 = 0.74;
@@ -584,25 +715,32 @@ const LAUNCHER_H_RATIO: f64 = 0.74;
 /// `force = false` 且尺寸与上次相同时直接跳过 —— 用户把面板拖到别处后，
 /// 改透明度等保存动作不会再把它拽回屏幕中央。
 pub fn place_launcher_window(app: &tauri::AppHandle, force: bool) {
+    // 托盘 / 全局快捷键：按光标所在那块屏摆
+    let idx = commands::dock_monitor_index(&commands::dock_label_at_cursor(app)).unwrap_or(0);
+    place_launcher_window_on(app, idx, force);
+}
+
+/// 按指定显示器摆启动台（多屏时「点哪条 Dock 的整理图标，就在那块屏中间弹出」）
+pub fn place_launcher_window_on(app: &tauri::AppHandle, monitor: usize, force: bool) {
     let Some(launcher) = app.get_webview_window("launcher") else {
         return;
     };
-    let Some(area) = commands::primary_work_area(app) else {
+    let Some(area) = commands::work_area_at(app, monitor) else {
         return;
     };
     let panel_width = area.width as f64 / area.scale * LAUNCHER_W_RATIO;
     let panel_height = area.height as f64 / area.scale * LAUNCHER_H_RATIO;
     if !force {
         if let Some(state) = app.try_state::<LauncherPlacement>() {
-            let last = state.0.lock().map(|v| *v).unwrap_or((0.0, 0.0));
-            if last == (panel_width, panel_height) {
+            let last = state.0.lock().map(|v| *v).unwrap_or((0.0, 0.0, 0));
+            if last == (panel_width, panel_height, monitor) {
                 return;
             }
         }
     }
     if let Some(state) = app.try_state::<LauncherPlacement>() {
         if let Ok(mut last) = state.0.lock() {
-            *last = (panel_width, panel_height);
+            *last = (panel_width, panel_height, monitor);
         }
     }
     // 窗口比面板大一圈：四周留白给软阴影和入场位移，数值与 backdrop.rs 同步
@@ -663,7 +801,7 @@ const EDGE_TRIGGER_PX: i32 = 2;
 /// 1. `WS_EX_TOOLWINDOW` —— tao 会整体重写 ex-style 把它抹掉；
 /// 2. 被最小化 / 被隐藏则无激活拉回；
 /// 3. Explorer 重启后重新寻找桌面图标宿主并重新附加。
-fn spawn_dock_keeper(app: &tauri::AppHandle) {
+fn spawn_dock_keeper(app: &tauri::AppHandle, label: String, monitor_idx: usize) {
     let app = app.clone();
     std::thread::spawn(move || {
         let mut def_view: isize = 0;
@@ -680,7 +818,9 @@ fn spawn_dock_keeper(app: &tauri::AppHandle) {
 
         loop {
             std::thread::sleep(Duration::from_millis(80));
-            let Some(dock) = app.get_webview_window("dock") else {
+            // 窗口被关掉（用户关「副屏也显示 Dock」/ 拔显示器）→ 看守线程自行退出
+            let Some(dock) = app.get_webview_window(&label) else {
+                eprintln!("[dock:{label}] 窗口已销毁，守护线程退出");
                 return;
             };
 
@@ -695,15 +835,15 @@ fn spawn_dock_keeper(app: &tauri::AppHandle) {
             // ---------- 模式 / 置顶开关切换：调整层级 ----------
             if last_layer != Some(layer) {
                 // 两套模式的状态互相污染是「切换后 Dock 消失」的根源：
-                // - last_should 停在 Some(false) / EDGE_WANTED 还是 false，切回来时不发 enter 事件；
+                // - last_should 停在 Some(false) / edge_wanted 还是 false，切回来时不发 enter 事件；
                 // - 前端面板上残留的 .edge-leave（opacity:0 + translateY(120%)），
                 //   窗口明明 show 了，画面却是空的。
                 // 所以切换时一律复位，并让前端把动画类摘掉。
                 last_should = None;
                 left_since = None;
-                commands::EDGE_WANTED.store(false, Ordering::Relaxed);
-                commands::EDGE_DRAG.store(false, Ordering::Relaxed);
-                let _ = app.emit_to("dock", "dock-edge-reset", ());
+                commands::set_edge_wanted(&label, false);
+                commands::set_edge_drag(&label, false);
+                let _ = app.emit_to(&label, "dock-edge-reset", ());
                 if let Some(raw) = hwnd {
                     if want_top {
                         // 有桌面 owner 的窗口无法置顶，必须先脱离桌面层
@@ -755,23 +895,25 @@ fn spawn_dock_keeper(app: &tauri::AppHandle) {
             // ---------- 触底滑出模式：置顶 + 鼠标碰屏幕底部才出现 ----------
             if edge {
                 let (cx, cy) = sys::cursor_pos();
-                // 触发点是**屏幕物理最底部那条边**（任务栏底边），不是工作区底
-                // （那是任务栏上沿）。用光标所在那块显示器算 —— 副屏 / DPI 缩放时
-                // `primary_monitor()` 的高度和光标根本不在一套坐标里。
-                // 阈值只留 2px：鼠标要真的顶到屏幕最下面的像素才滑出，
-                // 之前给 10px 会在离底还有一小段时就弹出来，手感是「还没到底就冒出来」。
-                let screen_bottom = sys::monitor_rect_at_cursor()
-                    .map(|r| r.bottom)
+                // 触发点是**这条 Dock 所在屏幕**的物理最底边（任务栏底边），
+                // 不是工作区底（那是任务栏上沿），也不是「光标所在那块屏」——
+                // 多屏时常驻两条 Dock，用光标那块屏判断会让两条一起弹。
+                let bounds = commands::monitor_bounds_at(&app, monitor_idx);
+                let (screen_bottom, on_screen) = match bounds {
+                    Some((l, t, r, b)) => (b, cx >= l && cx < r && cy >= t && cy < b),
                     // 取不到（远程桌面 / 显示器热插拔瞬间）就退回主屏：宁可
                     // 边界算得糙一点，也不能让整个「触底滑出」直接失效。
-                    .or_else(|| {
+                    None => (
                         app.primary_monitor()
                             .ok()
                             .flatten()
                             .map(|m| m.position().y + m.size().height as i32)
-                    })
-                    .unwrap_or(i32::MAX);
-                let near_bottom = cy >= screen_bottom.saturating_sub(EDGE_TRIGGER_PX);
+                            .unwrap_or(i32::MAX),
+                        true,
+                    ),
+                };
+                let near_bottom =
+                    on_screen && cy >= screen_bottom.saturating_sub(EDGE_TRIGGER_PX);
                 // 只有 Dock 已经显示时才认「鼠标在 Dock 上」。
                 // 隐藏状态下窗口还停在原位，不判可见性就等于「手一进到 Dock 本该
                 // 出现的那片区域就弹出来」，同样不够触底。
@@ -788,14 +930,14 @@ fn spawn_dock_keeper(app: &tauri::AppHandle) {
                 // 拖动中不能收起：原生拖动循环里鼠标会短暂离开窗口矩形，
                 // 一旦按 in_dock 判定就会「拖到一半面板消失」。
                 // pointerup 会被拖动循环吞掉，所以用真实按键状态兜底解除。
-                if commands::EDGE_DRAG.load(Ordering::Relaxed) && !sys::left_button_down() {
-                    commands::EDGE_DRAG.store(false, Ordering::Relaxed);
+                if commands::edge_drag(&label) && !sys::left_button_down() {
+                    commands::set_edge_drag(&label, false);
                 }
-                let dragging = commands::EDGE_DRAG.load(Ordering::Relaxed);
+                let dragging = commands::edge_drag(&label);
                 // 弹窗（控制中心 / 多窗口预览）自己管显隐，Dock 不再为它们的
                 // 矩形开特例 —— 互相知道对方矩形就是「打补丁」，改一边必然牵动另一边。
                 let should_show = near_bottom || in_dock || dragging;
-                crate::commands::EDGE_WANTED.store(should_show, Ordering::Relaxed);
+                commands::set_edge_wanted(&label, should_show);
 
                 // ---- 收起延迟 ------------------------------------------------
                 // 常驻应用有多个窗口时，鼠标要从 Dock 移到它弹出的窗口预览/菜单上去点，
@@ -822,7 +964,7 @@ fn spawn_dock_keeper(app: &tauri::AppHandle) {
                     if target_show {
                         // 先发事件让前端把面板摆到窗口下方，再 show，
                         // 这样第一帧就是从底部往上弹，不会先闪一下完整 Dock
-                        let _ = app.emit_to("dock", "dock-edge-enter", ());
+                        let _ = app.emit_to(&label, "dock-edge-enter", ());
                         let _ = dock.show();
                         // tao 的 show 会重放窗口 flag（dock 在 tauri.conf 里是
                         // alwaysOnBottom），显示完立刻把置顶补回来，否则会被
@@ -832,12 +974,12 @@ fn spawn_dock_keeper(app: &tauri::AppHandle) {
                         }
                     } else {
                         // 收起动画播完，前端调 dock_edge_hide_done 才真正 hide
-                        let _ = app.emit_to("dock", "dock-edge-leave", ());
+                        let _ = app.emit_to(&label, "dock-edge-leave", ());
                     }
                     last_should = Some(target_show);
                     // 打印的是动作之后的状态，方便现场核对「到底弹没弹、是不是置顶」
                     eprintln!(
-                        "[dock-edge] show={target_show} cursor=({cx},{cy}) screen_bottom={screen_bottom} trigger<= {} topmost={} visible={} in_dock={in_dock} delay_ms={delay_ms}",
+                        "[dock:{label}] edge show={target_show} cursor=({cx},{cy}) screen_bottom={screen_bottom} trigger<= {} topmost={} visible={} in_dock={in_dock} delay_ms={delay_ms}",
                         screen_bottom.saturating_sub(EDGE_TRIGGER_PX),
                         hwnd.map(sys::is_topmost).unwrap_or(false),
                         dock.is_visible().unwrap_or(false),
@@ -887,7 +1029,7 @@ fn spawn_dock_keeper(app: &tauri::AppHandle) {
                 last_log = Instant::now();
                 let (fg_class, fg_rect) = sys::foreground_info();
                 eprintln!(
-                    "[dock] mode=drag top={want_top} visible={visible} minimized={minimized} owner_ok={owner_ok} def_view=0x{def_view:X} fg={fg_class} fg_rect=({},{},{},{})",
+                    "[dock:{label}] mode=drag top={want_top} visible={visible} minimized={minimized} owner_ok={owner_ok} def_view=0x{def_view:X} fg={fg_class} fg_rect=({},{},{},{})",
                     fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom
                 );
             }

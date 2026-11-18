@@ -10,6 +10,7 @@
  * 新增工具：在这里加一条，然后在 `settings-index.ts` 补搜索索引即可，后端无需改动。
  */
 import actusLogo from '@/assets/toolbox/actus.png'
+import argusLogo from '@/assets/toolbox/argus.svg'
 import bandizipLogo from '@/assets/toolbox/bandizip.svg'
 import chromeLogo from '@/assets/toolbox/chrome.svg'
 import edgeLogo from '@/assets/toolbox/edge.svg'
@@ -59,7 +60,49 @@ export interface Tool {
   resolve?: ToolResolvePage | ToolResolveGithub
   /** 下载按钮下的补充说明（在线安装器之类） */
   note?: string
+  /**
+   * 分组：不填 = 「一键下载」（通用工具）；
+   * `linked` = 「联动下载」——这些软件会和 PaneDesk 自己的功能对接，
+   * 装好后对应入口（例如开始菜单的任务管理器）会直接指向它。
+   */
+  group?: 'linked'
+  /**
+   * 存放位置：不填 = `<下载>\PaneDesk`（安装包，装完就能删）；
+   * `apps` = `%LOCALAPPDATA%\PaneDesk\apps`——便携版/长期留着用的工具，
+   * 不会被「清空下载文件夹」或系统存储感知扫走。
+   */
+  dest?: 'apps'
 }
+
+/**
+ * 联动下载：装完之后 PaneDesk 的某个入口会用它。
+ * 目前只有 Argus（开始菜单里的「任务管理器」格子 + 任务管理器快捷键）。
+ *
+ * 这里刻意给**免安装版**（单文件 exe）：不用管理员、不写注册表，
+ * 存到 `%LOCALAPPDATA%\PaneDesk\apps` 长期保留 —— 用户清空下载文件夹也不受影响。
+ */
+export const LINKED_TOOLS: Tool[] = [
+  {
+    id: 'argus',
+    name: 'Argus',
+    logo: argusLogo,
+    group: 'linked',
+    dest: 'apps',
+    meta: 'Windows 10/11 x64 · 免安装单文件 · 约 26 MB · 开源 AGPL-3.0',
+    desc: '用 Rust 直接读 Windows 原生接口的现代任务管理器，GPU 绘制。进程树、每进程磁盘读写、端口占用、文件占用、启动项与服务、最近 7 天历史都在一个窗口里，还能接管 Ctrl+Shift+Esc。',
+    homepage: 'https://argustask.com/download/',
+    url: 'https://dl.argustask.com/v0.5.0/Argus_0.5.0_x64.exe',
+    file: 'Argus_x64.exe',
+    resolve: {
+      kind: 'github',
+      repo: 'Ray-lea/Argus',
+      // 免安装版资产名以 `_x64.exe` 结尾，安装版是 `_x64-setup.exe`
+      contains: ['_x64.exe'],
+      excludes: ['setup'],
+    },
+    note: '免安装版：下载到应用数据目录（%LOCALAPPDATA%\\com.desk.app\\apps），清空下载文件夹也不会被删；开始菜单的「任务管理器」会直接打开它，快捷键可在这张卡片里设置',
+  },
+]
 
 export const TOOLS: Tool[] = [
   {

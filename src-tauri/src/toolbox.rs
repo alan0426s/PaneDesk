@@ -26,6 +26,20 @@ const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
 /// 下载目录：`<下载>\PaneDesk`（每个工具一个安装包，不和应用自身的配置文件混在一起）
 const SUB_DIR: &str = "PaneDesk";
 
+/// 便携版 / 联动工具的存放目录：`%LOCALAPPDATA%\PaneDesk\apps`。
+///
+/// 为什么不跟安装包放一起：用户（和系统「存储感知」、各种清理工具）都会定期
+/// 清空「下载」文件夹，而联动工具（例如 Argus 免安装版）是要长期留着用的，
+/// 被顺手删掉就白装一次。放 LocalAppData 既不会被清理工具扫到，也不会像文档
+/// 目录那样被 OneDrive 同步/占位。
+pub fn apps_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let base = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("取不到应用数据目录：{e}"))?;
+    Ok(base.join("apps"))
+}
+
 /// 正在进行的下载：id -> 取消标志
 static CANCEL: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -42,6 +56,9 @@ struct Progress {
     error: String,
     /// 附加提示（例如「直连失败，已切换镜像」）
     note: String,
+    /// 当前速度（字节/秒，0 = 未知）
+    #[serde(default)]
+    speed: u64,
 }
 
 fn emit(app: &AppHandle, p: Progress) {
@@ -178,6 +195,26 @@ pub fn toolbox_open_dir(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 便携版 / 联动工具的存放目录（`%LOCALAPPDATA%\PaneDesk\apps`）
+#[tauri::command]
+pub fn toolbox_apps_dir(app: AppHandle) -> Result<String, String> {
+    let dir = apps_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+/// 打开便携版目录
+#[tauri::command]
+pub fn toolbox_open_apps_dir(app: AppHandle) -> Result<(), String> {
+    let dir = apps_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::process::Command::new("explorer")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("打开目录失败：{e}"))?;
+    Ok(())
+}
+
 fn download_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     let base = app
         .path()
@@ -234,12 +271,16 @@ fn unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 }
 
 /// 开始下载。立即返回，进度/结果走 `toolbox-progress` 事件。
+///
+/// `dest = Some("apps")` 时存到便携版目录（%LOCALAPPDATA%\PaneDesk\apps），
+/// 其余情况存到下载目录。
 #[tauri::command]
 pub fn toolbox_download(
     app: AppHandle,
     id: String,
     url: String,
     filename: String,
+    dest: Option<String>,
 ) -> Result<(), String> {
     let lower = url.to_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
@@ -248,7 +289,10 @@ pub fn toolbox_download(
     let flag = Arc::new(AtomicBool::new(false));
     CANCEL.lock().unwrap().insert(id.clone(), flag.clone());
 
-    let dir = download_dir(&app)?;
+    let dir = match dest.as_deref() {
+        Some("apps") => apps_dir(&app)?,
+        _ => download_dir(&app)?,
+    };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let name = file_name_from(&url, &filename);
     let dest = unique_path(&dir, &name);
@@ -256,6 +300,11 @@ pub fn toolbox_download(
     std::thread::spawn(move || {
         let result = run_download(&id, &url, &dest, flag.clone(), &mut |p| emit(&app, p));
         CANCEL.lock().unwrap().remove(&id);
+        if result.is_ok() {
+            // 联动工具（Argus 免安装版）落盘后立刻让开始菜单重扫：
+            // 否则 pins 缓存里还是「未安装」，点它会继续提示去下载
+            crate::start_menu::invalidate_cache(&app);
+        }
         if let Err((state, msg)) = result {
             emit(
                 &app,
@@ -267,6 +316,7 @@ pub fn toolbox_download(
                     path: String::new(),
                     error: msg,
                     note: String::new(),
+                    speed: 0,
                 },
             );
         }
@@ -275,6 +325,366 @@ pub fn toolbox_download(
 }
 
 type Fail = (String, String);
+
+/// GitHub 下载加速镜像。
+///
+/// 国内直连 `github.com/releases/download/...` 经常是 TCP 都建不起来（实测
+/// 本机 curl 直连返回 000，三个镜像都 206），所以下载要按「直连 → 镜像 1 →
+/// 镜像 2 → …」逐个试，而不是只准备一个镜像。
+const MIRRORS: [&str; 3] = [
+    "https://ghfast.top/",
+    "https://ghproxy.net/",
+    "https://gh-proxy.com/",
+];
+
+/// 候选地址：直连在前，GitHub 链接再补一轮镜像。镜像前缀是拼在原 URL 前面的。
+fn download_candidates(url: &str) -> Vec<String> {
+    let mut out = vec![url.to_string()];
+    if url.contains("github.com") || url.contains("githubusercontent.com") {
+        for m in MIRRORS {
+            out.push(format!("{m}{url}"));
+        }
+    }
+    out
+}
+
+/// 镜像有时候会用 200 返回一张 HTML 错误页，必须挡掉，否则会把网页当安装包存下来。
+fn looks_like_html(resp: &reqwest::blocking::Response) -> bool {
+    resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_ascii_lowercase().contains("text/html"))
+        .unwrap_or(false)
+}
+
+/// 并发分片数。镜像单连接常见只有 100~300 KB/s，开几路能明显快一截
+/// （同一镜像会按 Range 各给一段，总带宽不是简单相加，但实测 3~5 倍很常见）。
+const PARALLEL: usize = 6;
+/// 低于这个体积就不折腾分片了，多线程开销反而不划算
+const PARALLEL_MIN: u64 = 4 * 1024 * 1024;
+
+/// 单个可用候选（一个直链或一个镜像）
+#[derive(Clone)]
+struct Picked {
+    url: String,
+    /// 探到的吞吐（字节/秒），只用于排序和日志
+    speed: f64,
+    /// 服务器接受 Range 请求（可以分片）
+    ranges: bool,
+}
+
+/// 探测结果：所有能用的候选（按速度降序）+ 文件总大小。
+struct Plan {
+    candidates: Vec<Picked>,
+    total: u64,
+    /// 全部候选都是镜像（说明直连没通）
+    all_mirrors: bool,
+}
+
+const PROBE_BYTES: u64 = 128 * 1024;
+
+/// 逐个候选做一次「小范围测速」，把**所有**能连的留下来按速度排序。
+///
+/// 只挑一个最快的还不够：国内几个加速镜像会各自限速（实测单连接 20~200 KB/s），
+/// 所以后面下载时把分片**分摊到所有可用镜像**上，总带宽才是各家之和。
+fn probe_plan(c: &reqwest::blocking::Client, url: &str) -> Result<Plan, String> {
+    let cands = download_candidates(url);
+    // 并发测速：串行测 4 个节点在慢网下要十几秒，用户会以为「点了没反应」
+    let mut handles = Vec::new();
+    for (i, cand) in cands.iter().enumerate() {
+        let c = c.clone();
+        let cand = cand.clone();
+        handles.push(std::thread::spawn(move || probe_one(&c, &cand, i)));
+    }
+    let mut list: Vec<Picked> = Vec::new();
+    let mut total: u64 = 0;
+    for h in handles {
+        if let Ok(Some((p, t))) = h.join() {
+            if t > total {
+                total = t;
+            }
+            list.push(p);
+        }
+    }
+    if list.is_empty() {
+        return Err("连接失败".to_string());
+    }
+    list.sort_by(|a, b| b.speed.partial_cmp(&a.speed).unwrap_or(std::cmp::Ordering::Equal));
+    let all_mirrors = !list.iter().any(|p| p.url == cands[0]);
+    Ok(Plan {
+        candidates: list,
+        total,
+        all_mirrors,
+    })
+}
+
+/// 测一个候选：拿 128KB 看吞吐，顺带拿到总大小与是否支持 Range。
+fn probe_one(
+    c: &reqwest::blocking::Client,
+    cand: &str,
+    i: usize,
+) -> Option<(Picked, u64)> {
+    {
+        let t0 = Instant::now();
+        let mut resp = match c
+            .get(cand)
+            .header(reqwest::header::RANGE, format!("bytes=0-{}", PROBE_BYTES - 1))
+            .send()
+        {
+            Ok(r) if r.status().is_success() && !looks_like_html(&r) => r,
+            Ok(r) if r.status().is_success() => return None,
+            Ok(_) => return None,
+            Err(_) => return None,
+        };
+        let ranges = resp.status().as_u16() == 206;
+        // Content-Range: bytes 0-131071/26987520 → 总大小在斜杠后面
+        let this_total = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit('/').next().map(|x| x.trim().to_string()))
+            .and_then(|x| x.parse::<u64>().ok())
+            .or_else(|| resp.content_length())
+            .unwrap_or(0);
+        // 读到第一块之后才开始计时：连接 + TLS 握手是固定开销，算进去会低估带宽
+        let mut first = true;
+        let mut got = 0u64;
+        let mut buf = vec![0u8; 32 * 1024];
+        let mut read_at = Instant::now();
+        while got < PROBE_BYTES {
+            match resp.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if first {
+                        first = false;
+                        read_at = Instant::now();
+                    }
+                    got += n as u64;
+                }
+                Err(_) => break,
+            }
+        }
+        if got == 0 {
+            return None;
+        }
+        let secs = read_at.elapsed().as_secs_f64().max(0.001);
+        let speed = got as f64 / secs;
+        eprintln!(
+            "[toolbox] probe {} → {:.0} KB/s (total={} ranges={} {:.1}ms)",
+            if i == 0 { "direct" } else { cand },
+            speed / 1024.0,
+            this_total,
+            ranges,
+            t0.elapsed().as_secs_f64() * 1000.0
+        );
+        let picked = Picked {
+            url: cand.to_string(),
+            speed,
+            ranges: ranges && this_total > 0,
+        };
+        Some((picked, this_total))
+    }
+}
+
+
+/// 拉取 [from, to] 这一段并写到文件的对应偏移。返回实际写入字节数。
+///
+/// 单段请求带 40s 超时：镜像卡住时能自己放弃、让调用方换源重试，
+/// 而不是把整次下载挂在那里（进度条不动、用户以为卡死）。
+fn fetch_range(
+    c: &reqwest::blocking::Client,
+    url: &str,
+    file: &mut std::fs::File,
+    from: u64,
+    to: u64,
+    received: &Arc<std::sync::atomic::AtomicU64>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<u64, String> {
+    use std::io::Seek;
+    let mut resp = c
+        .get(url)
+        .header(reqwest::header::RANGE, format!("bytes={from}-{to}"))
+        .timeout(Duration::from_secs(90))
+        .send()
+        .map_err(|e| format!("连接失败：{e}"))?;
+    // 必须 206：镜像若忽略 Range 返回整包 200，多线程会互相覆盖成坏文件
+    if resp.status().as_u16() != 206 {
+        return Err(format!("该源不支持分片下载（HTTP {}）", resp.status()));
+    }
+    file.seek(std::io::SeekFrom::Start(from))
+        .map_err(|e| format!("定位失败：{e}"))?;
+    let want = to - from + 1;
+    let mut wrote = 0u64;
+    let mut buf = vec![0u8; 128 * 1024];
+    while wrote < want {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(wrote);
+        }
+        match resp.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let n = n.min((want - wrote) as usize);
+                file.write_all(&buf[..n])
+                    .map_err(|e| format!("写入失败：{e}"))?;
+                wrote += n as u64;
+                received.fetch_add(n as u64, Ordering::Relaxed);
+            }
+            Err(e) => return Err(format!("下载中断：{e}")),
+        }
+    }
+    Ok(wrote)
+}
+
+/// 分片并发下载：每片一个线程，**分摊到所有可用候选**上（多镜像同时拉），
+/// 各自 seek 写入 `.part` 的对应偏移。返回 None 表示「这台服务器不支持分片」，
+/// 调用方退回单连接。
+fn download_chunked(
+    c: &reqwest::blocking::Client,
+    id: &str,
+    plan: &Plan,
+    dest: &std::path::Path,
+    part: &std::path::Path,
+    cancel: Arc<AtomicBool>,
+    note: &str,
+    notify: &mut dyn FnMut(Progress),
+) -> Option<Result<(), Fail>> {
+    let total = plan.total;
+    let cands: Vec<&Picked> = plan.candidates.iter().filter(|p| p.ranges).collect();
+    if cands.is_empty() || total < PARALLEL_MIN {
+        return None;
+    }
+    let f = std::fs::File::create(part).ok()?;
+    f.set_len(total).ok()?;
+    drop(f);
+
+    let urls: Vec<String> = cands.iter().map(|p| p.url.clone()).collect();
+    let chunk = total.div_ceil(PARALLEL as u64);
+    let received = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let errs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut handles = Vec::new();
+
+    for i in 0..PARALLEL {
+        let start = chunk * i as u64;
+        if start >= total {
+            done.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        let end = (start + chunk).min(total) - 1;
+        let c = c.clone();
+        let part = part.to_path_buf();
+        let cancel = cancel.clone();
+        let received = received.clone();
+        let done = done.clone();
+        let errs = errs.clone();
+        let urls: Vec<String> = urls.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut file = match std::fs::OpenOptions::new().write(true).open(&part) {
+                Ok(f) => f,
+                Err(e) => {
+                    errs.lock().unwrap().push(format!("打开临时文件失败：{e}"));
+                    done.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+            };
+            // 大段再切成 1MB 的小段请求：
+            // 单个长连接一旦「连上了不吐字节」，只能等整段超时（180s 都白等）；
+            // 小段请求超时只有 40s，卡了就把这小段换源重下，其他段照常走。
+            // 512KB 一段：慢网持续吞吐可能只有 20KB/s，1MB/40s 的门槛（25KB/s）
+            // 会让每次子请求都超时、永远下不完。512KB/90s ≈ 5.7KB/s 才有意义。
+            const SUB: u64 = 512 * 1024;
+            let mut pos = start;
+            let mut fail = 0usize;
+            while pos <= end {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let sub_end = (pos + SUB - 1).min(end);
+                let want = sub_end - pos + 1;
+                let src = &urls[(i + fail) % urls.len()];
+                let got = fetch_range(&c, src, &mut file, pos, sub_end, &received, &cancel);
+                match got {
+                    Ok(n) if n == want => {
+                        pos = sub_end + 1;
+                        fail = 0;
+                    }
+                    Ok(n) => {
+                        // 少了几个字节也算失败：整段重来（先把已计入的扣回去）。
+                        // 必须用 fetch_update + 饱和减：直接 fetch_sub 会回绕成天文数字
+                        let _ = received.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                            Some(v.saturating_sub(n))
+                        });
+                        fail += 1;
+                    }
+                    Err(e) => {
+                        fail += 1;
+                        if fail >= urls.len() * 2 {
+                            errs.lock().unwrap().push(e);
+                            break;
+                        }
+                    }
+                }
+                if fail > 0 && fail % urls.len() == 0 {
+                    eprintln!("[toolbox] chunk {i} 换源重试（第 {fail} 次）");
+                }
+            }
+            done.fetch_add(1, Ordering::Relaxed);
+        }));
+    }
+
+    // 主线程负责报进度：150ms 一帧，速度按「这段时间新增的字节」算
+    let t0 = Instant::now();
+    let mut last_at = t0;
+    let mut last_bytes = 0u64;
+    while done.load(Ordering::Relaxed) < PARALLEL {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        let now_bytes = received.load(Ordering::Relaxed);
+        let dt = last_at.elapsed().as_secs_f64().max(0.001);
+        // 分片重试会把计数回退（那段要重下），这里必须饱和减，否则 u64 下溢直接 panic
+        let speed = (now_bytes.saturating_sub(last_bytes) as f64 / dt) as u64;
+        last_at = Instant::now();
+        last_bytes = now_bytes;
+        notify(Progress {
+            id: id.to_string(),
+            received: now_bytes,
+            total,
+            state: "running".into(),
+            path: dest.to_string_lossy().to_string(),
+            error: String::new(),
+            note: note.to_string(),
+            speed,
+        });
+        if t0.elapsed() > Duration::from_secs(1800) {
+            break;
+        }
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_file(part);
+        notify(Progress {
+            id: id.to_string(),
+            received: received.load(Ordering::Relaxed),
+            total,
+            state: "cancelled".into(),
+            path: String::new(),
+            error: String::new(),
+            note: note.to_string(),
+            speed: 0,
+        });
+        return Some(Ok(()));
+    }
+    if let Some(e) = errs.lock().ok().and_then(|v| v.first().cloned()) {
+        let _ = std::fs::remove_file(part);
+        return Some(Err(("error".to_string(), e)));
+    }
+    Some(Ok(()))
+}
 
 /// 真正的下载循环。`notify` 是进度回调 —— 单独抽出来是为了能在
 /// `cargo test --bin desk probe` 里用临时目录跑一遍真实落盘（不需要 AppHandle）。
@@ -285,39 +695,78 @@ fn run_download(
     cancel: Arc<AtomicBool>,
     notify: &mut dyn FnMut(Progress),
 ) -> Result<(), Fail> {
-    let c = client(15).map_err(|e| ("error".to_string(), e))?;
-    let mut note = String::new();
+    // 连接超时短一点：GitHub 在国内经常是「连不上但也不报错」地挂着，
+    // 等 15s 才轮到镜像会让人觉得点了没反应。
+    let c = client(6).map_err(|e| ("error".to_string(), e))?;
 
-    let mut resp = match c.get(url).send() {
-        Ok(r) if r.status().is_success() => r,
-        Ok(_) if url.contains("github.com") => {
-            // GitHub 的资产服务器在国内经常连不上：退回公共加速镜像再试一次
-            note = "直连 GitHub 失败，已切换加速镜像".into();
-            let mirror = format!("https://ghfast.top/{url}");
-            let r2 = c
-                .get(&mirror)
-                .send()
-                .map_err(|e| ("error".to_string(), format!("下载失败：{e}")))?;
-            if !r2.status().is_success() {
-                return Err(("error".to_string(), format!("HTTP {}", r2.status())));
-            }
-            r2
-        }
-        Ok(r) => return Err(("error".to_string(), format!("HTTP {}", r.status()))),
-        Err(e) => return Err(("error".to_string(), format!("连接失败：{e}"))),
-    };
-
-    let total = resp.content_length().unwrap_or(0);
     notify(Progress {
-            id: id.to_string(),
-            received: 0,
-            total,
-            state: "running".into(),
-            path: dest.to_string_lossy().to_string(),
-            error: String::new(),
-            note: note.clone(),
-        },
-    );
+        id: id.to_string(),
+        received: 0,
+        total: 0,
+        state: "running".into(),
+        path: dest.to_string_lossy().to_string(),
+        error: String::new(),
+        note: "正在测试下载节点…".into(),
+        speed: 0,
+    });
+    let plan = probe_plan(&c, url).map_err(|e| {
+        (
+            "error".to_string(),
+            format!("下载失败：{e}（直连和 {} 个加速镜像都试过了）", MIRRORS.len()),
+        )
+    })?;
+    let note = if plan.candidates.len() > 1 {
+        format!(
+            "已启用 {} 路并发下载（{} 个源）",
+            PARALLEL,
+            plan.candidates.len()
+        )
+    } else if plan.all_mirrors {
+        "直连不通，已自动走加速镜像".to_string()
+    } else {
+        String::new()
+    };
+    let total = plan.total;
+
+    // 能分片就走并发；不能就退回单连接（老的流式路径）
+    if total >= PARALLEL_MIN && plan.candidates.iter().any(|p| p.ranges) {
+        let part = dest.with_extension("part");
+        if let Some(r) = download_chunked(&c, id, &plan, dest, &part, cancel.clone(), &note, notify) {
+            r?;
+            std::fs::rename(&part, dest)
+                .map_err(|e| ("error".to_string(), format!("保存失败：{e}")))?;
+            notify(Progress {
+                id: id.to_string(),
+                received: total,
+                total,
+                state: "done".into(),
+                path: dest.to_string_lossy().to_string(),
+                error: String::new(),
+                note,
+                speed: 0,
+            });
+            eprintln!("[toolbox] saved {} ({total} bytes, {PARALLEL} 线程)", dest.display());
+            return Ok(());
+        }
+    }
+
+    let mut resp = c
+        .get(&plan.candidates[0].url)
+        .send()
+        .map_err(|e| ("error".to_string(), format!("下载失败：{e}")))?;
+    if !resp.status().is_success() {
+        return Err(("error".to_string(), format!("HTTP {}", resp.status())));
+    }
+    notify(Progress {
+        id: id.to_string(),
+        received: 0,
+        total,
+        state: "running".into(),
+        path: dest.to_string_lossy().to_string(),
+        error: String::new(),
+        note: note.clone(),
+        speed: 0,
+    });
 
     let part = dest.with_extension("part");
     let mut file = std::fs::File::create(&part)
@@ -325,21 +774,22 @@ fn run_download(
     let mut buf = vec![0u8; 64 * 1024];
     let mut received: u64 = 0;
     let mut last = Instant::now();
+    let mut last_bytes: u64 = 0;
 
     loop {
         if cancel.load(Ordering::Relaxed) {
             drop(file);
             let _ = std::fs::remove_file(&part);
             notify(Progress {
-                    id: id.to_string(),
-                    received,
-                    total,
-                    state: "cancelled".into(),
-                    path: String::new(),
-                    error: String::new(),
-                    note,
-                },
-            );
+                id: id.to_string(),
+                received,
+                total,
+                state: "cancelled".into(),
+                path: String::new(),
+                error: String::new(),
+                note,
+                speed: 0,
+            });
             return Ok(());
         }
         match resp.read(&mut buf) {
@@ -353,17 +803,20 @@ fn run_download(
                 received += n as u64;
                 // 150ms 一帧：既不刷爆事件通道，进度条也不会一顿一顿
                 if last.elapsed() >= Duration::from_millis(150) {
+                    let dt = last.elapsed().as_secs_f64().max(0.001);
+                    let speed = ((received - last_bytes) as f64 / dt) as u64;
                     last = Instant::now();
+                    last_bytes = received;
                     notify(Progress {
-                            id: id.to_string(),
-                            received,
-                            total,
-                            state: "running".into(),
-                            path: dest.to_string_lossy().to_string(),
-                            error: String::new(),
-                            note: note.clone(),
-                        },
-                    );
+                        id: id.to_string(),
+                        received,
+                        total,
+                        state: "running".into(),
+                        path: dest.to_string_lossy().to_string(),
+                        error: String::new(),
+                        note: note.clone(),
+                        speed,
+                    });
                 }
             }
             Err(e) => {
@@ -381,15 +834,15 @@ fn run_download(
         .map_err(|e| ("error".to_string(), format!("保存失败：{e}")))?;
 
     notify(Progress {
-            id: id.to_string(),
-            received,
-            total: if total == 0 { received } else { total },
-            state: "done".into(),
-            path: dest.to_string_lossy().to_string(),
-            error: String::new(),
-            note: note.clone(),
-        },
-    );
+        id: id.to_string(),
+        received,
+        total: if total == 0 { received } else { total },
+        state: "done".into(),
+        path: dest.to_string_lossy().to_string(),
+        error: String::new(),
+        note: note.clone(),
+        speed: 0,
+    });
     eprintln!("[toolbox] saved {} ({received} bytes)", dest.display());
     Ok(())
 }
@@ -550,5 +1003,30 @@ mod probe {
         println!("[probe] saved {len} bytes, last progress {last}");
         assert!(len > 1_000_000, "too small: {len}");
         assert!(!dest.with_extension("part").exists(), ".part 没清掉");
+    }
+
+    /// 验证「直连 GitHub 失败 → 自动走加速镜像」这条链路。
+    /// 本机实测 github.com 的 releases 直连是连不上的（curl 返回 000），
+    /// 正好是用户遇到的场景：必须能靠镜像把文件拿下来。
+    /// 跑法：`cargo test --bin desk mirror_fallback -- --ignored --nocapture`
+    #[test]
+    #[ignore = "联网探针：需要下载 ~26MB"]
+    fn mirror_fallback() {
+        let dir = std::env::temp_dir().join("panedesk-toolbox-mirror");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dest = dir.join("Argus_x64.exe");
+        let mut note = String::new();
+        let r = run_download(
+            "probe",
+            "https://github.com/Ray-lea/Argus/releases/download/v0.5.0/Argus_0.5.0_x64.exe",
+            &dest,
+            Arc::new(AtomicBool::new(false)),
+            &mut |p| note = p.note.clone(),
+        );
+        assert!(r.is_ok(), "{r:?}");
+        let len = std::fs::metadata(&dest).expect("file saved").len();
+        println!("[probe] saved {len} bytes, note = {note:?}");
+        assert!(len > 10_000_000, "too small: {len}");
     }
 }

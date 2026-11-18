@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>桌面小组件 · 毛玻璃方案对比</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+    color: #fff;
+    background:
+      radial-gradient(ellipse 70% 55% at 12% 8%, rgba(150, 110, 255, .95) 0%, transparent 62%),
+      radial-gradient(ellipse 55% 60% at 92% 18%, rgba(255, 92, 145, .85) 0%, transparent 58%),
+      radial-gradient(ellipse 75% 65% at 60% 108%, rgba(46, 197, 255, .8) 0%, transparent 60%),
+      radial-gradient(ellipse 45% 40% at 45% 45%, rgba(255, 196, 120, .35) 0%, transparent 70%),
+      linear-gradient(135deg, #201650 0%, #3a1c58 48%, #102a48 100%);
+    background-attachment: fixed;
+    padding: 34px 28px 56px;
+  }
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      repeating-linear-gradient(115deg, rgba(255,255,255,.05) 0 1px, transparent 1px 90px),
+      radial-gradient(circle at 22% 72%, rgba(255,255,255,.16) 0 2px, transparent 3px),
+      radial-gradient(circle at 78% 62%, rgba(255,255,255,.13) 0 3px, transparent 4px);
+  }
+  header { position: relative; max-width: 1240px; margin: 0 auto 26px; }
+  h1 { font-size: 22px; font-weight: 500; margin: 0 0 6px; letter-spacing: .3px; }
+  .sub { font-size: 13px; color: rgba(255,255,255,.7); margin: 0; line-height: 1.7; }
+  .grid {
+    position: relative;
+    max-width: 1240px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(272px, 1fr));
+    gap: 22px;
+  }
+  .slot { display: flex; flex-direction: column; gap: 11px; }
+  .label { display: flex; align-items: baseline; gap: 9px; padding: 0 2px; }
+  .label b { font-size: 13px; font-weight: 500; }
+  .label span { font-size: 11px; color: rgba(255,255,255,.62); }
+  .swatch {
+    width: 300px; height: 210px;
+    border-radius: 24px;
+    padding: 12px 16px 15px;
+    display: flex; flex-direction: column;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    transition: transform .25s ease;
+  }
+  .swatch:hover { transform: translateY(-3px); }
+  .grab { width: 30px; height: 3px; border-radius: 3px; background: var(--grab); margin: 0 auto 13px; flex: none; }
+  .ttl { font-size: 12px; margin-bottom: 5px; }
+  .days { display: flex; align-items: baseline; gap: 6px; }
+  .days strong { font-size: 38px; font-weight: 300; line-height: 1; letter-spacing: -1px; }
+  .days em { font-size: 12px; font-style: normal; }
+  .date { font-size: 11px; margin-top: 6px; }
+  .bar { height: 4px; border-radius: 4px; margin-top: auto; overflow: hidden; background: var(--track); }
+  .bar i { display: block; height: 100%; width: 62%; border-radius: 4px; background: var(--fill); }
+  .more { position: absolute; top: 11px; right: 14px; font-size: 14px; opacity: .55; }
+  .meta { font-size: 11px; line-height: 1.7; color: rgba(255,255,255,.72); padding: 0 3px; }
+  .meta code { font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; color: rgba(255,255,255,.9); }
+
+  /* ── 方案 A · Vision 雾白 ── */
+  .a {
+    background: linear-gradient(138deg, rgba(255,255,255,.46) 0%, rgba(238,244,253,.30) 46%, rgba(214,228,246,.22) 100%);
+    -webkit-backdrop-filter: blur(30px) saturate(1.55) brightness(1.06);
+    backdrop-filter: blur(30px) saturate(1.55) brightness(1.06);
+    border: 1px solid rgba(255,255,255,.58);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,.9),
+      inset 1px 0 0 rgba(255,255,255,.42),
+      inset -1px 0 0 rgba(255,255,255,.22),
+      inset 0 -1px 0 rgba(255,255,255,.18),
+      inset 0 0 34px rgba(255,255,255,.16),
+      0 12px 40px rgba(8,14,40,.2), 0 2px 8px rgba(8,14,40,.08);
+    color: #1e2738; --grab: rgba(30,39,56,.22); --track: rgba(30,39,56,.13);
+    --fill: linear-gradient(90deg, #7aa8ff, #a9c8ff);
+  }
+  .a::before {
+    content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+    background:
+      radial-gradient(ellipse 78% 46% at 18% -6%, rgba(255,255,255,.62), transparent 72%),
+      radial-gradient(ellipse 40% 30% at 96% 106%, rgba(180,205,255,.24), transparent 76%);
+  }
+  .a .days em, .a .date, .a .ttl { color: rgba(30,39,56,.62); }
+
+  /* ── 方案 B · 蓝灰冷调 ── */
+  .b {
+    background: linear-gradient(150deg, rgba(202,218,238,.34) 0%, rgba(176,197,224,.24) 55%, rgba(150,178,214,.2) 100%);
+    -webkit-backdrop-filter: blur(24px) saturate(1.35) brightness(1.03);
+    backdrop-filter: blur(24px) saturate(1.35) brightness(1.03);
+    border: 1px solid rgba(255,255,255,.48);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,.82),
+      inset 0 0 0 1px rgba(255,255,255,.1),
+      inset 0 -14px 30px rgba(70,100,150,.12),
+      0 10px 34px rgba(8,16,38,.18), 0 2px 6px rgba(8,16,38,.06);
+    color: #1b2a3e; --grab: rgba(27,42,62,.2); --track: rgba(27,42,62,.12);
+    --fill: linear-gradient(90deg, #5b86d8, #9ec2f5);
+  }
+  .b::before {
+    content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+    background:
+      radial-gradient(ellipse 90% 55% at 50% -12%, rgba(255,255,255,.5), transparent 70%),
+      linear-gradient(160deg, rgba(255,255,255,.12) 0%, transparent 42%);
+  }
+  .b .days em, .b .date, .b .ttl { color: rgba(27,42,62,.6); }
+
+  /* ── 方案 C · 清透亚克力 ── */
+  .c {
+    background: linear-gradient(135deg, rgba(255,255,255,.26) 0%, rgba(255,255,255,.16) 60%, rgba(226,236,250,.2) 100%);
+    -webkit-backdrop-filter: blur(13px) saturate(1.75) brightness(1.1);
+    backdrop-filter: blur(13px) saturate(1.75) brightness(1.1);
+    border: 1px solid rgba(255,255,255,.62);
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,.95),
+      inset 1.5px 0 0 rgba(255,255,255,.5),
+      inset -1.5px 0 0 rgba(255,255,255,.32),
+      inset 0 -1.5px 0 rgba(255,255,255,.22),
+      inset 0 0 0 3px rgba(255,255,255,.06),
+      0 8px 26px rgba(6,12,34,.14);
+    color: #172334; --grab: rgba(23,35,52,.2); --track: rgba(23,35,52,.1);
+    --fill: linear-gradient(90deg, #6f9ae0, #b6d2ff);
+  }
+  .c::before {
+    content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+    background:
+      radial-gradient(circle 130px at 8% -10%, rgba(255,255,255,.7), transparent 78%),
+      radial-gradient(ellipse 50% 26% at 100% 100%, rgba(255,255,255,.2), transparent 80%);
+  }
+  .c .days em, .c .date, .c .ttl { color: rgba(23,35,52,.64); }
+
+  /* ── 方案 D · 柔雾暖白 ── */
+  .d {
+    background: linear-gradient(142deg, rgba(255,253,248,.52) 0%, rgba(250,247,240,.38) 50%, rgba(238,236,228,.3) 100%);
+    -webkit-backdrop-filter: blur(38px) saturate(1.2) brightness(1.04);
+    backdrop-filter: blur(38px) saturate(1.2) brightness(1.04);
+    border: 1px solid rgba(255,255,255,.5);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,.86),
+      inset 0 0 40px rgba(255,250,235,.3),
+      0 14px 44px rgba(30,20,10,.13), 0 2px 8px rgba(30,20,10,.05);
+    color: #2b2a26; --grab: rgba(43,42,38,.2); --track: rgba(43,42,38,.11);
+    --fill: linear-gradient(90deg, #d9a76a, #f2d3a6);
+  }
+  .d::before {
+    content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+    background:
+      radial-gradient(ellipse 70% 50% at 26% -8%, rgba(255,255,255,.66), transparent 74%),
+      radial-gradient(ellipse 46% 34% at 86% 96%, rgba(255,228,190,.22), transparent 78%);
+  }
+  .d .days em, .d .date, .d .ttl { color: rgba(43,42,38,.62); }
+</style>
+</head>
+<body>
+<header>
+  <h1>桌面小组件 · 毛玻璃四方案</h1>
+  <p class="sub">同一张壁纸下对比真实模糊、边缘高光、折射层与光斑。悬停卡片可看悬浮感差异。</p>
+</header>
+
+<div class="grid">
+  <div class="slot">
+    <div class="label"><b>A · Vision 雾白</b><span>最推荐</span></div>
+    <div class="swatch a">
+      <div class="grab"></div><span class="more">···</span>
+      <div class="ttl">结婚纪念日</div>
+      <div class="days"><strong>38</strong><em>天后</em></div>
+      <div class="date">2026年12月24日 · 星期四</div>
+      <div class="bar"><i></i></div>
+    </div>
+    <div class="meta"><code>blur 30px · saturate 1.55 · 四边高光</code><br />冷雾白，厚度感最像 Vision Pro，信息对比稳。</div>
+  </div>
+
+  <div class="slot">
+    <div class="label"><b>B · 蓝灰冷调</b></div>
+    <div class="swatch b">
+      <div class="grab"></div><span class="more">···</span>
+      <div class="ttl">结婚纪念日</div>
+      <div class="days"><strong>38</strong><em>天后</em></div>
+      <div class="date">2026年12月24日 · 星期四</div>
+      <div class="bar"><i></i></div>
+    </div>
+    <div class="meta"><code>blur 24px · saturate 1.35 · 底部冷影</code><br />偏 iOS 蓝灰，通透中带一点沉稳，适合冷色壁纸。</div>
+  </div>
+
+  <div class="slot">
+    <div class="label"><b>C · 清透亚克力</b></div>
+    <div class="swatch c">
+      <div class="grab"></div><span class="more">···</span>
+      <div class="ttl">结婚纪念日</div>
+      <div class="days"><strong>38</strong><em>天后</em></div>
+      <div class="date">2026年12月24日 · 星期四</div>
+      <div class="bar"><i></i></div>
+    </div>
+    <div class="meta"><code>blur 13px · saturate 1.75 · 双层描边</code><br />最透、边缘最亮，折射感强，背景细节保留最多。</div>
+  </div>
+
+  <div class="slot">
+    <div class="label"><b>D · 柔雾暖白</b></div>
+    <div class="swatch d">
+      <div class="grab"></div><span class="more">···</span>
+      <div class="ttl">结婚纪念日</div>
+      <div class="days"><strong>38</strong><em>天后</em></div>
+      <div class="date">2026年12月24日 · 星期四</div>
+      <div class="bar"><i></i></div>
+    </div>
+    <div class="meta"><code>blur 38px · saturate 1.2 · 暖色光斑</code><br />最柔、空气感最强，适合花哨壁纸，可读性优先。</div>
+  </div>
+</div>
+</body>
+</html>

@@ -29,6 +29,7 @@ export default defineConfig({
         payWidget: 'pay-widget.html',
         start: 'start.html',
         trayPanel: 'tray.html',
+        snapGuides: 'snap-guides.html',
         calendar: 'calendar.html',
         notifications: 'notifications.html',
         todoCard: 'todo-card.html',

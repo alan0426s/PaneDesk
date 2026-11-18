@@ -12,6 +12,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { DatePicker as ADatePicker } from 'ant-design-vue'
 import dayjs, { type Dayjs } from 'dayjs'
+import zhCN from 'ant-design-vue/es/locale/zh_CN'
 
 interface WbTodo {
   id: string
@@ -183,6 +184,7 @@ onUnmounted(() => unTodos?.())
 </script>
 
 <template>
+  <a-config-provider :locale="zhCN">
   <div class="tc-stage">
     <div class="tc-card">
       <div class="tc-grab" title="按住拖动待办格子" @pointerdown="onDragDown">
@@ -271,4 +273,5 @@ onUnmounted(() => unTodos?.())
       </div>
     </div>
   </div>
+  </a-config-provider>
 </template>

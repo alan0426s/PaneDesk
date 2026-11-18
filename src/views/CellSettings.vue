@@ -314,7 +314,7 @@ onBeforeUnmount(() => {
 
     <SettingsSection
       title="格子外观"
-      desc="全局生效：桌面上所有格子（时钟 / 监控 / 随记 / 整理）共用这一套外观，改完每个格子一起变；不透明度调到 0 即完全透明，只剩内容浮在桌面上。"
+      desc="全局生效：桌面上所有格子（时钟 / 监控 / 随记 / 整理）共用这一套外观，改完每个格子一起变；卡片是纯黑不透明底，不透明度调到 0 即完全透明，只剩内容浮在桌面上。"
       anchor="格子外观"
     >
       <SettingsRow title="圆角" subtitle="0 为直角，32 最圆；展开时再 +4">
@@ -334,7 +334,7 @@ onBeforeUnmount(() => {
 
       <SettingsRow
         title="不透明度"
-        subtitle="越大越实，越小越透；调到 0 完全透明，卡片只剩图标和文字浮在桌面上"
+        subtitle="越大越黑越实，越小越透；调到 0 完全透明，卡片只剩图标和文字浮在桌面上"
       >
         <template #lead>
           <span class="lead">◍</span>
@@ -350,20 +350,6 @@ onBeforeUnmount(() => {
         />
       </SettingsRow>
 
-      <SettingsRow title="模糊" subtitle="玻璃背景的模糊半径，0 为不模糊">
-        <template #lead>
-          <span class="lead">❋</span>
-        </template>
-        <ValueSlider
-          :value="look.blur"
-          :min="0"
-          :max="40"
-          unit=" px"
-          :ends="['清晰', '最糊']"
-          @update:value="patchLook('blur', $event)"
-          @change="flushLook"
-        />
-      </SettingsRow>
     </SettingsSection>
   </div>
 </template>

@@ -6,6 +6,9 @@ import { winListen } from '@/shared/events'
 import { lunarText } from '@/clock/lunar'
 import { useFileIcons } from '@/shared/file-icon'
 import type { Tile } from '@/shared/dock-config'
+import CountdownWidget from './widgets/CountdownWidget.vue'
+import WeatherWidget from './widgets/WeatherWidget.vue'
+import AlbumWidget from './widgets/AlbumWidget.vue'
 
 /**
  * 桌面格子：一个窗口 = 一个格子，kind 决定内容。
@@ -24,11 +27,19 @@ const params = new URLSearchParams(location.search)
 const cellId = params.get('id') ?? ''
 const kind = params.get('kind') ?? 'clock'
 
+/** 无外壳组件（自己画整块卡片，不留 GUTTER 与玻璃底） */
+const FRAMELESS_KINDS = ['weather', 'album']
+/** 固定尺寸组件（尺寸由组件规格决定，不给缩放热区） */
+const FIXED_KINDS = ['weather', 'album']
+
 const KIND_LABEL: Record<string, string> = {
   clock: '时钟',
   sysmon: '系统监控',
   notes: '随记',
   launcher: '整理',
+  countdown: '倒数日',
+  weather: '天气',
+  album: '相册',
 }
 const kindLabel = computed(() => KIND_LABEL[kind] ?? '格子')
 
@@ -39,6 +50,22 @@ const menuOpen = ref(false)
 const renaming = ref(false)
 const nameDraft = ref('')
 const nameInput = ref<HTMLInputElement | null>(null)
+
+/** 新组件的私有配置（JSON 字符串）。「编辑」不在格子里画表单，
+ *  而是让设置窗弹出配置面板（同一个数据源，改完广播回来）。 */
+const cellData = ref('')
+const EDITABLE = new Set(['countdown', 'weather', 'album'])
+const editable = computed(() => EDITABLE.has(kind))
+
+async function openSettings() {
+  menuOpen.value = false
+  try {
+    await invoke('widget_open_settings', { id: cellId, kind })
+  } catch (e) {
+    console.error('[cell] open settings failed', e)
+  }
+}
+
 
 const displayName = computed(() => cellName.value || kindLabel.value)
 
@@ -52,13 +79,13 @@ const hintText = computed(() => {
 /* 外观：**全局**（所有桌面格子共用一套，存在 app.settings.json 的 cellLook 里）。
    默认 16/85/24 与 cell.css 里的兜底值完全一致，所以让四种格子都吃这套不会改变
    默认观感 —— 但「不透明度」这一个滑杆就对所有格子生效了（滑到 0 = 完全透明）。 */
-const look = ref({ radius: 16, alpha: 85, blur: 24 })
+const look = ref({ radius: 16, alpha: 100, blur: 24 })
 const styleVars = computed(() => ({
   '--cell-radius': `${look.value.radius}px`,
   '--cell-alpha': String(look.value.alpha / 100),
   '--cell-blur': `${look.value.blur}px`,
 }))
-/** 不透明度 0：撤掉描边/投影/磨砂，只留内容（样式见 cell.css 的 .cell.clear） */
+/** 不透明度 0：撤掉底/描边/投影，只留内容（样式见 cell.css 的 .cell.clear） */
 const clear = computed(() => look.value.alpha <= 0)
 
 async function loadLook() {
@@ -298,6 +325,7 @@ async function loadCell() {
         name?: string
         expanded?: boolean
         layout?: string
+        data?: string
       }>
     >('load_cells')
     const me = all.find((c) => c.id === cellId)
@@ -305,6 +333,7 @@ async function loadCell() {
     cellName.value = me?.name ?? ''
     expanded.value = !!me?.expanded
     layout.value = me?.layout === 'list' ? 'list' : 'grid'
+    cellData.value = me?.data ?? ''
   } catch {
     /* 非 Tauri 环境 */
   }
@@ -548,6 +577,9 @@ onMounted(async () => {
   await tryWinListen<string>('cell-renamed', (e) => {
     cellName.value = e.payload ?? ''
   })
+  await tryWinListen<string>('cell-data-changed', (e) => {
+    cellData.value = e.payload ?? ''
+  })
   await tryWinListen<string>('cell-layout-changed', (e) => {
     layout.value = e.payload === 'list' ? 'list' : 'grid'
   })
@@ -595,7 +627,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="cell"
-    :class="[`k-${kind}`, { expanded, clear }]"
+    :class="[`k-${kind}`, { expanded, clear, frameless: FRAMELESS_KINDS.includes(kind) }]"
     :style="styleVars"
     @contextmenu.prevent.stop="onCellContext"
   >
@@ -612,23 +644,25 @@ onBeforeUnmount(() => {
       <i />
     </div>
 
-    <div class="cell-head">
-      <span class="dot" />
-      <input
-        v-if="renaming"
-        ref="nameInput"
-        v-model="nameDraft"
-        class="name-input"
-        spellcheck="false"
-        maxlength="24"
-        @click.stop
-        @keydown.enter="commitRename"
-        @keydown.esc="cancelRename"
-        @blur="commitRename"
-      />
-      <span v-else class="name" title="双击重命名" @dblclick.stop="startRename">{{ displayName }}</span>
+    <div class="cell-head" :class="{ 'bare-head': editable }">
+      <template v-if="!editable">
+        <span class="dot" />
+        <input
+          v-if="renaming"
+          ref="nameInput"
+          v-model="nameDraft"
+          class="name-input"
+          spellcheck="false"
+          maxlength="24"
+          @click.stop
+          @keydown.enter="commitRename"
+          @keydown.esc="cancelRename"
+          @blur="commitRename"
+        />
+        <span v-else class="name" title="双击重命名" @dblclick.stop="startRename">{{ displayName }}</span>
+      </template>
       <button v-if="kind === 'notes'" class="head-btn" @click.stop="openMemo">打开</button>
-      <span v-if="hintText" class="hint">{{ hintText }}</span>
+      <span v-if="hintText && !editable" class="hint">{{ hintText }}</span>
       <button
         class="head-menu"
         :class="{ on: menuOpen }"
@@ -640,12 +674,13 @@ onBeforeUnmount(() => {
       </button>
 
       <div v-if="menuOpen" class="cell-menu" @pointerdown.stop>
-        <button class="m-item" @click="toggleLayout">
+        <button v-if="kind === 'launcher'" class="m-item" @click="toggleLayout">
           {{ layout === 'list' ? '网格排列' : '列表排列' }}
         </button>
-        <button class="m-item" @click="toggleExpand">{{ expanded ? '收起' : '展开' }}</button>
+        <button v-if="kind === 'launcher'" class="m-item" @click="toggleExpand">{{ expanded ? '收起' : '展开' }}</button>
+        <button v-if="editable" class="m-item" @click="openSettings">编辑</button>
         <button class="m-item" @click="startRename">重命名</button>
-        <button class="m-item" @click="addAnother">新增格子</button>
+        <button v-if="kind === 'launcher'" class="m-item" @click="addAnother">新增格子</button>
         <button class="m-item danger" @click="closeCell">关闭格子</button>
       </div>
     </div>
@@ -696,7 +731,19 @@ onBeforeUnmount(() => {
       </ul>
     </div>
 
-    <!-- 整理格子：这个格子自己的内容（拖文件/文件夹进来，右键移除） -->
+    <!-- 新增组件：倒数日 / 一周天气 / 相册 -->
+    <div v-else-if="kind === 'countdown'" class="c-widget">
+      <CountdownWidget :data="cellData" :title="cellName" />
+    </div>
+
+    <div v-else-if="kind === 'weather'" class="c-widget">
+      <WeatherWidget />
+    </div>
+
+    <div v-else-if="kind === 'album'" class="c-widget">
+      <AlbumWidget :data="cellData" />
+    </div>
+
     <div
       v-else-if="kind === 'launcher'"
       class="c-grid"
@@ -713,6 +760,7 @@ onBeforeUnmount(() => {
         <img
           v-if="targetOf(t) && icons[targetOf(t)]"
           class="tile-img"
+          :class="{ 'is-photo': extOf(targetOf(t)) !== 'file' && ['png','jpg','jpeg','gif','bmp','webp'].includes(extOf(targetOf(t))) }"
           :src="icons[targetOf(t)]"
           alt=""
           draggable="false"
@@ -732,7 +780,7 @@ onBeforeUnmount(() => {
       <div v-if="dropMsg" class="drop-msg">{{ dropMsg }}</div>
     </div>
 
-    <div class="grip" title="拖动缩放" @pointerdown.stop.prevent="startResize" />
+    <div v-if="!FIXED_KINDS.includes(kind)" class="grip" title="拖动缩放" @pointerdown.stop.prevent="startResize" />
 
     <!-- 磁贴右键菜单：Teleport 到 body，避免被格子的 overflow / 滚动容器裁掉 -->
     <Teleport to="body">

@@ -100,6 +100,10 @@ pub struct TrayIconItem {
     pub uid: u32,
     /// 未知顺序用 -1；不能用 usize::MAX，经 JSON 浮点往返会溢出导致回传报错
     pub order: i64,
+    /// 这一格是不是 PaneDesk 自己的托盘图标：面板里点它不该转发给 Explorer
+    /// （那只会触发一次系统点击，窗口未必抢到前台），而是直接把设置窗拉到最前。
+    #[serde(default)]
+    pub self_icon: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1276,6 +1280,19 @@ fn sender() -> Result<mpsc::Sender<Job>, String> {
     })
 }
 
+/// 这条记录（exe）是不是 PaneDesk 自己
+fn is_self_exe(exe: &str) -> bool {
+    if exe.is_empty() {
+        return false;
+    }
+    let Ok(me) = std::env::current_exe() else {
+        return false;
+    };
+    let a = exe.replace('/', "\\").to_lowercase();
+    let b = me.to_string_lossy().replace('/', "\\").to_lowercase();
+    a == b
+}
+
 fn to_items(buttons: &[Found], records: &[Record], matched: &[i32]) -> Vec<TrayIconItem> {
     let mut out = Vec::new();
     for (b, f) in buttons.iter().enumerate() {
@@ -1293,6 +1310,7 @@ fn to_items(buttons: &[Found], records: &[Record], matched: &[i32]) -> Vec<TrayI
         out.push(TrayIconItem {
             id: f.record_id.clone(),
             tip: f.tip.clone(),
+            self_icon: is_self_exe(&exe),
             exe,
             icon,
             promoted: f.promoted,

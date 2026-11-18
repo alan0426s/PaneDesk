@@ -498,4 +498,5 @@ pub fn clock_save_pos(app: AppHandle, x: f64, y: f64) {
     if let Err(e) = save(&app, &s) {
         eprintln!("[clock] save pos failed: {e}");
     }
+    crate::snap::hide_guides(&app);
 }

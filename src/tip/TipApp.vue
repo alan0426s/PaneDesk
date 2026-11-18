@@ -48,8 +48,12 @@ onUnmounted(() => off?.())
 }
 
 .tip {
-  max-width: 340px;
+  /* 名称提示只做「固定上限」：短名字保持紧凑，长名字在这一行截断加省略号。
+     上限从 340 收到 176 —— 之前 30 多字的应用名会拉出一条几乎占满屏幕的
+     长条，看着像「框被撑宽了」。 */
+  max-width: 176px;
   padding: 4px 11px;
+  text-align: center;
   border-radius: 7px;
   background: rgba(14, 14, 18, 0.92);
   /* 不要外阴影：提示窗是独立小窗，投影一旦超出窗口会被裁成硬边；

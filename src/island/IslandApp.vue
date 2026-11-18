@@ -62,7 +62,7 @@ const cfg = ref<IslandSettings>({
 const hidden = ref(true)
 const ready = ref(false)
 const expanded = ref(false)
-const page = ref<'todo' | 'clip' | 'msg' | 'music' | 'memo'>('todo')
+const page = ref<'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather'>('todo')
 
 /* ---------------- 待办（工作台同一份） ---------------- */
 const todos = ref<WbTodo[]>([])
@@ -771,6 +771,122 @@ const stageStyle = computed(() => ({
   '--collapsed-w': cfg.value.showSysmon ? '620px' : '380px',
 }))
 
+/* ---------------- 天气（中国气象网 nmc） ----------------
+ * 地区列表存在 weather.json（Rust 侧管理，最多 5 个），岛上只负责展示与切换。
+ * 每个地区一条 3 天预报；后端对同一站点有 20 分钟缓存，切来切去不会重复打接口。 */
+interface WRegion {
+  station: string
+  city: string
+  province?: string
+}
+interface WDay {
+  date: string
+  weekday: string
+  dayText: string
+  nightText: string
+  high: string
+  low: string
+  wind: string
+  dayIcon: string
+  nightIcon: string
+}
+interface WNow {
+  city: string
+  temp: string
+  text: string
+  humidity: string
+  wind: string
+  feel: string
+  updated: string
+  icon: string
+  days: WDay[]
+}
+
+const wRegions = ref<WRegion[]>([])
+const wActive = ref(0)
+const wNow = ref<WNow | null>(null)
+const wBusy = ref(false)
+const wError = ref('')
+/** 只在「当前选中的地区」的响应回来时才写进界面：切地区时网络可能乱序 */
+let wToken = 0
+
+/** 今天（顶部详情用） */
+const wToday = computed(() => (wNow.value?.days ?? [])[0] ?? null)
+/** 后面 3 天（明天 / 后天 / 第 3 天） */
+const wNext = computed(() => (wNow.value?.days ?? []).slice(1, 4))
+/** 展开中的那一天（date）；空串 = 都收起 */
+const wOpen = ref('')
+
+/** 「阴转多云」：白天和夜间现象不同时才拼「转」 */
+function rangeText(day?: { dayText: string; nightText: string } | null): string {
+  if (!day) return ''
+  if (!day.nightText || day.nightText === day.dayText) return day.dayText
+  return `${day.dayText}转${day.nightText}`
+}
+
+function dayRange(day?: { high: string; low: string } | null): string {
+  if (!day) return '--'
+  return `${day.high || '--'}° / ${day.low || '--'}°`
+}
+
+function toggleDay(date: string) {
+  wOpen.value = wOpen.value === date ? '' : date
+}
+
+async function loadWeatherRegions() {
+  try {
+    const s = await invoke<{ regions: WRegion[]; active: number }>('weather_regions')
+    wRegions.value = s?.regions ?? []
+    wActive.value = s?.active ?? 0
+  } catch (e) {
+    console.error('[island] weather regions failed', e)
+  }
+}
+
+async function loadWeather(fresh = false) {
+  const region = wRegions.value[wActive.value]
+  if (!region) {
+    wNow.value = null
+    return
+  }
+  const token = ++wToken
+  wBusy.value = true
+  wError.value = ''
+  try {
+    const now = await invoke<WNow>('weather_forecast', { station: region.station, fresh })
+    if (token !== wToken) return
+    wNow.value = now
+  } catch (e) {
+    if (token !== wToken) return
+    wError.value = String(e)
+  } finally {
+    if (token === wToken) wBusy.value = false
+  }
+}
+
+async function pickRegion(i: number) {
+  if (i === wActive.value) return
+  wActive.value = i
+  wNow.value = null
+  try {
+    await invoke('weather_set_active', { index: i })
+  } catch (e) {
+    console.error('[island] weather_set_active failed', e)
+  }
+  await loadWeather()
+}
+
+function tempText(t: string): string {
+  return t ? `${t}°` : '--'
+}
+
+/** 每次切到天气页都重读一次地区（设置里可能刚加/删过） */
+watch(page, (p) => {
+  if (p === 'weather') {
+    void loadWeatherRegions().then(() => loadWeather())
+  }
+})
+
 /* ---------------- 生命周期 ---------------- */
 const unlisteners: Array<() => void> = []
 
@@ -784,6 +900,7 @@ onMounted(async () => {
     pollMedia(),
     loadSysmon(),
     loadMemos(),
+    loadWeatherRegions().then(() => loadWeather()),
   ])
   try {
     cfg.value = await invoke<IslandSettings>('load_island_settings')
@@ -938,6 +1055,11 @@ onUnmounted(() => {
             <button type="button" :class="{ on: page === 'music' }" @click="page = 'music'">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="11.4" r="1.9"/><circle cx="11.6" cy="9.6" r="1.9"/><path d="M6.9 11.4V4.2l6.6-1.8v7.2"/></svg>
               音乐
+            </button>
+            <button type="button" :class="{ on: page === 'weather' }" @click="page = 'weather'">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.2" cy="6.6" r="2.6"/><path d="M6.2 1.6v1.2M6.2 10.4v1.2M1.4 6.6h1.2M9.8 6.6h1.2M2.8 3.2l.9.9M8.7 9.1l.9.9M9.6 3.2l-.9.9M3.7 9.1l-.9.9"/><path d="M7.6 12.8a2.2 2.2 0 0 1 4.3-.6 1.9 1.9 0 0 1 2.5 1.8H7.6z"/></svg>
+              天气
+              <em v-if="wNow?.temp">{{ wNow.temp }}°</em>
             </button>
           </nav>
           <div class="head-actions">
@@ -1217,7 +1339,7 @@ onUnmounted(() => {
           </div>
 
           <!-- 音乐 -->
-          <div v-else class="page music">
+          <div v-else-if="page === 'music'" class="page music">
             <div class="now" :class="{ off: !media.available }">
               <div class="disc" :class="{ spin: media.playing }">♪</div>
               <div class="meta">
@@ -1238,6 +1360,93 @@ onUnmounted(() => {
               </button>
               <button type="button" title="下一首" @click="mediaAct('next')">⏭</button>
             </div>
+          </div>
+
+          <!-- 天气：地区胶囊 + 今日详情（官方图标）+ 后 3 天（可点开） -->
+          <div v-else class="page weather">
+            <div v-if="!wRegions.length" class="wx-empty">
+              <p class="empty">还没有添加地区。</p>
+              <button type="button" class="wx-goto" @click="openSettings">去设置里添加</button>
+            </div>
+            <template v-else>
+              <div class="wx-regions">
+                <button
+                  v-for="(r, i) in wRegions"
+                  :key="r.station"
+                  type="button"
+                  class="wx-region"
+                  :class="{ on: i === wActive }"
+                  @click="pickRegion(i)"
+                >
+                  {{ r.city }}
+                </button>
+                <button
+                  type="button"
+                  class="wx-refresh"
+                  :class="{ loading: wBusy }"
+                  :disabled="wBusy"
+                  :title="wBusy ? '正在获取…' : '刷新'"
+                  @click="loadWeather(true)"
+                >
+                  ↻
+                </button>
+              </div>
+
+              <!-- 今日：左图标 + 右温度/现象/湿度风 -->
+              <div class="wx-hero">
+                <img v-if="wNow?.icon" class="wx-hero-icon" :src="wNow.icon" alt="" />
+                <div v-else class="wx-hero-icon wx-hero-ph">{{ wBusy ? '…' : '—' }}</div>
+                <div class="wx-hero-main">
+                  <div class="wx-hero-temp">
+                    {{ tempText(wNow?.temp ?? '') }}
+                    <span class="wx-hero-text">{{ rangeText(wToday) || wNow?.text || '' }}</span>
+                  </div>
+                  <div class="wx-hero-sub">
+                    <span class="wx-range">{{ dayRange(wToday) }}</span>
+                    <span v-if="wNow?.humidity">湿度 {{ wNow.humidity }}%</span>
+                    <span v-if="wNow?.wind">{{ wNow.wind }}</span>
+                    <span v-if="wNow?.feel">体感 {{ wNow.feel }}°</span>
+                  </div>
+                  <div class="wx-hero-meta">
+                    <span>{{ wNow?.city || wRegions[wActive]?.city || '' }}</span>
+                    <span v-if="wToday">{{ wToday.date.slice(5) }} {{ wToday.weekday }}</span>
+                    <span v-if="wNow?.updated">{{ wNow.updated.slice(11) }} 更新</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 后 3 天：点一行展开详情 -->
+              <ul class="wx-days">
+                <li v-for="(d, i) in wNext" :key="d.date">
+                  <button
+                    type="button"
+                    class="wx-day"
+                    :class="{ open: wOpen === d.date }"
+                    @click="toggleDay(d.date)"
+                  >
+                    <span class="wd-label">{{ i === 0 ? '明天' : i === 1 ? '后天' : d.weekday }}</span>
+                    <span class="wd-date">{{ d.date.slice(5) }}</span>
+                    <img v-if="d.dayIcon" class="wd-icon" :src="d.dayIcon" alt="" />
+                    <span class="wd-text">{{ rangeText(d) }}</span>
+                    <span class="wd-temp">
+                      <b>{{ d.high || '--' }}°</b>
+                      <i>{{ d.low || '--' }}°</i>
+                    </span>
+                  </button>
+                  <div v-if="wOpen === d.date" class="wx-detail">
+                    <div><em>白天</em>{{ d.dayText || '—' }}</div>
+                    <div><em>夜间</em>{{ d.nightText || '—' }}</div>
+                    <div><em>气温</em>{{ d.high || '--' }}° ~ {{ d.low || '--' }}°</div>
+                    <div><em>风向</em>{{ d.wind || '—' }}</div>
+                  </div>
+                </li>
+              </ul>
+
+              <p v-if="wError" class="empty">{{ wError }}</p>
+              <p v-else-if="wNow?.updated" class="wx-updated">
+                数据：中国气象局 · {{ wNow.updated }}
+              </p>
+            </template>
           </div>
         </section>
 

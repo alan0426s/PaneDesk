@@ -129,7 +129,9 @@ impl Popup {
                         && cy <= p.y + sz.height as i32 - inset
                 };
                 let in_card = inside(card_inset, self.label);
-                let in_dock = inside(dock_inset, "dock");
+                // 多屏：必须查**触发这个弹窗的那条 Dock**。写死 "dock" 时，
+                // 光标回到副屏 Dock 会被判成「不在 Dock 上」→ 超过 grace 就关掉。
+                let in_dock = inside(dock_inset, &cfg.dock_label);
                 let hovering = in_card || in_dock;
 
                 if down && !prev_down && !hovering {
@@ -157,6 +159,8 @@ pub struct WatchConfig {
     /// 卡片矩形的内缩量（逻辑 px）。正数 = 去掉四周投影留白；
     /// 负数 = 向外扩张，用于「整个窗口都算在内」的提示类小窗。
     pub card_inset: f64,
+    /// 触发这个弹窗的 Dock 窗口 label（主屏 "dock" / 副屏 "dock1"…）
+    pub dock_label: String,
     /// Dock 矩形的扩张量，通常传负数（-8 = 外扩 8px）。
     pub dock_inset: f64,
     /// 光标离开后多久自动收起；`None` = 只靠点击外部 / 窗口失焦。

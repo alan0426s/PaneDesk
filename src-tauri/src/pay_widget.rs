@@ -19,10 +19,10 @@ const W: f64 = 300.0;
 /// 高度：拖拽条 + 页头（含右上工具）+ 金额面板 + **一页纵向滚动的目标清单** + 页脚。
 /// 单页滚动之后清单吃多少行由高度决定，336 约能同时看到 6 行。
 const H: f64 = 336.0;
-/// 投影留白。**必须 ≥ 阴影可见外延**（约 offset + blur，高斯尾迹比 blur/2 长），
-/// 否则阴影会被窗口边界切出硬边 —— 现在是 `6px 6px 14px` 双向柔影，约 20px，取 30 留余量。
-/// 与 pay-widget.css 的 `--pw-gutter` 必须相等（前端 savePos 直接读那个变量）。
-const GUTTER: f64 = 30.0;
+/// 卡片外留白。**与桌面格子 cells::GUTTER 保持一致（14）才能互相吸附对齐**。
+/// 卡片已去掉外阴影（纯黑硬边），14 只为抗锯齿留余量，不会再被切边。
+/// 与 pay-widget.css 的 `--pw-gutter` 必须相等。
+pub const GUTTER: f64 = 14.0;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -127,7 +127,9 @@ pub fn pay_widget_drag(app: AppHandle, x: f64, y: f64) {
 pub fn pay_widget_save_pos(app: AppHandle, x: f64, y: f64) -> Result<(), String> {
     let mut s = crate::workbench::load_settings(&app);
     s.pay_widget_pos = Some(crate::workbench::PayWidgetPos { x, y });
-    crate::workbench::save_settings(&app, &s)
+    crate::workbench::save_settings(&app, &s)?;
+    crate::snap::hide_guides(&app);
+    Ok(())
 }
 
 /// 工具按钮「设置」：把设置窗叫到前台并直接定位到「工作激励」页。

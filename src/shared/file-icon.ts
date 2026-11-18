@@ -7,15 +7,22 @@ export const ICON_PX = 96
 const cache = new Map<string, string | null>()
 const inflight = new Map<string, Promise<string | null>>()
 
-/**
- * 该磁贴是否使用系统真实图标。
- *
- * 应用（exe/lnk/url）与文件夹走真实图标；**普通文件保持内置色块样式**
- * （色块 + 扩展名），内置入口（桌面整理）用自己的 SVG，都不在此列。
- */
-export function wantsSystemIcon(t: { kind: string; target?: string }): boolean {
-  return (t.kind === 'app' || t.kind === 'folder') && !!t.target
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'])
+
+function extOf(path: string): string {
+  const base = path.split(/[\\/]/).pop() ?? path
+  const i = base.lastIndexOf('.')
+  return i > 0 ? base.slice(i + 1).toLowerCase() : ''
 }
+
+/** 该磁贴是否显示真实图像（应用/文件夹用系统图标，图片文件用缩略图） */
+export function wantsSystemIcon(t: { kind: string; target?: string }): boolean {
+  if (!t.target) return false
+  if (t.kind === 'app' || t.kind === 'folder') return true
+  return t.kind === 'file' && IMAGE_EXTS.has(extOf(t.target))
+}
+
+const t_isImage = (path: string) => IMAGE_EXTS.has(extOf(path))
 
 function fetchIcon(target: string): Promise<string | null> {
   const key = `${target}@${ICON_PX}`
@@ -23,7 +30,11 @@ function fetchIcon(target: string): Promise<string | null> {
   if (done !== undefined) return Promise.resolve(done)
   const running = inflight.get(key)
   if (running) return running
-  const task = invoke<string | null>('file_icon', { path: target, size: ICON_PX })
+  const isImage = t_isImage(target)
+  const task = invoke<string | null>(
+    isImage ? 'file_thumb' : 'file_icon',
+    isImage ? { path: target } : { path: target, size: ICON_PX },
+  )
     .then((url) => {
       cache.set(key, url ?? null)
       return url ?? null

@@ -9,7 +9,11 @@ pub struct DockConfig {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Tile {
+    /// 开始菜单按钮（内置固定图标，只能隐藏不能删除）
+    Start,
     Launcher,
+    /// 内置计算器（打开 Windows 自带计算器；内置固定图标，只能隐藏不能删除）
+    Calculator,
     ThisPc,
     DesktopIcons,
     App { name: String, target: String },
@@ -68,6 +72,15 @@ pub struct DockSettings {
     /// 立刻收起就点不到；默认 500ms 给这段移动留余量。
     #[serde(default = "default_edge_hide_delay")]
     pub edge_hide_delay_ms: f64,
+    /// 每块显示器各放一条 Dock（默认关）。开 = 按屏幕数量建 dock / dock1…
+    /// **前端类型里也必须带上这个字段**，否则设置页保存时会把开关冲掉。
+    #[serde(default)]
+    pub dock_multi_screen: bool,
+    /// 被隐藏的内置图标种类（`start` / `launcher` / `calculator`）。
+    /// 这三个只能隐藏不能删除：隐藏后磁贴仍在 `tiles` 里占着顺序，
+    /// 只是 Dock 上不画出来。
+    #[serde(default)]
+    pub hidden_fixed: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -106,6 +119,8 @@ impl Default for DockSettings {
             bottom_offset: default_bottom_offset(),
             dock_always_on_top: false,
             edge_hide_delay_ms: default_edge_hide_delay(),
+            dock_multi_screen: false,
+            hidden_fixed: Vec::new(),
         }
     }
 }
@@ -113,7 +128,8 @@ impl Default for DockSettings {
 impl Default for DockConfig {
     fn default() -> Self {
         Self {
-            tiles: vec![Tile::Launcher],
+            // 开箱即用：开始 → 桌面整理 → 计算器
+            tiles: vec![Tile::Start, Tile::Launcher, Tile::Calculator],
             settings: DockSettings::default(),
         }
     }
@@ -140,7 +156,7 @@ impl Default for LauncherPanel {
     }
 }
 
-fn default_shortcut() -> String {
+pub(crate) fn default_shortcut() -> String {
     // 三键组合，冲突概率低：Alt+Space 是系统窗口菜单、Ctrl+Space 大多被输入法占着
     "Ctrl+Alt+Space".to_string()
 }
@@ -211,6 +227,59 @@ pub fn config_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String>
     Ok(dir.join("dock.config.json"))
 }
 
+/// 三个内置固定图标（顺序即默认顺序）。前端 `FIXED_TILE_KINDS` 必须与之同步。
+pub const FIXED_TILE_KINDS: [&str; 3] = ["start", "launcher", "calculator"];
+
+/// 保证「开始 / 桌面整理 / 计算器」三个内置磁贴存在且排在最前面。
+///
+/// 幂等：已经在位时什么都不改（用户拖出来的自定义顺序得以保留）。
+fn ensure_fixed_tiles(tiles: &mut Vec<Tile>) {
+    let has = |tiles: &Vec<Tile>, kind: &str| {
+        tiles.iter().any(|t| match (kind, t) {
+            ("start", Tile::Start) => true,
+            ("launcher", Tile::Launcher) => true,
+            ("calculator", Tile::Calculator) => true,
+            _ => false,
+        })
+    };
+    let make = |kind: &str| match kind {
+        "start" => Tile::Start,
+        "calculator" => Tile::Calculator,
+        _ => Tile::Launcher,
+    };
+    for (i, kind) in FIXED_TILE_KINDS.iter().enumerate() {
+        if has(tiles, kind) {
+            continue;
+        }
+        // 插在「上一个内置图标」后面；没有就插最前
+        let at = FIXED_TILE_KINDS[..i]
+            .iter()
+            .rev()
+            .find_map(|k| {
+                tiles.iter().position(|t| match (k, t) {
+                    (&"start", Tile::Start) => true,
+                    (&"launcher", Tile::Launcher) => true,
+                    (&"calculator", Tile::Calculator) => true,
+                    _ => false,
+                })
+            })
+            .map(|p| p + 1)
+            .unwrap_or(0);
+        tiles.insert(at.min(tiles.len()), make(kind));
+    }
+    // 稳定分区：内置图标在前（保持相对顺序），其余在后
+    let mut fixed: Vec<Tile> = Vec::new();
+    let mut rest: Vec<Tile> = Vec::new();
+    for t in tiles.drain(..) {
+        match t {
+            Tile::Start | Tile::Launcher | Tile::Calculator => fixed.push(t),
+            other => rest.push(other),
+        }
+    }
+    fixed.append(&mut rest);
+    *tiles = fixed;
+}
+
 pub fn load(app: &tauri::AppHandle) -> Result<DockConfig, String> {
     let path = config_path(app)?;
     let mut cfg = if path.exists() {
@@ -230,6 +299,19 @@ pub fn load(app: &tauri::AppHandle) -> Result<DockConfig, String> {
     if !cfg.tiles.iter().any(|t| matches!(t, Tile::Launcher)) {
         cfg.tiles.insert(0, Tile::Launcher);
     }
+    // 迁移：Dock 左侧三个内置图标（开始 / 桌面整理 / 计算器）。
+    //
+    // 它们和普通磁贴同处一个数组（这样才能靠拖动调顺序），但**只能隐藏不能删除**，
+    // 所以这里必须保证它们一直在：缺哪个补哪个，插入位置按「开始 → 桌面整理 →
+    // 计算器」的规范顺序（已有用户自定义顺序不动），最后再做一次稳定分区把它们
+    // 归到最前面 —— 普通人拖不动的「固定图标跑到最右边」就不会出现。
+    ensure_fixed_tiles(&mut cfg.tiles);
+    // 隐藏列表只认三个内置种类，其它值（老配置 / 手改）直接丢掉
+    cfg.settings
+        .hidden_fixed
+        .retain(|k| FIXED_TILE_KINDS.contains(&k.as_str()));
+    cfg.settings.hidden_fixed.sort();
+    cfg.settings.hidden_fixed.dedup();
     let d = DockSettings::default();
     cfg.settings.glass_transparency =
         clamp(cfg.settings.glass_transparency, 0.0, 100.0, d.glass_transparency);
@@ -355,7 +437,7 @@ fn default_theme() -> String {
 pub struct CellLook {
     /// 圆角（CSS px）
     pub radius: f64,
-    /// 玻璃不透明度 0–100（越大越不透）
+    /// 黑卡不透明度 0–100（0 = 完全透明，只留内容；100 = 纯黑实底）
     pub alpha: f64,
     /// 背景模糊（CSS px）
     pub blur: f64,
@@ -365,7 +447,8 @@ impl Default for CellLook {
     fn default() -> Self {
         Self {
             radius: 16.0,
-            alpha: 85.0,
+            // 格子改成纯黑不透明卡片（旧默认是雾白玻璃的 85）
+            alpha: 100.0,
             blur: 24.0,
         }
     }
@@ -396,21 +479,32 @@ pub struct AppSettings {
     /// 打开 Windows 计算器的全局快捷键（空串 = 未设置）
     #[serde(default = "default_calculator_shortcut")]
     pub calculator_shortcut: String,
+    /// 打开任务管理器（Argus）的全局快捷键（空串 = 未设置）
+    #[serde(default = "default_task_manager_shortcut")]
+    pub task_manager_shortcut: String,
+    /// 开关系统任务栏的全局快捷键（空串 = 未设置）
+    #[serde(default)]
+    pub taskbar_shortcut: String,
 }
 
-fn default_translate_shortcut() -> String {
+pub(crate) fn default_translate_shortcut() -> String {
     // Ctrl+Alt+T 在本机常被输入法/其他工具占用，默认换成更少冲突的 Ctrl+Alt+D
     "Ctrl+Alt+D".into()
 }
 
-fn default_workbench_shortcut() -> String {
+pub(crate) fn default_workbench_shortcut() -> String {
     // 与桌面整理（Ctrl+Alt+Space）、翻译（Ctrl+Alt+D）错开，且 Ctrl+Alt+W 很少被占用
     "Ctrl+Alt+W".into()
 }
 
-fn default_calculator_shortcut() -> String {
+pub(crate) fn default_calculator_shortcut() -> String {
     // C = Calculator；仍与其余四个槽位错开（Space / D / W）
     "Ctrl+Alt+C".into()
+}
+
+pub(crate) fn default_task_manager_shortcut() -> String {
+    // 默认不占用快捷键：用户装完 Argus 后自己在「下载中心」或「设置 → 系统」里录
+    String::new()
 }
 
 impl Default for AppSettings {
@@ -423,6 +517,8 @@ impl Default for AppSettings {
             translate_shortcut: default_translate_shortcut(),
             workbench_shortcut: default_workbench_shortcut(),
             calculator_shortcut: default_calculator_shortcut(),
+            task_manager_shortcut: default_task_manager_shortcut(),
+            taskbar_shortcut: String::new(),
         }
     }
 }
@@ -471,6 +567,26 @@ pub fn load_app_settings(app: &tauri::AppHandle) -> AppSettings {
         .map(|mut s| {
             s.theme = normalize_theme(&s.theme);
             remember_theme(&s.theme);
+            // 迁移：格子外观从「雾白玻璃」改成「纯黑不透明卡片」，
+            // 旧默认不透明度 85 统一抬到 100；用户手动调过的其它值保留。
+            if (s.cell_look.alpha - 85.0).abs() < 0.5 {
+                s.cell_look.alpha = 100.0;
+                if let Ok(path) = app_settings_path(app) {
+                    if let Ok(text) = serde_json::to_string_pretty(&s) {
+                        let _ = std::fs::write(path, text);
+                    }
+                }
+            }
+            // 迁移：旧版本默认给任务管理器填了 Ctrl+Alt+M，现在改为默认空。
+            // 只在值恰好等于旧默认值时清掉，用户手动录过的其它组合不受影响。
+            if s.task_manager_shortcut == "Ctrl+Alt+M" {
+                s.task_manager_shortcut.clear();
+                if let Ok(path) = app_settings_path(app) {
+                    if let Ok(text) = serde_json::to_string_pretty(&s) {
+                        let _ = std::fs::write(path, text);
+                    }
+                }
+            }
             s
         })
         .unwrap_or_else(|| {

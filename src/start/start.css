@@ -273,3 +273,83 @@ body { font-family: 'MiSans', 'Segoe UI Variable Text', 'Microsoft YaHei', sans-
 }
 .pw-row:hover { background: rgba(255, 255, 255, 0.24); }
 .pw-glyph { width: 20px; text-align: center; color: #fff; font-size: 15px; }
+
+/* ---- 未安装的占位项（例如还没装 Argus 的「任务管理器」） ---- */
+.st-icon { position: relative; }
+/* 右上角一个小下载角标：一眼看出「没装」 */
+.st-notinst {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dlg-accent);
+  box-shadow: 0 0 0 1.5px rgba(10, 11, 14, 0.55);
+}
+
+/* 盖在主面板上的安装引导（不新开窗口，这个窗本身就是个小面板） */
+.start-install {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 40px;
+  text-align: center;
+  background: var(--dlg-surface-solid);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  animation: atm-fade-in 160ms var(--atm-out) both;
+}
+.si-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+.si-icon img { width: 100%; height: 100%; object-fit: contain; }
+.si-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--dlg-fg);
+}
+.si-desc {
+  max-width: 380px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--dlg-fg-2);
+}
+.si-actions {
+  margin-top: 4px;
+  display: flex;
+  gap: 10px;
+}
+.si-btn {
+  height: 30px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--dlg-border);
+  background: transparent;
+  color: var(--dlg-fg);
+  font-size: 12.5px;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background 130ms var(--atm-out),
+    border-color 130ms var(--atm-out);
+}
+.si-btn.ghost:hover { background: var(--dlg-row); }
+.si-btn.primary {
+  border-color: transparent;
+  background: var(--dlg-accent);
+  color: #1a1207;
+  font-weight: 600;
+}
+.si-btn.primary:hover { filter: brightness(1.06); }

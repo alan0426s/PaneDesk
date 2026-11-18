@@ -18,19 +18,22 @@ body,
 
 .cell {
   /* 外观可调（设置 → 桌面格子 → 外观，由 cell_set_style 下发） */
-  --cell-radius: 16px;
-  --cell-alpha: 0.85;
-  --cell-blur: 24px;
-  /* 统一黑色透明玻璃：玻璃基色 + 前景令牌都在本作用域钉死，
-     亮色主题下也不会变成白玻璃/深色字 */
-  --dlg-glass-rgb: 8, 10, 16;
+  --cell-radius: 22px;
+  --cell-alpha: 1;
+  --cell-blur: 0px;
+  /* ── 纯黑不透明（用户要求）──
+     原先的 Vision 雾白玻璃整体换掉：卡片是**纯黑实底**，不做背景模糊，
+     前景整套翻成白字。不透明度滑到 0 仍是「完全透明模式」（见 .cell.clear）。 */
+  --dlg-glass-rgb: 0, 0, 0;
   --dlg-fg: rgba(255, 255, 255, 0.94);
-  --dlg-fg-2: rgba(255, 255, 255, 0.7);
-  --dlg-fg-3: rgba(255, 255, 255, 0.42);
-  --dlg-border: rgba(255, 255, 255, 0.12);
-  --dlg-field: rgba(255, 255, 255, 0.06);
+  --dlg-fg-2: rgba(255, 255, 255, 0.66);
+  --dlg-fg-3: rgba(255, 255, 255, 0.44);
+  --dlg-border: rgba(255, 255, 255, 0.10);
+  --dlg-field: rgba(255, 255, 255, 0.07);
   --dlg-row: rgba(255, 255, 255, 0.06);
-  --dlg-row-hover: rgba(255, 255, 255, 0.12);
+  --dlg-row-hover: rgba(255, 255, 255, 0.13);
+  --dlg-track: rgba(255, 255, 255, 0.16);
+  --dlg-inset-ring: rgba(255, 255, 255, 0.08);
   position: fixed;
   /* 不贴窗口边：留出一圈给外投影，否则阴影会被窗口边界切掉 */
   inset: var(--cell-gutter);
@@ -38,39 +41,32 @@ body,
   flex-direction: column;
   padding: 10px 12px 12px;
   box-sizing: border-box;
-  background:
-    /* 黑色透明玻璃：所有黑面都用 --cell-alpha 做整体倍率，
-       0 = 完全透明（只留描边），100 = 最实。
-       顶部一点冷白高光 + 左上极淡蓝色反光，避免纯黑死板。 */
-    radial-gradient(
-      120% 90% at 50% -18%,
-      rgba(255, 255, 255, calc(var(--cell-alpha, 0.85) * 0.07)),
-      rgba(255, 255, 255, 0) 58%
-    ),
-    radial-gradient(
-      120% 55% at 12% 0%,
-      rgba(126, 158, 226, calc(var(--cell-alpha, 0.85) * 0.1)),
-      rgba(126, 158, 226, 0) 62%
-    ),
-    linear-gradient(
-      180deg,
-      rgba(9, 11, 18, calc(var(--cell-alpha, 0.85) * 0.6)),
-      rgba(5, 7, 12, calc(var(--cell-alpha, 0.85) * 0.82))
-    );
-  -webkit-backdrop-filter: blur(var(--cell-blur)) saturate(150%);
-  backdrop-filter: blur(var(--cell-blur)) saturate(150%);
+  isolation: isolate;
+  /* 纯黑实底；不做 backdrop-filter（不透明的底上模糊没有意义，还白烧 GPU） */
+  background: rgb(0 0 0 / var(--cell-alpha));
+  border: 1px solid rgba(255, 255, 255, 0.10);
   border-radius: var(--cell-radius);
-  /* 1px 冷白细描边 + 内侧漫光 + short 档外投影（窗口留白 14px 放得下） */
+  /* 只留一条极细的顶部亮线表示卡片边界 + 柔和黑影，其余高光全部撤掉 */
   box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    inset 0 0 26px rgba(0, 0, 0, 0.2),
-    var(--dlg-shadow-short);
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 6px 16px rgba(0, 0, 0, 0.32),
+    0 2px 6px rgba(0, 0, 0, 0.22);
   color: var(--dlg-fg);
   font-family: 'Microsoft YaHei UI Light', 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
   overflow: hidden;
   cursor: default;
   user-select: none;
+}
+
+/* 黑卡表面一点极淡的顶部反光，避免纯 #000 死板（不参与命中，不吃事件） */
+.cell::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(ellipse 90% 40% at 50% -12%, rgba(255, 255, 255, 0.055), transparent 74%);
 }
 
 /* ---- 完全透明（不透明度 0）----
@@ -84,6 +80,14 @@ body,
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   box-shadow: none;
+  border-color: transparent;
+}
+
+.cell.clear::before {
+  display: none;
+}
+
+.cell.clear {
 
   --dlg-fg: rgba(255, 255, 255, 0.96);
   --dlg-fg-2: rgba(255, 255, 255, 0.72);
@@ -725,3 +729,117 @@ body,
 .grip:hover {
   opacity: 0.7;
 }
+
+/* ---- 新增组件（倒数日 / 一周天气 / 相册） ---- */
+.c-widget {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 新组件：头部不显示类型名，只留右上角「⋯」；标题由组件内容自己画 */
+.cell-head.bare-head {
+  justify-content: flex-end;
+  min-height: 18px;
+}
+
+/* 新组件：头部不显示类型名，只留右上角「⋯」；标题由组件内容自己画 */
+.cell-head.bare-head {
+  justify-content: flex-end;
+  min-height: 18px;
+}
+
+/* 图片磁贴：铺满小方块显示缩略图，而不是被 contain 缩成一条 */
+.tile-img.is-photo {
+  object-fit: cover;
+  border-radius: 7px;
+}
+
+/* ───────────────────────────────────────────────────────────
+   天气 / 相册：无外壳模式（frameless）
+   这两个组件自己就是完整画面，外面不要再套卡片底。
+   窗口 == 可见卡片（不留 GUTTER），内容矩形与配置尺寸严格一致。
+   拖拽条与 ⋯ 菜单浮在卡片内部顶端，平时隐藏，指针进入才出现。
+   ─────────────────────────────────────────────────────────── */
+.cell.frameless {
+  /* 窗口 == 卡片，拖拽条浮在卡片内部顶端 */
+  inset: 0;
+  padding: 0;
+  overflow: hidden;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.cell.frameless::before { display: none; }
+
+.cell.frameless .cell-drag {
+  position: absolute;
+  z-index: 30;
+  /* 卡片内部顶端居中：不占内容高度，也不压住画面主体 */
+  top: 0;
+  left: 50%;
+  width: 64px;
+  height: 14px;
+  /* 基础样式里为了贴住卡片内边距给了 -6px 上外边距，这里绝对定位必须清零 */
+  margin: 0;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transition: opacity .18s ease;
+}
+.cell.frameless .cell-drag i {
+  width: 34px;
+  height: 3px;
+  background: rgba(255, 255, 255, .88);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .55);
+  opacity: .9;
+}
+.cell.frameless:hover .cell-drag,
+.cell.frameless .cell-drag:active { opacity: 1; }
+.cell.frameless .cell-drag:hover i,
+.cell.frameless .cell-drag:active i { width: 46px; opacity: 1; }
+
+.cell.frameless .cell-head {
+  position: absolute;
+  z-index: 30;
+  /* 往卡片里收一点，别骑在圆角上（26px 圆角，9px 处已在弧内） */
+  top: 9px;
+  right: 9px;
+  margin: 0;
+  min-height: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .18s ease;
+}
+.cell.frameless:hover .cell-head,
+.cell.frameless .cell-head:focus-within { opacity: 1; pointer-events: auto; }
+/* 三点只留字形：不加底板、不加描边、不加模糊，靠白色 + 轻投影在任何壁纸上都能看清 */
+.cell.frameless .head-menu {
+  width: 22px;
+  height: 22px;
+  border-radius: 8px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, .78);
+  font-size: 13px;
+  letter-spacing: 1px;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .65);
+}
+
+
+.cell.frameless .head-menu:hover,
+.cell.frameless .head-menu.on {
+  background: transparent;
+  color: #fff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, .8);
+}
+

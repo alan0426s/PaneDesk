@@ -1,10 +1,173 @@
 export type Tile =
+  /** 开始菜单按钮（内置，Dock 最左那三个之一） */
+  | { kind: 'start' }
   | { kind: 'launcher' }
+  /** 内置计算器（打开 Windows 自带计算器） */
+  | { kind: 'calculator' }
   | { kind: 'thispc' }
   | { kind: 'desktopicons' }
   | { kind: 'app' | 'file' | 'folder'; name: string; target: string }
   /** 网站磁贴：target 是 http/https 链接；browser 为浏览器 exe 路径时用它打开，缺省用系统默认 */
   | { kind: 'web'; name: string; target: string; browser?: string }
+
+/**
+ * Dock 栏左侧的三个**内置图标**：开始 / 桌面整理 / 计算器。
+ *
+ * 它们和其它磁贴放在同一个 `tiles` 数组里（所以可以靠拖动调顺序），
+ * 但规则不同：**只能隐藏，不能删除**（删除后没有入口再加回来）。
+ * 具体见 `UNDELETABLE_TILE_KINDS` / `settings.hiddenFixed`。
+ */
+export const FIXED_TILE_KINDS = ['start', 'launcher', 'calculator'] as const
+
+export type FixedTileKind = (typeof FIXED_TILE_KINDS)[number]
+
+/** 内置图标的显示名（自定义 name 不生效：它们是固定入口） */
+export const FIXED_TILE_LABELS: Record<FixedTileKind, string> = {
+  start: '开始',
+  launcher: '桌面整理',
+  calculator: '计算器',
+}
+
+/** 不可删除（只能隐藏）的磁贴类型 */
+export const UNDELETABLE_TILE_KINDS: string[] = [...FIXED_TILE_KINDS]
+
+export function isFixedTile(t: Tile | null | undefined): boolean {
+  return !!t && (FIXED_TILE_KINDS as readonly string[]).includes(t.kind)
+}
+
+export function isUndeletableTile(t: Tile | null | undefined): boolean {
+  return !!t && UNDELETABLE_TILE_KINDS.includes(t.kind)
+}
+
+/** 路径归一：小写 + 反斜杠统一 + 去尾斜杠 + 剥 `\\?\` 前缀（判重口径，前后端一致） */
+export function normTilePath(p: string): string {
+  let s = (p || '').trim().replace(/\//g, '\\')
+  if (s.startsWith('\\\\?\\')) s = s.slice(4)
+  while (s.length > 1 && s.endsWith('\\')) s = s.slice(0, -1)
+  return s.toLowerCase()
+}
+
+/**
+ * 磁贴判重口径。
+ *
+ * 有 target 的一律按**规范化路径**判重（kind 不参与：同一个 exe 被拖一次
+ * 记成 app、拖一次记成 file 也不该出现两个）；网站按规范化 URL；内置图标按 kind。
+ */
+export function tileIdentity(t: Tile): string {
+  if (t.kind === 'web') return `web:${(normalizeUrl(t.target) ?? t.target).toLowerCase()}`
+  if ('target' in t && t.target) return `path:${normTilePath(t.target)}`
+  return `kind:${t.kind}`
+}
+
+/** 拖动 / 拖入时的自动分类：按 kind 分流到三个固定分类（网站等留在未分类） */
+export const AUTO_GROUPS: { id: string; name: string; kinds: string[] }[] = [
+  { id: 'auto-app', name: '应用', kinds: ['app'] },
+  { id: 'auto-folder', name: '文件夹', kinds: ['folder'] },
+  { id: 'auto-file', name: '文件', kinds: ['file'] },
+]
+
+export function autoGroupFor(t: Tile): (typeof AUTO_GROUPS)[number] | null {
+  return AUTO_GROUPS.find((g) => g.kinds.includes(t.kind)) ?? null
+}
+
+/** 按「先固定 id、再同名、最后新建」拿分组；返回下标，-1 表示没找到（新建） */
+function ensureAutoGroup(groups: LauncherGroup[], def: { id: string; name: string }): number {
+  const byId = groups.findIndex((g) => g.id === def.id)
+  if (byId >= 0) return byId
+  const byName = groups.findIndex((g) => g.name === def.name)
+  if (byName >= 0) return byName
+  groups.push({ id: def.id, name: def.name, items: [] })
+  return groups.length - 1
+}
+
+export interface AddTilesResult {
+  /** 因判重被丢掉的数量 */
+  dup: number
+  /** 真正加进去的磁贴 */
+  added: Tile[]
+}
+
+/**
+ * 判重 + 自动分类地往分组里加磁贴（启动台拖入 / 设置页添加共用）。
+ *
+ * `preferGroupId` 有值 = 用户指定了分类（拖到胶囊上 / 正在看的分类），
+ * 否则按 kind 归到 应用 / 文件夹 / 文件 三个固定分类；网站等留在「未分类」。
+ * 直接修改传入的 `groups`（和现有代码风格一致：改完自己 persist）。
+ */
+export function addTilesToGroups(
+  groups: LauncherGroup[],
+  tiles: Tile[],
+  preferGroupId = '',
+): AddTilesResult {
+  const seen = new Set<string>()
+  for (const g of groups) for (const t of g.items) seen.add(tileIdentity(t))
+
+  const fallback =
+    groups.find((g) => g.id === LAUNCHER_DEFAULT_GROUP) ?? groups[0] ?? null
+
+  const out: AddTilesResult = { dup: 0, added: [] }
+  for (const t of tiles) {
+    const id = tileIdentity(t)
+    if (seen.has(id)) {
+      out.dup++
+      continue
+    }
+    seen.add(id)
+    const auto = autoGroupFor(t)
+    let idx = -1
+    if (preferGroupId) idx = groups.findIndex((g) => g.id === preferGroupId)
+    if (idx < 0 && auto) idx = ensureAutoGroup(groups, auto)
+    if (idx < 0) {
+      idx = fallback ? groups.indexOf(fallback) : -1
+      if (idx < 0) {
+        groups.push({ id: LAUNCHER_DEFAULT_GROUP, name: '未分类', items: [] })
+        idx = groups.length - 1
+      }
+    }
+    groups[idx].items.push(t)
+    out.added.push(t)
+  }
+  return out
+}
+
+/**
+ * 一键整理：全局去重（先出现者保留），再把「未分类」里能分流的磁贴
+ * 挪进 应用 / 文件夹 / 文件。**不动用户自建分类**里的内容。
+ */
+export function tidyAutoGroups(groups: LauncherGroup[]): { moved: number; dup: number } {
+  const seen = new Set<string>()
+  let dup = 0
+  for (const g of groups) {
+    const keep: Tile[] = []
+    for (const t of g.items) {
+      const id = tileIdentity(t)
+      if (seen.has(id)) {
+        dup++
+        continue
+      }
+      seen.add(id)
+      keep.push(t)
+    }
+    g.items = keep
+  }
+  const box =
+    groups.find((g) => g.id === LAUNCHER_DEFAULT_GROUP) ?? groups.find((g) => AUTO_GROUPS.every((a) => a.id !== g.id))
+  if (!box) return { moved: 0, dup }
+  const stay: Tile[] = []
+  let moved = 0
+  for (const t of box.items) {
+    const auto = autoGroupFor(t)
+    if (!auto) {
+      stay.push(t)
+      continue
+    }
+    const idx = ensureAutoGroup(groups, auto)
+    groups[idx].items.push(t)
+    moved++
+  }
+  box.items = stay
+  return { moved, dup }
+}
 
 /** 本机已安装的浏览器（Rust list_browsers 的返回） */
 export interface BrowserInfo {
@@ -65,6 +228,16 @@ export interface DockSettings {
   dockAlwaysOnTop?: boolean
   /** 触底滑出：鼠标离开 Dock 后延迟多久开始收起（ms），默认 500 */
   edgeHideDelayMs?: number
+  /** 每块显示器各放一条 Dock（默认关）—— 字段必须存在，否则保存配置会把它冲掉 */
+  dockMultiScreen?: boolean
+  /**
+   * 被隐藏的内置图标（`FIXED_TILE_KINDS` 的子集）。
+   *
+   * 开始 / 桌面整理 / 计算器**只能隐藏不能删除**，隐藏后磁贴仍留在 `tiles` 里
+   * 占着顺序，随时可以在设置页重新显示。**字段必须在类型里声明**，否则
+   * 设置页保存配置时它会被整个丢掉（只回写前端认识的字段）。
+   */
+  hiddenFixed?: string[]
 }
 
 export interface DockConfig {
@@ -104,11 +277,13 @@ export interface LauncherConfig {
 }
 
 export const DEFAULT_DOCK_CONFIG: DockConfig = {
-  tiles: [{ kind: 'launcher' }],
+  // 三个内置图标按「开始 → 桌面整理 → 计算器」排在左侧
+  tiles: [{ kind: 'start' }, { kind: 'launcher' }, { kind: 'calculator' }],
   settings: {
     iconSize: 48, peak: 1.6, spacing: 12, glassTransparency: 84,
     showRunningApps: true, dockHeight: 0, clockColor: '#ffffff',
     mode: 'drag', bottomOffset: 12, dockAlwaysOnTop: false, edgeHideDelayMs: 500,
+    dockMultiScreen: false, hiddenFixed: [],
   },
 }
 

@@ -22,6 +22,8 @@ interface TrayIcon {
   index: number
   uid: number
   order: number
+  /** true = 这一格是 PaneDesk 自己的托盘图标 */
+  selfIcon?: boolean
 }
 
 const icons = ref<TrayIcon[]>([])
@@ -56,6 +58,15 @@ const cols = computed(() => {
   return n <= 8 ? 4 : n <= 10 ? 5 : 6
 })
 
+/**
+ * 面板宽度是**常量**（CSS 里写死 296px）。
+ *
+ * 之前按「列数 × 40 + 间距 + 内边距」算，图标少于 11 个时列数会从 6 掉到 5/4，
+ * 面板跟着变窄 —— 用户看到的就是「两次打开宽度不一样 / 会变形」。
+ * 现在不管几个图标都是同一个宽度，行内图标居中（.tp-row 已有 justify-content: center），
+ * 底部那行文字再长也只在自己那一格里截断。 */
+const CARD_W = 296
+
 /** 按行分组，最后一行才能居中（Atrium CellRect, tray_panel.cpp:53-61） */
 const rows = computed(() => {
   const out: { start: number; items: TrayIcon[] }[] = []
@@ -66,9 +77,19 @@ const rows = computed(() => {
   return out
 })
 
+/** 未裁剪的完整名字（给 title 提示用） */
+const labelFull = computed(() => {
+  if (hoverIdx.value >= 0 && hoverIdx.value < icons.value.length) {
+    return title(icons.value[hoverIdx.value].tip) || '托盘图标'
+  }
+  return ''
+})
+
 const label = computed(() => {
   if (errorText.value) return errorText.value
   if (hoverIdx.value >= 0 && hoverIdx.value < icons.value.length) {
+    // 不按字符数截：CSS 已按 116px 硬上限 + 省略号处理，
+    // 按字符截会把 "Clash Verge 2.5.10" 这种版本号切掉
     return title(icons.value[hoverIdx.value].tip) || '托盘图标'
   }
   if (!icons.value.length) {
@@ -104,6 +125,20 @@ async function onClick(t: TrayIcon, i: number, right: boolean, e: MouseEvent) {
   ripple.value = { i, x: e.clientX - cell.left, y: e.clientY - cell.top }
   window.clearTimeout(rippleTimer)
   rippleTimer = window.setTimeout(() => (ripple.value = null), 520)
+  // 按下态一定要在这里清掉：点击后窗口马上隐藏，pointerup 常常收不到，
+  // pressedIdx 会一直留着 → 下次打开那个格子还是「被选中」的高亮。
+  pressedIdx.value = -1
+  // PaneDesk 自己的图标：转发给 Explorer 只是让它再触发一次系统点击，
+  // 设置窗不一定抢得到前台，还会被别的窗口压住一部分 → 直接在应用内提到最前。
+  if (t.selfIcon && !right) {
+    try {
+      await invoke('show_main_window')
+    } catch (err) {
+      console.error('[tray] show_main_window failed', err)
+    }
+    close()
+    return
+  }
   try {
     await invoke('tray_click', { icon: t, right })
   } catch (err) {
@@ -125,6 +160,8 @@ onMounted(async () => {
     unShown = await winListen('tray-shown', () => {
       leaving.value = false
       hoverIdx.value = -1
+      // 同样要清按下/涟漪：窗口是隐藏而不是销毁，上次点击的状态会留在 DOM 上
+      pressedIdx.value = -1
       ripple.value = null
       void load()
     })
@@ -145,7 +182,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="tp-stage" @pointerleave="hoverIdx = -1">
+  <div class="tp-stage" :style="{ '--card-w': `${CARD_W}px` }" @pointerleave="hoverIdx = -1">
     <div class="tp-card atm-panel" :class="{ 'is-leaving': leaving }">
       <div class="tp-grid">
         <div v-if="!icons.length" class="tp-empty">{{ label }}</div>
@@ -167,6 +204,8 @@ onUnmounted(() => {
             @pointerenter="hoverIdx = row.start + k"
             @pointerdown="pressedIdx = row.start + k"
             @pointerup="pressedIdx = -1"
+            @pointerleave="pressedIdx = -1"
+            @pointercancel="pressedIdx = -1"
             @click="onClick(t, row.start + k, false, $event)"
             @contextmenu.prevent="onClick(t, row.start + k, true, $event)"
           >
@@ -180,7 +219,12 @@ onUnmounted(() => {
 
       <div class="tp-divider"></div>
       <div class="tp-foot">
-        <span class="tp-name">{{ label }}</span>
+        <!-- title 存完整名字：被截断时悬停能看到全称 -->
+        <span
+          class="tp-name"
+          :title="labelFull || label"
+          style="width: 116px; max-width: 116px; font-size: 11px"
+        >{{ label }}</span>
         <button class="tp-system" @click="openSystemTray">系统托盘</button>
       </div>
     </div>

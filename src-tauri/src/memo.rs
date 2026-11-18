@@ -963,6 +963,7 @@ pub fn memo_drag_end(app: AppHandle) {
         if let Err(e) = save_store(&app, &store) {
             eprintln!("[memo] drag end save failed: {e}");
         }
+        crate::snap::hide_guides(&app);
         return;
     }
     store.panel.x = cx;
@@ -972,6 +973,7 @@ pub fn memo_drag_end(app: AppHandle) {
     if let Err(e) = save_store(&app, &store) {
         eprintln!("[memo] drag end save failed: {e}");
     }
+    crate::snap::hide_guides(&app);
 }
 
 /// 拖动收起态横条：只沿屏幕顶部左右移动（运行时，不落盘）

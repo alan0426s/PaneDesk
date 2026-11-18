@@ -108,14 +108,22 @@ pub fn hide(app: &AppHandle) {
 /// 在 Dock 上方显示菜单：`cx` 是被右键磁贴中心的窗口内 CSS px，
 /// `top` 是 Dock **面板上沿**的窗口内 CSS px（窗口比面板多一圈阴影留白，两者不同）。
 #[tauri::command]
-pub fn dock_menu_show(app: AppHandle, index: i32, cx: f64, top: f64, items: Vec<MenuEntry>) {
+pub fn dock_menu_show(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    index: i32,
+    cx: f64,
+    top: f64,
+    items: Vec<MenuEntry>,
+) {
+    let dock_label = window.label().to_string();
     let Some(menu) = app.get_webview_window(LABEL) else {
         // 启动时建窗失败过就再补一次，建窗必须离开主线程
         let handle = app.clone();
         std::thread::spawn(move || init(&handle));
         return;
     };
-    let Some(dock) = app.get_webview_window("dock") else {
+    let Some(dock) = app.get_webview_window(&dock_label) else {
         return;
     };
     let scale = dock.scale_factor().unwrap_or(1.0);
@@ -125,7 +133,10 @@ pub fn dock_menu_show(app: AppHandle, index: i32, cx: f64, top: f64, items: Vec<
         .unwrap_or((0.0, 0.0));
 
     let mut x = dx + cx * scale - (MENU_W * scale) / 2.0;
-    if let Some(a) = crate::commands::primary_work_area(&app) {
+    if let Some(a) = crate::commands::work_area_at(
+        &app,
+        crate::commands::dock_monitor_index(&dock_label).unwrap_or(0),
+    ) {
         let left = a.x as f64 + 8.0 * scale;
         let right = a.x as f64 + a.width as f64 - MENU_W * scale - 8.0 * scale;
         x = x.clamp(left.min(right), right.max(left));
@@ -136,7 +147,7 @@ pub fn dock_menu_show(app: AppHandle, index: i32, cx: f64, top: f64, items: Vec<
     let _ = menu.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
 
     if let Ok(mut o) = OWNER.lock() {
-        *o = "dock".to_string();
+        *o = dock_label.clone();
     }
     let data = MenuData {
         index,

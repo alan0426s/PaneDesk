@@ -9,9 +9,11 @@ body { font-family: 'MiSans', 'Segoe UI Variable Text', 'Microsoft YaHei', sans-
 .tp-stage > * { pointer-events: auto; }
 
 .tp-card {
-  width: max-content;
-  min-width: 224px;
-  max-width: 100%;
+  /* 固定宽度（JS 里 CARD_W = 296px 通过 --card-w 传进来）：
+     不随图标数量、更不随底部提示文字变化，任何一次打开都是同一个尺寸 */
+  width: var(--card-w, 296px);
+  min-width: var(--card-w, 296px);
+  max-width: var(--card-w, 296px);
   border-radius: 22px;
   padding: 14px;
   background: var(--dlg-surface);
@@ -57,13 +59,25 @@ body { font-family: 'MiSans', 'Segoe UI Variable Text', 'Microsoft YaHei', sans-
 .tp-icon img { width: 100%; height: 100%; object-fit: contain; }
 
 .tp-divider { height: 1px; margin: 14px 4px 0; background: var(--dlg-border); }
-.tp-foot { height: 24px; margin-top: 14px; display: flex; align-items: center; gap: 10px; }
+.tp-foot {
+  height: 24px; margin-top: 14px;
+  /* 撑满卡片宽度；文字固定 116px 在左，按钮用 margin-left:auto 永远贴右 */
+  display: flex; align-items: center; gap: 10px;
+}
+/* 提示文字固定 116px 靠左，长名字省略号；按钮靠 margin-left:auto 贴右，两者互不影响。 */
 .tp-name {
-  flex: 1; min-width: 0; font-size: 12px; color: var(--dlg-fg-3);
+  /* 固定宽，不参与 flex 伸展（否则会把按钮挤走） */
+  flex: 0 0 auto;
+  width: 116px;
+  min-width: 0;
+  /* 这行提示文字的上限就按截图里红框那么宽（116px），再长直接省略号 */
+  max-width: 116px;
+  /* 字号比正文小一号：这行只是提示，不该跟图标抢视觉重量 */
+  font-size: 11px; color: var(--dlg-fg-3);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px;
 }
 .tp-system {
-  flex: 0 0 auto; height: 24px; padding: 0 10px;
+  flex: 0 0 auto; margin-left: auto; height: 24px; padding: 0 10px;
   border: 1px solid var(--dlg-border); border-radius: 12px;
   background: transparent; color: var(--dlg-fg-2); font-size: 11.5px; cursor: pointer;
   transition: background 115ms var(--atm-out), color 115ms var(--atm-out);

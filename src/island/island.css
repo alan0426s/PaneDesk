@@ -1538,3 +1538,274 @@ ul {
 .memo-edit-wrap > .clip-act {
   align-self: flex-end;
 }
+
+/* ================= 天气页 ================= */
+.wx-regions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  flex-wrap: wrap;
+}
+.wx-region {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--fg-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    background 0.14s var(--atm-out),
+    color 0.14s var(--atm-out),
+    border-color 0.14s var(--atm-out);
+}
+.wx-region:hover {
+  color: var(--fg);
+  background: rgba(255, 255, 255, 0.12);
+}
+.wx-region.on {
+  color: var(--accent-2);
+  background: var(--accent-soft);
+  border-color: rgba(232, 181, 109, 0.35);
+}
+.wx-refresh {
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-3);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.wx-refresh:hover {
+  color: var(--fg);
+  background: rgba(255, 255, 255, 0.1);
+}
+/* 请求期间转圈：点一下就有反馈，不用等数据回来才知道点到了 */
+.wx-refresh.loading {
+  color: var(--accent-2);
+  border-color: rgba(232, 181, 109, 0.35);
+  cursor: default;
+  animation: wx-spin 0.9s linear infinite;
+}
+@keyframes wx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.island.light .wx-region,
+.island.light .wx-refresh {
+  background: rgba(20, 20, 30, 0.05);
+}
+
+/* ---- 今日详情：官方天气图标 + 温度 ---- */
+.wx-hero {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 16px 10px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.085), rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--line);
+}
+.island.light .wx-hero {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.9), rgba(240, 242, 248, 0.6));
+}
+.wx-hero-icon {
+  flex: none;
+  width: 62px;
+  height: 62px;
+  object-fit: contain;
+  /* 官方图标是 40×40 的位图，放大后稍微柔化一点更贴玻璃 */
+  image-rendering: auto;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.22));
+}
+.wx-hero-ph {
+  display: grid;
+  place-items: center;
+  color: var(--fg-3);
+  font-size: 22px;
+}
+.wx-hero-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.wx-hero-temp {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 34px;
+  font-weight: 300;
+  line-height: 1.05;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -1px;
+}
+.wx-hero-text {
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--fg-2);
+}
+.wx-hero-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--fg-2);
+}
+.wx-range {
+  color: var(--accent-2);
+  font-variant-numeric: tabular-nums;
+}
+.wx-hero-meta {
+  display: flex;
+  gap: 10px;
+  font-size: 10.5px;
+  color: var(--fg-3);
+}
+
+/* ---- 后 3 天：一行一天，点开看详情 ---- */
+.wx-days {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-height: 0;
+  /* 展开某一天时内容会略微超过一屏：保留滚动能力，但不画那条竖滚动条 */
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.wx-days::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+.wx-day {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.045);
+  font: inherit;
+  font-size: 12px;
+  color: var(--fg-2);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    background 0.14s var(--atm-out),
+    border-color 0.14s var(--atm-out);
+}
+.island.light .wx-day {
+  background: rgba(20, 20, 30, 0.04);
+}
+.wx-day:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.wx-day.open {
+  border-color: rgba(232, 181, 109, 0.32);
+  background: var(--accent-soft);
+}
+.wd-label {
+  flex: none;
+  width: 34px;
+  color: var(--fg);
+}
+.wd-date {
+  flex: none;
+  width: 46px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+.wd-icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+.wd-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wd-temp {
+  flex: none;
+  display: flex;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+}
+.wd-temp b {
+  color: var(--fg);
+  font-weight: 600;
+}
+.wd-temp i {
+  color: var(--fg-3);
+  font-style: normal;
+}
+
+/* 点开后展开的详情 */
+.wx-detail {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 14px;
+  margin: 2px 0 2px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px dashed var(--line);
+  font-size: 11.5px;
+  color: var(--fg-2);
+}
+.island.light .wx-detail {
+  background: rgba(20, 20, 30, 0.03);
+}
+.wx-detail em {
+  margin-right: 6px;
+  font-style: normal;
+  color: var(--fg-3);
+}
+
+.wx-updated {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--fg-3);
+  text-align: right;
+}
+.wx-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+}
+.wx-goto {
+  height: 30px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(232, 181, 109, 0.35);
+  background: var(--accent-soft);
+  color: var(--accent-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}

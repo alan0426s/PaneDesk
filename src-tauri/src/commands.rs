@@ -199,52 +199,87 @@ pub fn save_dock_config(
     config: crate::config::DockConfig,
 ) -> Result<(), String> {
     crate::config::save(&app, &config)?;
-    // 模式 / 底部距离改了要立刻重新摆位（守护线程下一轮会切层级）
-    apply_dock_window(&app);
+    // 模式 / 底部距离 / 「副屏也显示 Dock」改了要立刻生效：
+    // sync_docks 负责建/删 dock1…，再把现有的每条按自己那块屏重摆一遍
+    // （守护线程下一轮会切层级）。
+    crate::sync_docks(&app);
     if let Err(e) = app.emit("dock-config-changed", ()) {
         eprintln!("[config] emit dock-config-changed failed: {e}");
     }
     Ok(())
 }
 
-/// 触底滑出模式：守护线程当前是否希望 Dock 可见（收起动画结束后前端来问）
-pub static EDGE_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 触底滑出模式：**每条 Dock 各自**是否希望可见（收起动画结束后前端来问）。
+///
+/// 原来只有一个全局裸 bool：多屏后副屏收起动画播完时，主屏刚好触底就会把
+/// 副屏那条「想显示」认成自己的 → 副屏永远收不起来。改成按窗口 label 分开记。
+static EDGE_WANTED: LazyLock<Mutex<std::collections::HashMap<String, bool>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 /// 正在被用户拖动（按住拖拽带）。拖动中原生拖动循环会吞掉 WebView 的 pointerup，
-/// 所以由守护线程用 `GetAsyncKeyState` 兜底解除，见 main.rs。
-pub static EDGE_DRAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 所以由守护线程用 `GetAsyncKeyState` 兜底解除，见 main.rs。同样按 label 分开。
+static EDGE_DRAG: LazyLock<Mutex<std::collections::HashMap<String, bool>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
-/// 前端播完收起动画才调：期间鼠标若又回到底部，守护线程已把 EDGE_WANTED 置回 true，
+fn flag_get(map: &Mutex<std::collections::HashMap<String, bool>>, label: &str) -> bool {
+    map.lock().map(|m| *m.get(label).unwrap_or(&false)).unwrap_or(false)
+}
+
+fn flag_set(map: &Mutex<std::collections::HashMap<String, bool>>, label: &str, v: bool) {
+    if let Ok(mut m) = map.lock() {
+        m.insert(label.to_string(), v);
+    }
+}
+
+pub fn edge_wanted(label: &str) -> bool {
+    flag_get(&EDGE_WANTED, label)
+}
+
+pub fn set_edge_wanted(label: &str, v: bool) {
+    flag_set(&EDGE_WANTED, label, v);
+}
+
+pub fn edge_drag(label: &str) -> bool {
+    flag_get(&EDGE_DRAG, label)
+}
+
+pub fn set_edge_drag(label: &str, v: bool) {
+    flag_set(&EDGE_DRAG, label, v);
+}
+
+/// 前端播完收起动画才调：期间鼠标若又回到底部，守护线程已把「想显示」置回 true，
 /// 这时就不 hide，避免闪一下。
 ///
 /// **必须再校验一次模式**：切到拖拽模式时前端那个 220ms 定时器可能刚好在途，
 /// 要是不看模式就 hide，会出现「切到拖拽模式 Dock 直接没了」。
+///
+/// `window` 由 Tauri 注入 = 发起调用的那条 Dock：写死 "dock" 会让副屏永远藏着。
 #[tauri::command]
-pub fn dock_edge_hide_done(app: tauri::AppHandle) {
+pub fn dock_edge_hide_done(app: tauri::AppHandle, window: tauri::WebviewWindow) {
     if crate::config::load(&app)
         .map(|c| c.settings.mode != "edge")
         .unwrap_or(true)
     {
         return;
     }
-    if !EDGE_WANTED.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Some(w) = app.get_webview_window("dock") {
-            let _ = w.hide();
-        }
+    let label = window.label().to_string();
+    if !edge_wanted(&label) {
+        let _ = window.hide();
+        eprintln!("[dock:{label}] edge_hide_done → 已收起");
     }
 }
 
 /// 开始拖动 Dock：触底滑出模式下拖动期间禁止收起
 /// （拖动时鼠标会短暂离开窗口矩形，不禁止的话面板会在手心里消失）。
 #[tauri::command]
-pub fn dock_drag_begin() {
-    EDGE_DRAG.store(true, std::sync::atomic::Ordering::Relaxed);
+pub fn dock_drag_begin(window: tauri::WebviewWindow) {
+    set_edge_drag(window.label(), true);
 }
 
 /// 结束拖动：原生拖动循环结束、位置已落盘后调用。
 #[tauri::command]
-pub fn dock_drag_end() {
-    EDGE_DRAG.store(false, std::sync::atomic::Ordering::Relaxed);
+pub fn dock_drag_end(window: tauri::WebviewWindow) {
+    set_edge_drag(window.label(), false);
 }
 
 /// 带参数的 ShellExecuteW（`explorer.exe shell:AppsFolder\<AUMID>` 用）
@@ -629,7 +664,7 @@ pub fn sync_remove_tiles(app: &tauri::AppHandle, paths: &[String]) -> usize {
         let n = before - cfg.tiles.len();
         if n > 0 && crate::config::save(app, &cfg).is_ok() {
             removed += n;
-            apply_dock_window(app); // 少一个图标，窗口宽度要重算
+            apply_all_docks(app); // 少一个图标，窗口宽度要重算（每条 Dock 都要重算）
             let _ = app.emit("dock-config-changed", ());
         }
     }
@@ -771,13 +806,22 @@ pub fn save_launcher_config(
 }
 
 #[tauri::command]
-pub fn toggle_launcher(app: AppHandle) -> Result<(), String> {
-    toggle_launcher_window(&app);
+pub fn toggle_launcher(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    // 多屏：点哪条 Dock 的「桌面整理」，就在那块屏的正中弹出
+    let idx = dock_monitor_index(window.label()).unwrap_or(0);
+    toggle_launcher_window_at(&app, idx);
     Ok(())
 }
 
-/// 开关桌面整理面板（命令 / 托盘 / 全局快捷键三处共用）。
+/// 开关桌面整理面板（托盘 / 全局快捷键走这条：按光标所在屏摆）。
 pub fn toggle_launcher_window(app: &AppHandle) {
+    let idx = dock_monitor_index(&dock_label_at_cursor(app)).unwrap_or(0);
+    toggle_launcher_window_at(app, idx);
+}
+
+/// 开关桌面整理面板，并指定它落在哪块显示器上
+/// （多屏时点哪条 Dock 的「桌面整理」，就在那块屏正中弹出）。
+pub fn toggle_launcher_window_at(app: &AppHandle, monitor: usize) {
     use tauri::Manager;
     let Some(w) = app.get_webview_window("launcher") else {
         return;
@@ -790,7 +834,7 @@ pub fn toggle_launcher_window(app: &AppHandle) {
     } else {
         // 先把窗口尺寸/位置按屏幕比例校准（截屏要拍最终面板所在的位置），
         // 再趁窗口还隐藏着截图 —— 显示后截图会把面板自己拍进去
-        crate::place_launcher_window(app, false);
+        crate::place_launcher_window_on(app, monitor, false);
         crate::backdrop::capture_launcher(app);
         let _ = w.show();
         let _ = w.set_focus();
@@ -809,16 +853,21 @@ pub enum HotkeyAction {
     Translate,
     Workbench,
     Calculator,
+    TaskManager,
+    /// 开关系统任务栏（第 7 槽位）
+    Taskbar,
 }
 
 /// 槽位顺序**固定**：配置读取、注册、分发都按这个下标走，加新槽位只改这里。
-const SLOT_COUNT: usize = 5;
+const SLOT_COUNT: usize = 7;
 const SLOT_NAMES: [&str; SLOT_COUNT] = [
     "开关桌面整理",
     "显示 / 隐藏桌面图标",
     "翻译",
     "打开工作台",
     "打开计算器",
+    "打开任务管理器",
+    "开关系统任务栏",
 ];
 /// 日志用的英文键名（顺序同上）
 const SLOT_KEYS: [&str; SLOT_COUNT] = [
@@ -827,10 +876,13 @@ const SLOT_KEYS: [&str; SLOT_COUNT] = [
     "translate",
     "workbench",
     "calculator",
+    "task manager",
+    "taskbar",
 ];
 
-/// 五个槽位：桌面整理、桌面图标、翻译、工作台、计算器。`Shortcut` 是 Copy 的
-/// 解析结果，事件回调里直接按值比对（id 由 mods + key 决定，同一组合键结果相等）。
+/// 七个槽位：桌面整理、桌面图标、翻译、工作台、计算器、任务管理器、系统任务栏。
+/// `Shortcut` 是 Copy 的解析结果，事件回调里直接按值比对（id 由 mods + key 决定，
+/// 同一组合键结果相等）。
 static HOTKEYS: LazyLock<Mutex<[Option<Shortcut>; SLOT_COUNT]>> =
     LazyLock::new(|| Mutex::new([None; SLOT_COUNT]));
 
@@ -844,10 +896,10 @@ fn parse_accel(accel: &str) -> Result<Option<Shortcut>, String> {
         .map_err(|e| format!("快捷键「{s}」格式不正确：{e}"))
 }
 
-/// 当前配置里的五个加速键，顺序同 `SLOT_NAMES`。
+/// 当前配置里的七个加速键，顺序同 `SLOT_NAMES`。
 fn current_accels(app: &AppHandle) -> [String; SLOT_COUNT] {
     let settings = crate::config::load_app_settings(app);
-    // 桌面整理的键存在 launcher.config.json 里，其余四个在 app.settings.json
+    // 桌面整理的键存在 launcher.config.json 里，其余五个在 app.settings.json
     let launcher = crate::config::load_launcher(app)
         .map(|c| c.shortcut)
         .unwrap_or_default();
@@ -857,14 +909,16 @@ fn current_accels(app: &AppHandle) -> [String; SLOT_COUNT] {
         settings.translate_shortcut,
         settings.workbench_shortcut,
         settings.calculator_shortcut,
+        settings.task_manager_shortcut,
+        settings.taskbar_shortcut,
     ]
 }
 
-/// 全量重注册五个槽位。
+/// 全量重注册所有槽位。
 ///
 /// Windows 的 `RegisterHotKey` 没有「换一个键但保留其他键」的批量接口，
 /// 插件这边省事的做法是 `unregister_all` 再逐个注册 —— 所以一次变更必须
-/// 把五个槽位都带上，否则其他键会被静默注销。
+/// 把其余槽位都带上，否则其他键会被静默注销。
 /// 返回按 `SLOT_NAMES` 顺序的错误，`None` = 该槽位正常。
 fn apply_all(app: &AppHandle, accels: &[String; SLOT_COUNT]) -> [Option<String>; SLOT_COUNT] {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
@@ -935,7 +989,9 @@ fn save_slot(app: &AppHandle, slot: usize, value: &str) -> Result<(), String> {
         1 => s.desktop_icons_shortcut = value.to_string(),
         2 => s.translate_shortcut = value.to_string(),
         3 => s.workbench_shortcut = value.to_string(),
-        _ => s.calculator_shortcut = value.to_string(),
+        4 => s.calculator_shortcut = value.to_string(),
+        5 => s.task_manager_shortcut = value.to_string(),
+        _ => s.taskbar_shortcut = value.to_string(),
     }
     crate::config::save_app_settings(app, &s)
 }
@@ -986,7 +1042,9 @@ pub fn hotkey_action(shortcut: &Shortcut) -> Option<HotkeyAction> {
         1 => HotkeyAction::DesktopIcons,
         2 => HotkeyAction::Translate,
         3 => HotkeyAction::Workbench,
-        _ => HotkeyAction::Calculator,
+        4 => HotkeyAction::Calculator,
+        5 => HotkeyAction::TaskManager,
+        _ => HotkeyAction::Taskbar,
     })
 }
 
@@ -1012,6 +1070,30 @@ pub fn set_workbench_shortcut(app: AppHandle, shortcut: String) -> Result<(), St
 #[tauri::command]
 pub fn set_calculator_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
     set_slot(&app, 4, &shortcut)
+}
+
+/// 保存「打开任务管理器」的全局快捷键。空串 = 清除。
+#[tauri::command]
+pub fn set_task_manager_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+    set_slot(&app, 5, &shortcut)
+}
+
+/// 保存「开关系统任务栏」的全局快捷键。空串 = 清除。
+#[tauri::command]
+pub fn set_taskbar_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+    set_slot(&app, 6, &shortcut)
+}
+
+/// 任务管理器快捷键是否真的注册上了（未配置视为正常）。
+#[tauri::command]
+pub fn task_manager_shortcut_active(app: AppHandle) -> Result<bool, String> {
+    shortcut_active(app, 5)
+}
+
+/// 系统任务栏快捷键是否真的注册上了（未配置视为正常）。
+#[tauri::command]
+pub fn taskbar_shortcut_active(app: AppHandle) -> Result<bool, String> {
+    shortcut_active(app, 6)
 }
 
 #[tauri::command]
@@ -1060,6 +1142,62 @@ fn shortcut_active(app: AppHandle, slot: usize) -> Result<bool, String> {
         return Ok(true);
     }
     Ok(app.global_shortcut().is_registered(accel.as_str()))
+}
+
+/// 「快捷键管理」页的一行。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortcutInfo {
+    /// 槽位下标（0..SLOT_COUNT），改键时按它回传
+    pub slot: i64,
+    pub name: String,
+    pub accel: String,
+    /// 配了键但注册失败（被系统 / 别的程序占用）
+    pub active: bool,
+    pub default_accel: String,
+}
+
+/// 一次性读全部槽位：设置页的「快捷键管理」用它渲染一张总表。
+///
+/// 为什么要一个总表命令：七枚键分散在 `launcher.config.json` 与
+/// `app.settings.json` 两处，前端各拼各的很容易漏（也容易和 `apply_all`
+/// 的全量重注册规则脱节）。这里按 `SLOT_NAMES` 的顺序统一给出。
+#[tauri::command]
+pub fn all_shortcuts(app: AppHandle) -> Vec<ShortcutInfo> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let accels = current_accels(&app);
+    let defaults = [
+        crate::config::default_shortcut(),
+        String::new(),
+        crate::config::default_translate_shortcut(),
+        crate::config::default_workbench_shortcut(),
+        crate::config::default_calculator_shortcut(),
+        crate::config::default_task_manager_shortcut(),
+        String::new(),
+    ];
+    let gs = app.global_shortcut();
+    (0..SLOT_COUNT)
+        .map(|i| {
+            let accel = accels[i].clone();
+            let active = accel.trim().is_empty() || gs.is_registered(accel.trim());
+            ShortcutInfo {
+                slot: i as i64,
+                name: SLOT_NAMES[i].to_string(),
+                accel,
+                active,
+                default_accel: defaults[i].clone(),
+            }
+        })
+        .collect()
+}
+
+/// 按槽位改键（-1 / 超界直接报错）。空串 = 清除。
+#[tauri::command]
+pub fn set_shortcut_slot(app: AppHandle, slot: i64, shortcut: String) -> Result<(), String> {
+    if slot < 0 || slot as usize >= SLOT_COUNT {
+        return Err(format!("快捷键槽位不存在：{slot}"));
+    }
+    set_slot(&app, slot as usize, &shortcut)
 }
 
 /// 打开 Windows 自带的计算器。
@@ -1177,7 +1315,38 @@ pub struct WorkArea {
 }
 
 pub fn primary_work_area(app: &tauri::AppHandle) -> Option<WorkArea> {
-    let monitor = app.primary_monitor().ok().flatten()?;
+    work_area_at(app, 0)
+}
+
+/* ---------------- 多显示器 ---------------- */
+
+/// 稳定顺序的显示器列表：**主屏永远排第 0**，其余按左上角 x 从左到右。
+///
+/// 不能直接用 `available_monitors()` 的下标当屏幕编号：那个顺序由系统枚举给出，
+/// 显示器热插拔 / 向日葵这类虚拟屏加入后可能变，"dock1 属于哪块屏" 就会漂。
+pub fn ordered_monitors(app: &tauri::AppHandle) -> Vec<tauri::Monitor> {
+    let primary = app.primary_monitor().ok().flatten();
+    let mut list = app.available_monitors().unwrap_or_default();
+    let ppos = primary.as_ref().map(|m| *m.position());
+    list.sort_by_key(|m| {
+        // 主屏用 i32::MIN 拿到第一位（同一块屏的 position 一定相等）
+        if Some(*m.position()) == ppos {
+            i32::MIN
+        } else {
+            m.position().x
+        }
+    });
+    list
+}
+
+pub fn monitor_count(app: &tauri::AppHandle) -> usize {
+    ordered_monitors(app).len().max(1)
+}
+
+/// 第 `idx` 块显示器的工作区（物理像素 + 缩放）。`idx` 越界时退回主屏。
+pub fn work_area_at(app: &tauri::AppHandle, idx: usize) -> Option<WorkArea> {
+    let list = ordered_monitors(app);
+    let monitor = list.get(idx).or_else(|| list.first())?;
     // 「关闭系统默认任务栏」会把任务栏 appbar 设成 ABS_AUTOHIDE，shell 就该把
     // 那一条还给工作区（rcWork 等于整块屏幕）。但状态刚翻转的一瞬间 shell 可能
     // 还没重算，Dock 就会悬在离屏幕底四五十像素的半空 —— 隐藏时直接按屏幕算，
@@ -1197,6 +1366,48 @@ pub fn primary_work_area(app: &tauri::AppHandle) -> Option<WorkArea> {
     })
 }
 
+/// 第 `idx` 块显示器的**整块屏幕**矩形（物理 px，right/bottom 为开区间）。
+pub fn monitor_bounds_at(app: &tauri::AppHandle, idx: usize) -> Option<(i32, i32, i32, i32)> {
+    let list = ordered_monitors(app);
+    let monitor = list.get(idx).or_else(|| list.first())?;
+    let p = monitor.position();
+    let s = monitor.size();
+    Some((p.x, p.y, p.x + s.width as i32, p.y + s.height as i32))
+}
+
+/// 屏幕下标 → 窗口 label。第 0 块沿用 `dock`（历史配置 / 事件名都按它写死）
+pub fn dock_label_of(idx: usize) -> String {
+    if idx == 0 {
+        "dock".to_string()
+    } else {
+        format!("dock{idx}")
+    }
+}
+
+/// 窗口 label → 屏幕下标（不是 Dock 窗口返回 None）。
+pub fn dock_monitor_index(label: &str) -> Option<usize> {
+    if label == "dock" {
+        Some(0)
+    } else if let Some(rest) = label.strip_prefix("dock") {
+        rest.parse::<usize>().ok().filter(|n| *n > 0)
+    } else {
+        None
+    }
+}
+
+/// 光标所在那块屏对应的 Dock label（取不到就退回主屏那条）。
+pub fn dock_label_at_cursor(app: &tauri::AppHandle) -> String {
+    let (cx, cy) = crate::sys::cursor_pos();
+    for idx in 0..monitor_count(app) {
+        if let Some((l, t, r, b)) = monitor_bounds_at(app, idx) {
+            if cx >= l && cx < r && cy >= t && cy < b {
+                return dock_label_of(idx);
+            }
+        }
+    }
+    "dock".to_string()
+}
+
 /// 最近一次由前端上报的 Dock 内容尺寸（逻辑 px），尺寸变化时据此重排
 static DOCK_BASE_SIZE: LazyLock<Mutex<(f64, f64)>> = LazyLock::new(|| Mutex::new((0.0, 0.0)));
 
@@ -1211,12 +1422,24 @@ fn dock_saved_anchor(app: &AppHandle) -> Option<(f64, f64)> {
 /// 触底滑出模式不吃 `anchor_y`（摆位只认「离底部距离」），如果照原样存，
 /// 用户拖上去松手后会被 `apply_dock_window` 拉回原位 —— 表现就是「不能拖拽」。
 /// 这里把落点换算成 `bottomOffset`：往上拖 = 离底部更远，拖拽和滑杆共用一套数据。
+///
+/// 只有主屏那条 Dock 落锚点：副屏的坐标在主屏坐标系之外，存进去会让主屏那条
+/// 下次启动直接飞出屏幕。副屏 Dock 永远各自贴底居中。
 #[tauri::command]
-pub fn dock_save_position(app: AppHandle, x: f64, y: f64) -> Result<(), String> {
+pub fn dock_save_position(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    let label = window.label().to_string();
+    if dock_monitor_index(&label) != Some(0) {
+        return Ok(());
+    }
     let mut cfg = crate::config::load(&app)?;
     cfg.settings.anchor_x = Some(x);
     if cfg.settings.mode == "edge" {
-        if let (Some(area), Ok((_, base_h))) = (primary_work_area(&app), DOCK_BASE_SIZE.lock().map(|b| *b)) {
+        if let (Some(area), Ok((_, base_h))) = (work_area_at(&app, 0), DOCK_BASE_SIZE.lock().map(|b| *b)) {
             let scale = area.scale;
             let bottom = area.y as f64 / scale + area.height as f64 / scale;
             // 窗口顶边 y 已含阴影留白，底边 = y + base_h
@@ -1228,19 +1451,20 @@ pub fn dock_save_position(app: AppHandle, x: f64, y: f64) -> Result<(), String> 
     }
     crate::config::save(&app, &cfg)?;
     // 落点已经变了，立刻按新参数重摆（拖拽中途窗口是被系统挪的，尺寸没变不会自动重排）
-    apply_dock_window(&app);
+    apply_dock_window(&app, &label);
     let _ = tauri::Emitter::emit(&app, "dock-config-changed", ());
     Ok(())
 }
 
-/// 按「底边固定」重新摆放 Dock；用户拖过之后改用保存的位置，不再拉回底部居中。
+/// 按「底边固定」重新摆放某一条 Dock；主屏那条用户拖过之后改用保存的位置。
 ///
 /// 前端上报的宽高已经包含面板四周的阴影留白（窗口比可视面板大一圈），
 /// 窗口底边直接贴工作区底边，面板本身的视觉位置由内边距决定。
 /// 开关右键菜单不改变窗口尺寸 / 区域 —— 透明 WebView 一旦重绘区域就会闪出系统标题栏。
-fn apply_dock_window(app: &tauri::AppHandle) -> Option<(f64, f64)> {
-    let dock = app.get_webview_window("dock")?;
-    let area = primary_work_area(app)?;
+pub fn apply_dock_window(app: &tauri::AppHandle, label: &str) -> Option<(f64, f64)> {
+    let dock = app.get_webview_window(label)?;
+    let idx = dock_monitor_index(label).unwrap_or(0);
+    let area = work_area_at(app, idx)?;
     let (w, base_h) = *DOCK_BASE_SIZE.lock().ok()?;
     if w <= 0.0 || base_h <= 0.0 {
         return None;
@@ -1248,9 +1472,15 @@ fn apply_dock_window(app: &tauri::AppHandle) -> Option<(f64, f64)> {
     let scale = area.scale;
     let wpx = (w * scale).round() as i32;
     let hpx = (base_h * scale).round() as i32;
-    let (mut xpx, mut ypx) = match dock_saved_anchor(app) {
+    // 副屏 Dock 一律贴自己那块屏的底边居中：锚点是主屏坐标系里的绝对位置，
+    // 套到副屏上就是「跑到主屏去了」。
+    let saved = if idx == 0 { dock_saved_anchor(app) } else { None };
+    let (mut xpx, mut ypx) = match saved {
+        // 注意这里**不能**写 `wpx / 2`：整数除法在 wpx 为奇数时向下取整，
+        // 每次「存锚点 → 按锚点摆位」都会把中心往右推半像素，反复几次
+        // Dock 就会肉眼可见地慢慢向右爬（有的机器宽度是奇数才出现）。
         Some((cx, ty)) => (
-            (cx * scale).round() as i32 - wpx / 2,
+            (cx * scale - wpx as f64 / 2.0).round() as i32,
             (ty * scale).round() as i32,
         ),
         None => (
@@ -1272,6 +1502,14 @@ fn apply_dock_window(app: &tauri::AppHandle) -> Option<(f64, f64)> {
         }
     }
     if let Ok(h) = dock.hwnd() {
+        // 幂等：位置和尺寸都没变就别再 SetWindowPos。
+        // 多余的一次挪窗会让前端 onMoved 回调再存一次锚点，而存/取之间的
+        // 取整误差会累积 —— 表现就是 Dock 缓慢地朝一个方向漂。
+        if let Some((x0, y0, w0, h0)) = crate::sys::window_rect(h.0 as isize) {
+            if x0 == xpx && y0 == ypx && w0 == wpx && h0 == hpx {
+                return Some((w, base_h));
+            }
+        }
         crate::sys::set_window_rect(h.0 as isize, xpx, ypx, wpx, hpx);
     } else {
         // 拿不到 HWND 时退回 Tauri 的两步设置（极少发生）
@@ -1283,9 +1521,23 @@ fn apply_dock_window(app: &tauri::AppHandle) -> Option<(f64, f64)> {
     Some((w, base_h))
 }
 
+/// 重摆所有已存在的 Dock（改设置 / 开关副屏后调用）。
+pub fn apply_all_docks(app: &tauri::AppHandle) {
+    for idx in 0..monitor_count(app) {
+        apply_dock_window(app, &dock_label_of(idx));
+    }
+}
+
 #[tauri::command]
-pub fn dock_resize(app: tauri::AppHandle, w: f64, h: f64) -> (f64, f64) {
-    let Some(area) = primary_work_area(&app) else {
+pub fn dock_resize(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    w: f64,
+    h: f64,
+) -> (f64, f64) {
+    let label = window.label().to_string();
+    let idx = dock_monitor_index(&label).unwrap_or(0);
+    let Some(area) = work_area_at(&app, idx) else {
         return (w, h);
     };
     let scale = area.scale;
@@ -1298,7 +1550,7 @@ pub fn dock_resize(app: tauri::AppHandle, w: f64, h: f64) -> (f64, f64) {
     if let Ok(mut b) = DOCK_BASE_SIZE.lock() {
         *b = (nw, base_h);
     }
-    apply_dock_window(&app).unwrap_or((nw, base_h))
+    apply_dock_window(&app, &label).unwrap_or((nw, base_h))
 }
 
 /* ---------------- 定位 / 文件夹 ---------------- */

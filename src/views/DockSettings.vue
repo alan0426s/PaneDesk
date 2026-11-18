@@ -4,7 +4,15 @@ import { invoke } from '@tauri-apps/api/core'
 import { winListen } from '@/shared/events'
 import { App as AntApp } from 'ant-design-vue'
 import type { BrowserInfo, DockConfig, DockSettings, Tile } from '@/shared/dock-config'
-import { DEFAULT_DOCK_CONFIG, TILE_KINDS, normalizeUrl } from '@/shared/dock-config'
+import {
+  DEFAULT_DOCK_CONFIG,
+  FIXED_TILE_LABELS,
+  TILE_KINDS,
+  isFixedTile,
+  isUndeletableTile,
+  normalizeUrl,
+  tileIdentity,
+} from '@/shared/dock-config'
 import { useFileIcons } from '@/shared/file-icon'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
@@ -13,7 +21,18 @@ import ValueSlider from '@/components/settings/ValueSlider.vue'
 
 const { message } = AntApp.useApp()
 
-const FIXED_KINDS = ['launcher', 'thispc', 'desktopicons']
+/** 只是「不能删」的旧内置磁贴（不参与顺序调整 / 隐藏） */
+const UNDELETABLE_LEGACY = ['thispc', 'desktopicons']
+
+/** 样式草稿只比这几个字段：模式 / 副屏 / 隐藏列表是「立刻落盘」的，不该把确认按钮点亮 */
+const STYLE_KEYS = [
+  'iconSize',
+  'peak',
+  'spacing',
+  'glassTransparency',
+  'dockHeight',
+  'clockColor',
+] as const
 
 /** 时间颜色预设：纯白（默认）/ 冷蓝 / 暖金 / 墨黑；右侧 + 可以自己取色 */
 const CLOCK_COLORS = ['#ffffff', '#3d5680', '#b7791f', '#1f2328']
@@ -66,12 +85,12 @@ onMounted(async () => {
 
 const iconMap = useFileIcons(computed(() => config.value.tiles))
 
-const styleDirty = computed(
-  () => JSON.stringify(styleDraft.value) !== JSON.stringify(config.value.settings),
+const styleDirty = computed(() =>
+  STYLE_KEYS.some((k) => styleDraft.value[k] !== config.value.settings[k]),
 )
 
 function tileName(t: Tile): string {
-  if (t.kind === 'launcher') return '桌面整理'
+  if (isFixedTile(t)) return FIXED_TILE_LABELS[t.kind as keyof typeof FIXED_TILE_LABELS]
   if (t.kind === 'thispc') return '此电脑'
   if (t.kind === 'desktopicons') return '切换桌面图标'
   return t.name
@@ -85,10 +104,15 @@ function tileSub(t: Tile): string {
     return `网站 · ${t.target} · ${b}`
   }
   if ('target' in t) return t.target
-  return t.kind === 'launcher' ? '内置入口 · 点击弹出居中整理面板' : '内置入口 · 不可删除'
+  if (t.kind === 'start') return '内置图标 · 点击打开开始菜单（只能隐藏，不能删除）'
+  if (t.kind === 'launcher') return '内置图标 · 点击弹出居中整理面板（只能隐藏）'
+  if (t.kind === 'calculator') return '内置图标 · 点击打开 Windows 计算器（只能隐藏）'
+  return '内置入口 · 不可删除'
 }
 
 function tileEmoji(t: Tile): string {
+  if (t.kind === 'start') return '🪟'
+  if (t.kind === 'calculator') return '🧮'
   if (t.kind === 'launcher') return '🧩'
   if (t.kind === 'folder') return '📁'
   if (t.kind === 'app') return '🚀'
@@ -98,7 +122,7 @@ function tileEmoji(t: Tile): string {
 
 /** 拖拽排序的稳定 key：跟着磁贴走而不是跟着索引走，换位时节点才会平滑移动 */
 function tileKey(t: Tile, i: number): string {
-  if (t.kind === 'launcher' || t.kind === 'thispc' || t.kind === 'desktopicons') return t.kind
+  if (isUndeletableTile(t)) return `fixed:${t.kind}`
   return `${t.kind}:${t.target || t.name || i}`
 }
 
@@ -154,8 +178,20 @@ async function addPaths(paths: string[]) {
     }
   }
   if (added.length) {
-    config.value.tiles.push(...added)
-    persist(`已拖入添加 ${added.length} 个磁贴`)
+    // 判重口径与桌面整理一致：同一个文件拖两次不该出现两个磁贴
+    const seen = new Set(config.value.tiles.map(tileIdentity))
+    const fresh = added.filter((t) => {
+      const id = tileIdentity(t)
+      if (seen.has(id)) return false
+      seen.add(id)
+      return true
+    })
+    if (!fresh.length) {
+      message.info('这些项目已经在 Dock 上了')
+      return
+    }
+    config.value.tiles.push(...fresh)
+    persist(`已拖入添加 ${fresh.length} 个磁贴`)
   }
 }
 
@@ -205,6 +241,12 @@ async function setDockAlwaysOnTop(v: boolean) {
   await persist(v ? 'Dock 已置顶' : 'Dock 已回到桌面层')
 }
 
+/** 每块显示器各放一条 Dock：立刻落盘，Rust 侧按屏幕数量建 / 拆 dock1… */
+async function setDockMultiScreen(v: boolean) {
+  config.value.settings.dockMultiScreen = v
+  await persist(v ? '副屏 Dock 已开启' : '副屏 Dock 已关闭')
+}
+
 /** 触底滑出：鼠标移出 Dock 后延迟多久才开始收起。0 = 立刻收起。 */
 function onEdgeHideDelayChange(v: number) {
   delayDraft.value = v
@@ -214,7 +256,20 @@ function onEdgeHideDelayChange(v: number) {
 
 /** 点「确认」才把样式草稿写入配置并实时生效 */
 async function applyStyle() {
-  config.value.settings = { ...styleDraft.value }
+  // 样式草稿里也带着模式 / 隐藏列表等字段的**旧副本**：直接整体覆盖会把
+  // 用户刚在别处改过的东西（隐藏内置图标、切模式、副屏开关）写回旧值。
+  const live = config.value.settings
+  config.value.settings = {
+    ...styleDraft.value,
+    mode: live.mode,
+    bottomOffset: live.bottomOffset,
+    dockAlwaysOnTop: live.dockAlwaysOnTop,
+    edgeHideDelayMs: live.edgeHideDelayMs,
+    dockMultiScreen: live.dockMultiScreen,
+    hiddenFixed: live.hiddenFixed,
+    anchorX: live.anchorX,
+    anchorY: live.anchorY,
+  }
   await persist('样式已确认并生效')
 }
 
@@ -258,7 +313,45 @@ function addTile() {
   persist()
 }
 
+/** 内置图标是否被隐藏 */
+function fixedHidden(kind: string): boolean {
+  return (config.value.settings.hiddenFixed ?? []).includes(kind)
+}
+
+/** 显示 / 隐藏一个内置图标（只能隐藏不能删除，删了就再没有入口加回来） */
+async function setFixedHidden(kind: string, hide: boolean) {
+  const set = new Set(config.value.settings.hiddenFixed ?? [])
+  if (hide) set.add(kind)
+  else set.delete(kind)
+  config.value.settings.hiddenFixed = [...set]
+  await persist(hide ? `已隐藏「${FIXED_TILE_LABELS[kind as keyof typeof FIXED_TILE_LABELS]}」` : '已显示到 Dock')
+}
+
+/** 当前三个内置图标按 Dock 上的顺序 */
+const fixedTiles = computed(() => config.value.tiles.filter((t) => isFixedTile(t)))
+
+/** 内置图标之间上移 / 下移一位（普通磁贴不会挤进来，见 DockApp 的拖动钳制） */
+async function moveFixed(kind: string, dir: -1 | 1) {
+  const tiles = config.value.tiles
+  const idxs = tiles.map((t, i) => (isFixedTile(t) ? i : -1)).filter((i) => i >= 0)
+  const pos = idxs.findIndex((i) => tiles[i].kind === kind)
+  const to = pos + dir
+  if (pos < 0 || to < 0 || to >= idxs.length) return
+  const a = idxs[pos]
+  const b = idxs[to]
+  const tmp = tiles[a]
+  tiles[a] = tiles[b]
+  tiles[b] = tmp
+  await persist('已调整内置图标顺序')
+}
+
 function removeTile(i: number) {
+  const t = config.value.tiles[i]
+  if (!t) return
+  if (isUndeletableTile(t)) {
+    message.info('内置图标只能隐藏，不能删除')
+    return
+  }
   config.value.tiles.splice(i, 1)
   persist()
 }
@@ -281,6 +374,16 @@ function removeTile(i: number) {
             <a-radio-button value="edge">触底滑出</a-radio-button>
           </a-radio-group>
         </SettingsRow>
+        <SettingsRow
+          title="副屏也显示 Dock"
+          subtitle="打开后每块显示器底部各放一条 Dock（各自贴底居中、触底判定按屏隔离），面板 / 预览 / 托盘都跟着被点的那条走"
+        >
+          <a-switch
+            :checked="config.settings.dockMultiScreen ?? false"
+            @change="(v: boolean) => setDockMultiScreen(v)"
+          />
+        </SettingsRow>
+
         <SettingsRow
           v-if="(config.settings.mode || 'drag') === 'drag'"
           title="Dock 置顶"
@@ -401,8 +504,42 @@ function removeTile(i: number) {
       </SettingsSection>
 
       <SettingsSection
+        title="内置图标"
+        desc="Dock 左侧的三个固定图标：开始 / 桌面整理 / 计算器。顺序可调（也能直接在 Dock 上拖动），只能隐藏不能删除。"
+      >
+        <SettingsRow
+          v-for="(t, k) in fixedTiles"
+          :key="`fx:${t.kind}`"
+          :title="FIXED_TILE_LABELS[t.kind as keyof typeof FIXED_TILE_LABELS]"
+          :subtitle="
+            fixedHidden(t.kind)
+              ? '已隐藏 · 打开开关即可回到 Dock'
+              : `第 ${k + 1} 个 · 拖动 Dock 上的图标也能换位置`
+          "
+        >
+          <template #lead>
+            <span class="row-emoji">{{ tileEmoji(t) }}</span>
+          </template>
+          <a-button size="small" :disabled="k === 0" @click="moveFixed(t.kind, -1)">↑</a-button>
+          <a-button
+            size="small"
+            :disabled="k === fixedTiles.length - 1"
+            @click="moveFixed(t.kind, 1)"
+          >
+            ↓
+          </a-button>
+          <a-switch
+            :checked="!fixedHidden(t.kind)"
+            checked-children="显示"
+            un-checked-children="隐藏"
+            @change="(v: boolean) => setFixedHidden(t.kind, !v)"
+          />
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection
         title="磁贴"
-        :desc="`共 ${config.tiles.length} 项。按住一行拖动即可换位置，顺序即 Dock 上的显示顺序；「桌面整理」为内置入口，不可删除。`"
+        :desc="`共 ${config.tiles.length} 项（含三个内置图标）。按住一行拖动即可换位置，顺序即 Dock 上的显示顺序；内置图标只能隐藏不能删除，其余可删除。`"
       >
         <SortableTiles :items="config.tiles" :key-of="tileKey" @change="persist('已调整顺序')">
           <template #default="{ item: t, index: i }">
@@ -416,8 +553,14 @@ function removeTile(i: number) {
                 />
                 <span v-else class="row-emoji">{{ tileEmoji(t) }}</span>
               </template>
+              <a-switch
+                v-if="isFixedTile(t)"
+                size="small"
+                :checked="!fixedHidden(t.kind)"
+                @change="(v: boolean) => setFixedHidden(t.kind, !v)"
+              />
               <a-button
-                v-if="!FIXED_KINDS.includes(t.kind)"
+                v-else-if="!UNDELETABLE_LEGACY.includes(t.kind)"
                 size="small"
                 type="text"
                 danger

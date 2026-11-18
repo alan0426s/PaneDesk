@@ -64,6 +64,13 @@ extern "system" {
     fn GetCurrentThreadId() -> u32;
 }
 const MAX_QQ_ITEMS: usize = 20;
+/// 任务栏提示窗去抖：**固定窗口**，命中即丢、不刷新时间戳。
+/// 微信/企业微信的提示窗在可见期间会反复 SHOW，滑动去抖会让计数永远滚不上去。
+const REMINDER_DEBOUNCE_MS: i64 = 1200;
+/// ShellHook 监听的目标（按 exe **文件名**匹配）：
+/// 微信 4.x 是 Weixin.exe、3.x 是 WeChat.exe，企业微信是 WXWork.exe。
+/// 比全路径稳得多：能容忍 8.3 短路径、快捷方式差异、安装目录不同。
+const HOOK_TARGETS: [&str; 3] = ["weixin.exe", "wechat.exe", "wxwork.exe"];
 const HSHELL_FLASH: u32 = HSHELL_REDRAW | 0x8000;
 const HSHELL_RUDEAPPACTIVATED: u32 = HSHELL_WINDOWACTIVATED | 0x8000;
 
@@ -127,6 +134,11 @@ pub struct MessengerSnapshot {
     /// 未读条数：key = 规范化 exe 全路径（小写、`/` 统一成 `\\`），value = 条数。
     /// Dock 常驻磁贴按自己的 target 查这张表画红点。
     pub unread: HashMap<String, u32>,
+    /// 微信 / 企业微信的「提醒次数」：key = exe **文件名**（`weixin.exe` 等）。
+    /// 这两家自绘弹窗 + 任务栏闪图标，不写 Toast，通知中心永远读不到条数；
+    /// 于是按提示窗弹一次 +1 计数，前端做 `{ ...reminders, ...unread }` 合并
+    /// （通知中心有精确条数时以它为准）。Dock 侧用文件名兜底匹配磁贴。
+    pub reminders: HashMap<String, u32>,
 }
 
 struct Inner {
@@ -137,6 +149,10 @@ struct Inner {
     wechat: WechatState,
     /// 按 exe 统计的未读数（见 `MessengerSnapshot::unread`），由 `recount_unread` 从通知列表推导
     unread: HashMap<String, u32>,
+    /// 微信 / 企业微信提醒次数（key = exe 文件名，见 `MessengerSnapshot::reminders`）
+    reminders: HashMap<String, u32>,
+    /// 每个 exe 最近一次计入提醒的时间（固定窗口去抖，见 `REMINDER_DEBOUNCE_MS`）
+    reminder_at: HashMap<String, i64>,
     /// 已读水位：exe → 该应用被打开的时间（ms）。早于水位的通知不再计入红点，
     /// 但仍留在通知列表里（点开应用不该把历史通知一起删掉）。
     read_at: HashMap<String, i64>,
@@ -191,6 +207,7 @@ fn snapshot(service: &Service) -> MessengerSnapshot {
             notifications: i.notifications.clone(),
             wechat: i.wechat.clone(),
             unread: i.unread.clone(),
+            reminders: i.reminders.clone(),
         })
         .unwrap_or_default()
 }
@@ -219,6 +236,8 @@ pub fn init(app: &AppHandle) {
                 ..Default::default()
             },
             unread: HashMap::new(),
+            reminders: HashMap::new(),
+            reminder_at: HashMap::new(),
             read_at: HashMap::new(),
         }),
     }));
@@ -717,8 +736,9 @@ enum WechatSignal {
 
 struct HookContext {
     message: u32,
-    executable: String,
-    pending: &'static Mutex<Option<WechatSignal>>,
+    /// 监听的 exe 文件名（小写），如 `weixin.exe` / `wxwork.exe`
+    targets: Vec<String>,
+    pending: &'static Mutex<Option<(WechatSignal, String)>>,
 }
 
 thread_local! {
@@ -729,14 +749,15 @@ fn normalized_path(p: &str) -> String {
     p.trim_start_matches(r"\\?\").replace('/', "\\").to_lowercase()
 }
 
-unsafe fn window_matches(hwnd: HWND, executable: &str) -> bool {
+/// 取窗口所属进程的 exe **文件名**（小写，如 `weixin.exe`）
+unsafe fn window_exe_name(hwnd: HWND) -> Option<String> {
     if hwnd.is_invalid() {
-        return false;
+        return None;
     }
     let mut pid = 0u32;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
     let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-        return false;
+        return None;
     };
     let mut buf = [0u16; 32768];
     let mut len = buf.len() as u32;
@@ -748,7 +769,17 @@ unsafe fn window_matches(hwnd: HWND, executable: &str) -> bool {
     )
     .is_ok();
     let _ = CloseHandle(process);
-    ok && normalized_path(&String::from_utf16_lossy(&buf[..len as usize])) == executable
+    if !ok {
+        return None;
+    }
+    let full = normalized_path(&String::from_utf16_lossy(&buf[..len as usize]));
+    full.rsplit('\\').next().map(|s| s.to_string())
+}
+
+/// 这个窗口是不是我们监听的三个目标之一；是就返回它的 exe 文件名
+unsafe fn window_target(hwnd: HWND, targets: &[String]) -> Option<String> {
+    let name = window_exe_name(hwnd)?;
+    targets.iter().find(|t| **t == name).cloned()
 }
 
 unsafe extern "system" fn hook_proc(hwnd: HWND, msg: u32, kind: WPARAM, target: LPARAM) -> LRESULT {
@@ -770,17 +801,19 @@ unsafe extern "system" fn hook_proc(hwnd: HWND, msg: u32, kind: WPARAM, target: 
             _ => return,
         };
         let window = HWND(target.0 as *mut _);
-        if !window_matches(window, &context.executable) {
+        let Some(exe) = window_target(window, &context.targets) else {
             return;
-        }
-        // 用户已经切到微信前台时，闪烁不算"新提醒"
-        if signal == WechatSignal::Attention
-            && window_matches(GetForegroundWindow(), &context.executable)
-        {
-            return;
+        };
+        // 用户已经切到前台时，闪烁不算"新提醒"
+        if signal == WechatSignal::Attention {
+            if let Some(fg) = window_target(GetForegroundWindow(), &context.targets) {
+                if fg == exe {
+                    return;
+                }
+            }
         }
         if let Ok(mut slot) = context.pending.lock() {
-            *slot = Some(signal);
+            *slot = Some((signal, exe));
         }
     });
     DefWindowProcW(hwnd, msg, kind, target)
@@ -792,7 +825,7 @@ struct Hook {
 }
 
 impl Hook {
-    fn new(executable: &str) -> Result<Self, String> {
+    fn new(targets: &[&str]) -> Result<Self, String> {
         if HOOK.with(|s| s.borrow().is_some()) {
             return Err("微信提醒监听已在运行".into());
         }
@@ -829,7 +862,7 @@ impl Hook {
             HOOK.with(|slot| {
                 *slot.borrow_mut() = Some(HookContext {
                     message,
-                    executable: normalized_path(executable),
+                    targets: targets.iter().map(|t| t.to_lowercase()).collect(),
                     pending: &*WECHAT_SIGNAL,
                 });
             });
@@ -862,7 +895,8 @@ impl Drop for Hook {
     }
 }
 
-static WECHAT_SIGNAL: LazyLock<Mutex<Option<WechatSignal>>> = LazyLock::new(|| Mutex::new(None));
+static WECHAT_SIGNAL: LazyLock<Mutex<Option<(WechatSignal, String)>>> =
+    LazyLock::new(|| Mutex::new(None));
 
 fn wechat_executable() -> Result<PathBuf, String> {
     for (key, name) in [
@@ -902,23 +936,114 @@ fn wechat_executable() -> Result<PathBuf, String> {
     Err("未找到微信安装路径，请确认已安装 Windows 版微信".into())
 }
 
+/// exe 文件名 → 显示名（消息页条目 / 提示文案用）
+fn app_name_of(exe: &str) -> &'static str {
+    match exe {
+        "wxwork.exe" => "企业微信",
+        _ => "微信",
+    }
+}
+
+/// 把「提醒 N 次」写进通知列表，让灵动岛的消息页有可点的条目。
+///
+/// 同一个 exe 只保留一条（按 id 去重、更新次数）：提醒是「同一个会话又有新消息」，
+/// 每一次都插一条只会把消息页刷满重复项。
+fn upsert_reminder_item(inner: &mut Inner, exe: &str, count: u32) {
+    let app = app_name_of(exe);
+    let id = format!("reminder:{exe}");
+    let item = NotifyItem {
+        id: id.clone(),
+        // aumid 存 exe 文件名：`exe_for_aumid` 解析不出来（不会进 unread 统计，
+        // 提醒次数走 reminders 那张表），但前端可以拿它匹配 Dock 磁贴。
+        aumid: exe.to_string(),
+        app: app.to_string(),
+        icon: String::new(),
+        title: format!("{app} 有新消息提醒"),
+        body: format!("提示窗已弹出 {count} 次"),
+        created_at: now_ms(),
+    };
+    inner.notifications.items.retain(|x| x.id != id);
+    inner.notifications.items.insert(0, item);
+    inner.notifications.items.truncate(MAX_QQ_ITEMS);
+}
+
+/// 企业微信安装路径（注册表 + 常见位置）
+fn wxwork_executable() -> Result<PathBuf, String> {
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for key in [
+            w!("Software\\Tencent\\WXWork"),
+            w!("Software\\WOW6432Node\\Tencent\\WXWork"),
+        ] {
+            let mut data = [0u16; 2048];
+            let mut bytes = (data.len() * 2) as u32;
+            let result = unsafe {
+                RegGetValueW(
+                    root,
+                    key,
+                    w!("InstallPath"),
+                    RRF_RT_REG_SZ,
+                    None,
+                    Some(data.as_mut_ptr().cast()),
+                    Some(&mut bytes),
+                )
+            };
+            if result.is_ok() {
+                let len = data.iter().position(|v| *v == 0).unwrap_or(data.len());
+                let p = PathBuf::from(String::from_utf16_lossy(&data[..len])).join("WXWork.exe");
+                if p.is_absolute() && p.is_file() {
+                    return Ok(p);
+                }
+            }
+        }
+    }
+    for p in [
+        r"C://Program Files (x86)//WXWork//WXWork.exe",
+        r"C://Program Files//WXWork//WXWork.exe",
+    ] {
+        let path = PathBuf::from(p);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    Err("未找到企业微信安装路径".into())
+}
+
+/// 三个监听目标里只要装了任意一个就能起 Hook（没装也不影响，只是收不到事件）
+fn target_installed() -> Result<PathBuf, String> {
+    if let Ok(p) = wechat_executable() {
+        return Ok(p);
+    }
+    if let Ok(p) = wxwork_executable() {
+        return Ok(p);
+    }
+    Err("未找到微信 / 企业微信安装路径，请确认已安装 Windows 版".into())
+}
+
 fn apply_wechat_signal(app: &AppHandle, service: &Service) {
-    let signal = WECHAT_SIGNAL
-        .lock()
-        .ok()
-        .and_then(|mut s| s.take());
-    let Some(signal) = signal else { return };
-    let wechat_exe = exe_for_aumid("Weixin");
+    let signal = WECHAT_SIGNAL.lock().ok().and_then(|mut s| s.take());
+    let Some((signal, exe)) = signal else { return };
     let mut changed = false;
     if let Ok(mut inner) = service.inner.lock() {
         match signal {
             WechatSignal::Attention => {
-                // HSHELL_FLASH 在用户切回来之前会反复来，按「进入 pending」计一次。
-                // 注意这里**不累加红点**：红点数字统一由 `recount_unread` 按通知条数算，
-                // 闪烁事件没有条数信息，混进来数字就会越滚越大。
+                // pending 只影响「灵动岛上那盏提示灯」，与红点无关
                 if !inner.wechat.pending {
                     inner.wechat.pending = true;
                     inner.wechat.last_attention_at = Some(now_ms() as u64);
+                    changed = true;
+                }
+                // 计数：**固定窗口去抖**（命中即丢、不刷新时间戳）。
+                // 微信/企业微信的提示窗在可见期间会反复被 SHOW，用滑动去抖
+                // 就会一直刷新时间戳，计数永远停在 1。
+                let now = now_ms();
+                let last = inner.reminder_at.get(&exe).copied().unwrap_or(0);
+                if now - last >= REMINDER_DEBOUNCE_MS {
+                    inner.reminder_at.insert(exe.clone(), now);
+                    let c = inner.reminders.entry(exe.clone()).or_insert(0);
+                    *c = c.saturating_add(1).min(99);
+                    let count = *c;
+                    eprintln!("[reminder] {exe} +1 → {count}");
+                    upsert_reminder_item(&mut inner, &exe, count);
                     changed = true;
                 }
             }
@@ -927,8 +1052,22 @@ fn apply_wechat_signal(app: &AppHandle, service: &Service) {
                     inner.wechat.pending = false;
                     changed = true;
                 }
-                if let Some(exe) = &wechat_exe {
-                    if mark_read_for(&mut inner, exe) {
+                // 切到前台 = 已读：提醒次数清零，顺手把它那条消息也收掉
+                if inner.reminders.remove(&exe).is_some() {
+                    inner.reminder_at.remove(&exe);
+                    inner
+                        .notifications
+                        .items
+                        .retain(|x| x.id != format!("reminder:{exe}"));
+                    changed = true;
+                }
+                // 通知中心里这个应用的历史通知也一并标记已读
+                let full = match exe.as_str() {
+                    "wxwork.exe" => None,
+                    _ => exe_for_aumid("Weixin"),
+                };
+                if let Some(full) = full {
+                    if mark_read_for(&mut inner, &full) {
                         changed = true;
                     }
                 }
@@ -973,8 +1112,9 @@ fn wechat_loop(app: AppHandle) {
             continue;
         }
         if hook.is_none() {
-            match wechat_executable() {
-                Ok(exe) => match Hook::new(&exe.to_string_lossy()) {
+            match target_installed() {
+                // 微信 4.x / 3.x / 企业微信：装任意一个就起监听（按进程名匹配）
+                Ok(_) => match Hook::new(&HOOK_TARGETS) {
                     Ok(h) => {
                         hook = Some(h);
                         last_error.clear();

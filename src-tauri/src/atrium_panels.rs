@@ -147,11 +147,21 @@ pub fn panel_hide(app: AppHandle, which: String) {
 
 /// Dock 上任一右侧按钮：开着收起，关着打开。
 /// cx/top 可选，省略时按 Dock 窗口右侧推算（开始菜单的「托盘」入口走这条）。
+///
+/// `window` 由 Tauri 注入 = 点的那条 Dock：多屏时面板必须落在**它**那块屏上方，
+/// 钳制也按那块屏的工作区算（写死主屏会把副屏算出的 x 一把拉回 0..2560）。
 #[tauri::command]
-pub fn panel_toggle(app: AppHandle, which: String, cx: Option<f64>, top: Option<f64>) {
+pub fn panel_toggle(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    which: String,
+    cx: Option<f64>,
+    top: Option<f64>,
+) {
     let Some(i) = idx(&which) else { return };
+    let dock_label = window.label().to_string();
     let open = really_shown(&app, i);
-    log(&format!("toggle {which} open={open}"));
+    log(&format!("toggle {which} open={open} dock={dock_label}"));
     if open {
         hide_now(&app, i);
     } else {
@@ -159,7 +169,7 @@ pub fn panel_toggle(app: AppHandle, which: String, cx: Option<f64>, top: Option<
         hide_others(&app, Some(i));
         crate::ccwindow::close(&app);
         crate::start_menu::close(&app);
-        show_impl(&app, i, cx, top);
+        show_impl(&app, i, cx, top, &dock_label);
     }
 }
 
@@ -173,17 +183,19 @@ pub fn tray_toggle(app: AppHandle) {
         hide_others(&app, Some(0));
         crate::ccwindow::close(&app);
         crate::start_menu::close(&app);
-        show_impl(&app, 0, None, None);
+        // 从开始菜单进来：跟着「打开这个开始菜单的那条 Dock」定位
+        let dock_label = crate::start_menu::owner_label(&app);
+        show_impl(&app, 0, None, None, &dock_label);
     }
 }
 
-fn show_impl(app: &AppHandle, i: usize, cx: Option<f64>, top: Option<f64>) {
+fn show_impl(app: &AppHandle, i: usize, cx: Option<f64>, top: Option<f64>, dock_label: &str) {
     let Some(win) = app.get_webview_window(LABELS[i]) else {
         let handle = app.clone();
         std::thread::spawn(move || init(&handle));
         return;
     };
-    let dock = app.get_webview_window("dock");
+    let dock = app.get_webview_window(dock_label);
     let scale = dock
         .as_ref()
         .and_then(|d| d.scale_factor().ok())
@@ -202,7 +214,12 @@ fn show_impl(app: &AppHandle, i: usize, cx: Option<f64>, top: Option<f64>) {
     // Atrium：右侧那组面板的右边缘与栏的右边缘对齐
     let anchor_x = cx.unwrap_or(dw / scale - 60.0) * scale;
     let mut x = dx + anchor_x - w * scale / 2.0;
-    if let Some(a) = crate::commands::primary_work_area(app) {
+    // 钳制必须用锚点 Dock 那块屏的工作区：写死主屏会把副屏算出来的 x
+    // （3000+）一把拉回 0..2560，表现就是「在副屏点托盘，面板跑到主屏」。
+    if let Some(a) = crate::commands::work_area_at(
+        app,
+        crate::commands::dock_monitor_index(dock_label).unwrap_or(0),
+    ) {
         let left = a.x as f64 + 8.0 * scale;
         let right = a.x as f64 + a.width as f64 - (w + 8.0) * scale;
         if right > left {
@@ -218,20 +235,21 @@ fn show_impl(app: &AppHandle, i: usize, cx: Option<f64>, top: Option<f64>) {
     let _ = win.show();
     let _ = win.set_focus();
     log(&format!(
-        "show {} at {:.0},{:.0} size {}x{} (cx={:?} top={:?})",
+        "show {} at {:.0},{:.0} size {}x{} dock={} (cx={:?} top={:?})",
         LABELS[i],
         x / scale,
         y / scale,
         w,
         h,
+        dock_label,
         cx,
         top
     ));
     let _ = app.emit_to(LABELS[i], EVENTS[i], ());
-    spawn_outside_watch(app.clone(), i, gen, scale);
+    spawn_outside_watch(app.clone(), i, gen, scale, dock_label.to_string());
 }
 
-fn spawn_outside_watch(app: AppHandle, i: usize, gen: u64, scale: f64) {
+fn spawn_outside_watch(app: AppHandle, i: usize, gen: u64, scale: f64, dock_label: String) {
     std::thread::spawn(move || {
         let pad = (PAD * scale) as i32;
         let mut prev = mouse_down();
@@ -256,7 +274,7 @@ fn spawn_outside_watch(app: AppHandle, i: usize, gen: u64, scale: f64) {
                     && cy >= pos.y + pad
                     && cy <= pos.y + size.height as i32 - pad;
                 let in_dock = app
-                    .get_webview_window("dock")
+                    .get_webview_window(&dock_label)
                     .and_then(|d| Some((d.outer_position().ok()?, d.outer_size().ok()?)))
                     .map(|(p, sz)| {
                         cx >= p.x - 8 && cx <= p.x + sz.width as i32 + 8

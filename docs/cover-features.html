@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;}
+  html,body{width:1080px;height:1440px;}
+  body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background:#07070c;color:#fff;overflow:hidden;-webkit-font-smoothing:antialiased;}
+  .glow{position:absolute;inset:0;}
+  .g1{background:radial-gradient(740px 600px at 2% -4%,rgba(168,85,247,.30),transparent 65%);}
+  .g2{background:radial-gradient(820px 640px at 104% 12%,rgba(56,189,248,.22),transparent 62%);}
+  .g3{background:radial-gradient(900px 620px at 48% 108%,rgba(236,72,153,.16),transparent 68%);}
+  .grid{position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.026) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.026) 1px,transparent 1px);background-size:60px 60px;-webkit-mask-image:radial-gradient(120% 90% at 50% 16%,#000 28%,transparent 88%);}
+  .stage{position:relative;height:1440px;padding:62px 68px 76px;display:flex;flex-direction:column;}
+
+  .top{display:flex;align-items:center;justify-content:space-between;}
+  .brand{display:flex;align-items:center;gap:13px;}
+  .mark{width:44px;height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:linear-gradient(150deg,#1c1c22,#0d0d11);border:1px solid rgba(255,255,255,.14);box-shadow:0 4px 14px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.12);}
+  .mark svg{width:25px;height:25px;}
+  .brand b{font-size:25px;font-weight:700;letter-spacing:.02em;}
+  .brand span{font-size:18px;color:rgba(255,255,255,.42);padding-left:13px;margin-left:2px;border-left:1px solid rgba(255,255,255,.16);}
+  .tag{font-size:18px;letter-spacing:.08em;color:#e8b56d;padding:8px 16px;border-radius:999px;border:1px solid rgba(232,181,109,.32);background:rgba(232,181,109,.08);}
+
+  .eyebrow{margin-top:42px;font-size:21px;letter-spacing:.2em;color:rgba(255,255,255,.38);}
+  h1{margin-top:14px;font-size:92px;line-height:1.1;font-weight:700;letter-spacing:-.02em;}
+  h1 .l{display:block;color:#f3f2ee;}
+  h1 .gold{display:block;background:linear-gradient(96deg,#fdf3dd 0%,#e8b56d 52%,#c98f3f 100%);-webkit-background-clip:text;background-clip:text;color:transparent;}
+  .sub{margin-top:18px;font-size:27px;color:rgba(255,255,255,.55);}
+  .sub b{color:#e8b56d;}
+  .sub i{font-style:normal;padding:0 9px;color:rgba(255,255,255,.22);}
+
+  .grid-cards{margin-top:34px;display:grid;grid-template-columns:repeat(3,1fr);gap:13px;}
+  .fc{
+    height:158px;padding:20px 20px 16px;border-radius:18px;position:relative;overflow:hidden;
+    background:linear-gradient(155deg,rgba(255,255,255,.085),rgba(255,255,255,.026));
+    border:1px solid rgba(255,255,255,.13);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 10px 26px -18px rgba(0,0,0,.9);
+  }
+  .fc::after{content:"";position:absolute;left:20px;top:0;width:46px;height:1.5px;background:linear-gradient(90deg,#e8b56d,transparent);}
+  .fc .ic{font-size:29px;line-height:1;display:block;}
+  .fc .nm{margin-top:12px;font-size:21px;font-weight:700;color:#f4f3ee;}
+  .fc .ds{margin-top:7px;font-size:14px;line-height:1.5;color:rgba(255,255,255,.56);}
+  .fc.hot{border-color:rgba(232,181,109,.28);background:linear-gradient(155deg,rgba(232,181,109,.13),rgba(255,255,255,.03));}
+
+  .foot{margin-top:auto;padding-top:22px;display:flex;align-items:center;justify-content:space-between;}
+  .chips{display:flex;gap:12px;}
+  .chip{font-size:19px;color:rgba(255,255,255,.74);padding:12px 22px;border-radius:999px;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.13);}
+  .chip b{color:#e8b56d;}
+  .sig{font-size:17px;color:rgba(255,255,255,.3);letter-spacing:.06em;}
+</style>
+</head>
+<body>
+  <div class="glow g1"></div><div class="glow g2"></div><div class="glow g3"></div><div class="grid"></div>
+  <div class="stage">
+    <div class="top">
+      <div class="brand">
+        <div class="mark"><svg viewBox="0 0 1024 1024"><path fill-rule="evenodd" fill="#EDE9DF" d="M 344 176 H 400 A 336 336 0 0 1 400 848 H 344 A 56 56 0 0 1 288 792 V 232 A 56 56 0 0 1 344 176 Z M 400 288 A 224 224 0 0 1 400 736 Z"/><rect x="428" y="400" width="56" height="224" rx="28" fill="#E3B879"/></svg></div>
+        <b>PaneDesk</b><span>桌面系统</span>
+      </div>
+      <div class="tag">Windows 11 · 全功能</div>
+    </div>
+
+    <div class="eyebrow">一 个 软 件 · 14 个 窗 口 · 一 套 桌 面</div>
+    <h1><span class="l">自己写的桌面，</span><span class="gold">功能全在这</span></h1>
+    <div class="sub">装完只剩一张壁纸 <i>·</i> <b>全本地运行</b>，不联网不上传</div>
+
+    <div class="grid-cards">
+      <div class="fc hot"><span class="ic">🐳</span><div class="nm">Dock 栏</div><div class="ds">图标会放大，运行中的程序自动排队</div></div>
+      <div class="fc hot"><span class="ic">🏝</span><div class="nm">灵动岛</div><div class="ds">通知横幅、剪贴板、随记、音乐、天气</div></div>
+      <div class="fc hot"><span class="ic">🗂</span><div class="nm">桌面整理</div><div class="ds">快捷键呼出，文件往分类上一拖就归档</div></div>
+      <div class="fc"><span class="ic">🧩</span><div class="nm">桌面格子</div><div class="ds">时钟 / 监控 / 随记 / 文件格，随便摆</div></div>
+      <div class="fc"><span class="ic">🖥</span><div class="nm">工作台</div><div class="ds">下班倒计时、发薪日、待办、节气节日</div></div>
+      <div class="fc"><span class="ic">🗑</span><div class="nm">隐形回收站</div><div class="ds">左下角小球，光标靠近才浮出来</div></div>
+      <div class="fc"><span class="ic">🎯</span><div class="nm">工作激励</div><div class="ds">今日已挣跳表，小目标和大件心愿单</div></div>
+      <div class="fc"><span class="ic">💰</span><div class="nm">收入组件</div><div class="ds">常驻桌面的小玻璃卡，精确到秒</div></div>
+      <div class="fc"><span class="ic">🌐</span><div class="nm">异地联机</div><div class="ds">一张票据，朋友直接进你的局域网</div></div>
+      <div class="fc"><span class="ic">🎛</span><div class="nm">控制中心</div><div class="ds">音量 / Wi-Fi / 蓝牙，比系统那个顺手</div></div>
+      <div class="fc"><span class="ic">🧰</span><div class="nm">工具箱</div><div class="ds">翻译、图片压缩、视频下载、二维码</div></div>
+      <div class="fc"><span class="ic">🎨</span><div class="nm">外观与快捷键</div><div class="ds">任务栏透明、明暗主题、全局热键</div></div>
+    </div>
+
+    <div class="foot">
+      <div class="chips"><div class="chip"><b>全本地</b> 运行 · 不上传</div><div class="chip">无广告 · 无会员</div></div>
+      <div class="sig">PaneDesk / Windows 11</div>
+    </div>
+  </div>
+</body>
+</html>

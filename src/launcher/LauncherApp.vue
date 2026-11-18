@@ -8,7 +8,9 @@ import {
   DEFAULT_LAUNCHER_CONFIG,
   LAUNCHER_ALL_TAB,
   LAUNCHER_DEFAULT_GROUP,
+  addTilesToGroups,
   glassAlpha,
+  tidyAutoGroups,
 } from '@/shared/dock-config'
 import { useFileIcons } from '@/shared/file-icon'
 
@@ -291,28 +293,48 @@ interface ProbeResult {
  *  1. 悬停的那个分类胶囊（dropOnTab，用户明确指着它）
  *  2. 当前选中的分类（activeTab）
  *  3. 未分类 —— 「全部」视图横跨所有分类，没有单一归属，只能回退到这里 */
+/**
+ * 拖入 / 添加到启动台：判重 + 自动分类。
+ *
+ * 分类优先级：显式指定（拖到胶囊上）> 当前正在看的分类 > 按类型自动归到
+ * 「应用 / 文件夹 / 文件」> 「未分类」。判重口径见 dock-config.ts::tileIdentity，
+ * 同一个文件重复拖入不会再产生第二个磁贴。
+ */
 async function addPaths(paths: string[], preferGroup = '') {
   if (!paths.length) return
-  const target =
-    groupById(preferGroup) ??
-    (activeTab.value === 'all' ? undefined : groupById(activeTab.value)) ??
-    groupById(LAUNCHER_DEFAULT_GROUP) ??
-    groups.value[0]
-  if (!target) return
-  const added: Tile[] = []
+  const prefer = preferGroup || (activeTab.value === 'all' ? '' : activeTab.value)
+  const probed: Tile[] = []
   for (const p of paths) {
     try {
       const r = await invoke<ProbeResult>('probe_path', { path: p })
-      added.push({ kind: r.kind, name: r.name, target: r.target })
+      probed.push({ kind: r.kind, name: r.name, target: r.target })
     } catch {
       console.error(`[launcher] cannot add ${p}`)
     }
   }
-  if (added.length) {
-    target.items.push(...added)
-    await persist(`added ${added.length}`)
-    flash(`已加入「${target.name}」${added.length} 项`)
+  if (!probed.length) return
+  const res = addTilesToGroups(groups.value, probed, prefer)
+  if (res.added.length) {
+    await persist(`added ${res.added.length}`)
+    flash(
+      res.dup
+        ? `已加入 ${res.added.length} 项，跳过重复 ${res.dup} 项`
+        : `已加入 ${res.added.length} 项`,
+    )
+  } else if (res.dup) {
+    flash('这些项目已经在启动台里了')
   }
+}
+
+/** 一键整理：全局去重 + 把「未分类」里能分流的磁贴归到 应用 / 文件夹 / 文件 */
+async function tidyAll() {
+  const res = tidyAutoGroups(groups.value)
+  if (!res.moved && !res.dup) {
+    flash('已经很整齐了')
+    return
+  }
+  await persist('tidy')
+  flash(`已整理：归类 ${res.moved} 项${res.dup ? `，去重 ${res.dup} 项` : ''}`)
 }
 
 async function removeAt(groupId: string, i: number) {
@@ -1273,6 +1295,7 @@ onUnmounted(() => {
               </template>
             </button>
           </template>
+          <button class="l-tab l-tab-tidy" title="一键整理：去重 + 按类型归类" @click="tidyAll">整</button>
           <button class="l-tab l-tab-add" title="新建分类" @click="addGroup">＋</button>
         </div>
 

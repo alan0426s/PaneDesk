@@ -1,0 +1,1 @@
+const e={fadeIn:160,fadeOut:120,closeScale:130,tooltip:450,panelSwap:320,calendarMonth:260,noticeLeave:340,ripplePanel:520,rippleBar:720,inkSwitch:450,iconHop:480,statusHold:1500,widgetGlide:240,listItem:250,listStep:13},a={out:"cubic-bezier(0.22, 1, 0.36, 1)"};`${e.fadeIn}`;`${e.closeScale}`,`${e.fadeOut}`;export{a as C,e as M};

@@ -1,16 +1,20 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
+import { emit } from '@tauri-apps/api/event'
 import { App } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
-import ShortcutRecorder from '@/components/settings/ShortcutRecorder.vue'
 import ValueSlider from '@/components/settings/ValueSlider.vue'
 import { winListen } from '@/shared/events'
 import { cachedTheme, setTheme, type ThemeMode } from '@/shared/theme'
 
 const { message } = App.useApp()
+
+/** 跳到「快捷键管理」页：走 App.vue 已经在听的同一个事件通道（KeepAlive 下切页是瞬时的） */
+function gotoShortcuts() {
+  void emit('app-open-settings', 'shortcuts').catch(() => {})
+}
 
 /* ---------------- 外观：主设置主题（亮 / 暗） ----------------
  * 单一事实来源是 Rust 的 app.settings.json；这里只负责切换主设置界面。
@@ -61,98 +65,6 @@ async function onTaskbarToggle(v: boolean) {
 }
 
 
-
-/* ---------------- 桌面时钟挂件 ----------------
- * 界面/农历算法移植自 DesktopClock（MIT）。开关走 clock.json，开即建窗、关即关窗。 */
-interface ClockSettings {
-  enabled: boolean
-  x: number
-  y: number
-  timeSize: number
-  showSeconds: boolean
-  showWeather: boolean
-  cityName: string
-  cityCode: string
-}
-
-const clock = ref<ClockSettings>({
-  enabled: false,
-  x: -1,
-  y: -1,
-  timeSize: 64,
-  showSeconds: true,
-  showWeather: true,
-  cityName: '北京',
-  cityCode: '101010100',
-})
-const clockBusy = ref(false)
-
-/* 城市搜索（中国天气网接口由 Rust 代理，前端只拿结果） */
-interface CityHit {
-  code: string
-  name: string
-}
-const cityOptions = ref<{ value: string; label: string }[]>([])
-let cityTimer: number | undefined
-
-function searchCities(q: string) {
-  const query = q.trim()
-  window.clearTimeout(cityTimer)
-  cityTimer = window.setTimeout(async () => {
-    try {
-      const list = await invoke<CityHit[]>('weather_search', { query })
-      cityOptions.value = list.map((c) => ({ value: `${c.name}|${c.code}`, label: c.name }))
-    } catch (e) {
-      console.error('[settings] weather_search failed', e)
-    }
-  }, 200)
-}
-
-async function onCityPick(v: unknown) {
-  const [name, code] = String(v ?? '').split('|')
-  if (!name || !code) return
-  try {
-    await invoke('set_clock_city', { name, code })
-    clock.value.cityName = name
-    clock.value.cityCode = code
-    message.success(`天气城市已切换为「${name}」`)
-  } catch (e) {
-    message.error(String(e))
-  }
-}
-
-async function loadClock() {
-  try {
-    clock.value = await invoke<ClockSettings>('load_clock_settings')
-  } catch (e) {
-    console.error('[settings] load clock failed', e)
-  }
-}
-
-async function onClockEnabled(v: boolean) {
-  clockBusy.value = true
-  try {
-    await invoke('set_clock_enabled', { enabled: v })
-    clock.value.enabled = v
-    message.success(v ? '桌面时钟已显示' : '桌面时钟已关闭')
-  } catch (e) {
-    message.error(String(e))
-    clock.value.enabled = !v
-  } finally {
-    clockBusy.value = false
-  }
-}
-
-let clockSaveTimer: number | undefined
-function saveClock(patch: Partial<ClockSettings>) {
-  clock.value = { ...clock.value, ...patch }
-  window.clearTimeout(clockSaveTimer)
-  clockSaveTimer = window.setTimeout(() => {
-    void invoke('save_clock_settings', { settings: clock.value }).catch((e) =>
-      message.error(String(e)),
-    )
-  }, 250)
-}
 
 /* ---------------- 开机自启动 ----------------
  * Rust 侧写 HKCU\...\Run 键（值 = 当前 exe 路径），不用插件。
@@ -211,48 +123,45 @@ async function onIcons(v: boolean) {
   }
 }
 
-/* ---------------- 桌面图标全局快捷键 ----------------
- * 与桌面整理共用一个注册表（见 commands.rs 的 apply_pair）：任一键变更时
- * Rust 会把两枚键一起重注册，避免 unregister_all 把另一枚静默注销。 */
+/* ---------------- 任务管理器（Argus）全局快捷键 ----------------
+ * 走同一张槽位表（commands.rs 的 SLOT_*，第 6 槽）。没装 Argus 时
+ * 「现在打开」会把用户带到下载中心的联动下载。 */
 
-const iconsShortcut = ref('')
-const iconsShortcutOk = ref(true)
+const tmShortcut = ref('')
+const tmShortcutOk = ref(true)
 
-async function loadIconsShortcut() {
+async function loadTmShortcut() {
   try {
-    const s = await invoke<{ desktopIconsShortcut?: string }>('load_app_settings')
-    iconsShortcut.value = s?.desktopIconsShortcut ?? ''
+    const s = await invoke<{ taskManagerShortcut?: string }>('load_app_settings')
+    tmShortcut.value = s?.taskManagerShortcut ?? ''
   } catch (e) {
-    console.error('[settings] load desktop icons shortcut failed', e)
+    console.error('[settings] load task manager shortcut failed', e)
   }
 }
 
-/** 快捷键是否真的注册上了（被别的程序占用时为 false） */
-async function checkIconsShortcut() {
+async function checkTmShortcut() {
   try {
-    iconsShortcutOk.value = await invoke<boolean>('desktop_icons_shortcut_active')
+    tmShortcutOk.value = await invoke<boolean>('task_manager_shortcut_active')
   } catch {
-    iconsShortcutOk.value = true
+    tmShortcutOk.value = true
   }
 }
 
-async function onIconsShortcut(accel: string) {
-  const previous = iconsShortcut.value
+async function onTmShortcut(accel: string) {
+  const previous = tmShortcut.value
   if (accel === previous) return
-  iconsShortcut.value = accel
+  tmShortcut.value = accel
   try {
-    await invoke('set_desktop_icons_shortcut', { shortcut: accel })
-    message.success(accel ? `桌面图标快捷键已更新：${accel}` : '已清除桌面图标快捷键')
+    await invoke('set_task_manager_shortcut', { shortcut: accel })
+    message.success(accel ? `任务管理器快捷键已更新：${accel}` : '已清除任务管理器快捷键')
   } catch (e) {
-    // 注册失败（被占用 / 与桌面整理键冲突）：回滚显示，让用户重录
-    iconsShortcut.value = previous
+    tmShortcut.value = previous
     message.error(String(e))
   }
-  await checkIconsShortcut()
+  await checkTmShortcut()
 }
 
-/** 录制期间临时停用已注册的全局快捷键，免得按到旧键把面板或图标切掉 */
-async function onIconsRecording(rec: boolean) {
+async function onTmRecording(rec: boolean) {
   try {
     await invoke('suspend_launcher_shortcut', { suspended: rec })
   } catch {
@@ -260,57 +169,9 @@ async function onIconsRecording(rec: boolean) {
   }
 }
 
-/* ---------------- 计算器全局快捷键 ----------------
- * 和上面几枚共用一个注册表（commands.rs 的 SLOT_*），改任意一个都会把
- * 五个槽位一起重注册，不会互相静默注销。 */
-
-const calcShortcut = ref('')
-const calcShortcutOk = ref(true)
-
-async function loadCalcShortcut() {
-  try {
-    const s = await invoke<{ calculatorShortcut?: string }>('load_app_settings')
-    calcShortcut.value = s?.calculatorShortcut ?? ''
-  } catch (e) {
-    console.error('[settings] load calculator shortcut failed', e)
-  }
-}
-
-async function checkCalcShortcut() {
-  try {
-    calcShortcutOk.value = await invoke<boolean>('calculator_shortcut_active')
-  } catch {
-    calcShortcutOk.value = true
-  }
-}
-
-async function onCalcShortcut(accel: string) {
-  const previous = calcShortcut.value
-  if (accel === previous) return
-  calcShortcut.value = accel
-  try {
-    await invoke('set_calculator_shortcut', { shortcut: accel })
-    message.success(accel ? `计算器快捷键已更新：${accel}` : '已清除计算器快捷键')
-  } catch (e) {
-    // 注册失败（被占用 / 与其它槽位冲突）：回滚显示，让用户重录
-    calcShortcut.value = previous
-    message.error(String(e))
-  }
-  await checkCalcShortcut()
-}
-
-/** 录制期间同样要停掉已注册的键，否则按到 Ctrl+Alt+C 会当场弹出计算器 */
-async function onCalcRecording(rec: boolean) {
-  try {
-    await invoke('suspend_launcher_shortcut', { suspended: rec })
-  } catch {
-    /* 非 Tauri 环境忽略 */
-  }
-}
-
-/** 设置页里先试一下：不用记快捷键也能立刻验证能不能打开 */
-function openCalculator() {
-  void invoke('open_calculator').catch((e) => message.error(String(e)))
+/** 没装 Argus 时后端会顺手把下载中心拉到前台，并把报错文案给这里 toast */
+function openTaskManager() {
+  void invoke('open_task_manager').catch((e) => message.warning(String(e)))
 }
 
 /* ---------------- 配置导出 / 导入 ----------------
@@ -356,6 +217,7 @@ async function onFilePick(e: Event) {
 }
 
 let unlistenIcons: (() => void) | undefined
+let unlistenTaskbar: (() => void) | undefined
 
 /* ---------------- 桌面回收站 ----------------
  * 默认关闭。打开后 Rust 在桌面左下角建一个透明小窗（平时鼠标穿透），
@@ -425,24 +287,26 @@ onMounted(async () => {
   } catch (e) {
     console.error('[settings] listen desktop-icons-changed failed', e)
   }
+  // 系统任务栏也一样：快捷键（第 7 槽位）切完，开关状态要跟着走
+  try {
+    unlistenTaskbar = await winListen<boolean>('taskbar-hidden-changed', (e) => {
+      taskbarHidden.value = !!e.payload
+    })
+  } catch (e) {
+    console.error('[settings] listen taskbar-hidden-changed failed', e)
+  }
   await Promise.all([
     loadTheme(),
     loadAutostart(),
     loadIcons(),
-    loadIconsShortcut(),
-    checkIconsShortcut(),
-    loadCalcShortcut(),
-    checkCalcShortcut(),
-    loadClock(),
     loadTaskbar(),
     loadTrash(),
   ])
-  // 预填城市候选，点开下拉就能选
-  searchCities('')
 })
 
 onUnmounted(() => {
   unlistenIcons?.()
+  unlistenTaskbar?.()
   window.clearTimeout(trashSizeTimer)
 })
 </script>
@@ -519,43 +383,16 @@ onUnmounted(() => {
         />
       </SettingsRow>
 
+      <!-- 快捷键已统一到「设置 → 快捷键管理」：这里只留一句入口提示，
+           避免同一个键在两个页面各有一份录制器，改完不知道哪份生效。 -->
       <SettingsRow
-        title="桌面图标快捷键"
-        :subtitle="
-          iconsShortcutOk
-            ? '全局生效：一键隐藏 / 显示桌面图标。点方框录制，Backspace 清除。'
-            : '未生效：这个组合键已被系统或其他程序占用，请换一个'
-        "
+        title="全局快捷键"
+        subtitle="桌面图标 / 计算器 / 翻译 / 工作台 / 桌面整理的快捷键已集中到「快捷键管理」页统一设置"
       >
         <template #lead>
           <span class="g-lead">⌨️</span>
         </template>
-        <a-tag v-if="!iconsShortcutOk" color="warning" style="margin: 0">未生效</a-tag>
-        <ShortcutRecorder
-          :value="iconsShortcut"
-          @update:value="onIconsShortcut"
-          @recording="onIconsRecording"
-        />
-      </SettingsRow>
-
-      <SettingsRow
-        title="计算器快捷键"
-        :subtitle="
-          calcShortcutOk
-            ? '全局生效：随时唤出 Windows 自带的计算器。点方框录制，Backspace 清除。'
-            : '未生效：这个组合键已被系统或其他程序占用，请换一个'
-        "
-      >
-        <template #lead>
-          <span class="g-lead">🧮</span>
-        </template>
-        <a-tag v-if="!calcShortcutOk" color="warning" style="margin: 0">未生效</a-tag>
-        <a-button size="small" @click="openCalculator">现在打开</a-button>
-        <ShortcutRecorder
-          :value="calcShortcut"
-          @update:value="onCalcShortcut"
-          @recording="onCalcRecording"
-        />
+        <a-button size="small" @click="gotoShortcuts">去设置</a-button>
       </SettingsRow>
 
       <SettingsRow
@@ -624,54 +461,6 @@ onUnmounted(() => {
           accept=".json,application/json"
           style="display: none"
           @change="onFilePick"
-        />
-      </SettingsRow>
-    </SettingsSection>
-
-    <SettingsSection
-      title="桌面时钟"
-      desc="桌面时钟挂件（移植自 DesktopClock）：公历/农历/星期/节日/节气，拖动可摆放。"
-      anchor="桌面时钟"
-    >
-      <SettingsRow
-        title="显示桌面时钟"
-        subtitle="在桌面上显示时钟挂件；关闭后窗口销毁，设置保留"
-      >
-        <a-switch
-          :checked="clock.enabled"
-          :loading="clockBusy"
-          @change="(v: unknown) => onClockEnabled(Boolean(v))"
-        />
-      </SettingsRow>
-      <SettingsRow title="时间字号" subtitle="整块挂件按此字号等比缩放">
-        <ValueSlider
-          :value="clock.timeSize"
-          :min="32"
-          :max="140"
-          unit=" px"
-          @update:value="(v: number) => saveClock({ timeSize: v })"
-        />
-      </SettingsRow>
-      <SettingsRow title="显示秒" subtitle="时间右侧的小字秒数">
-        <a-switch
-          :checked="clock.showSeconds"
-          @change="(v: unknown) => saveClock({ showSeconds: Boolean(v) })"
-        />
-      </SettingsRow>
-      <SettingsRow title="显示天气" subtitle="城市 / 天气 / 当前温度 / 今日高低温 / 风向 / 湿度">
-        <a-switch
-          :checked="clock.showWeather"
-          @change="(v: unknown) => saveClock({ showWeather: Boolean(v) })"
-        />
-      </SettingsRow>
-      <SettingsRow :title="`天气城市：${clock.cityName}`" subtitle="输入城市名筛选，点选结果生效">
-        <a-auto-complete
-          :options="cityOptions"
-          placeholder="输入城市名"
-          style="width: 180px"
-          :filter-option="false"
-          @search="searchCities"
-          @select="onCityPick"
         />
       </SettingsRow>
     </SettingsSection>

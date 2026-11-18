@@ -71,29 +71,29 @@ pub fn close(app: &AppHandle) {
 
 /// Dock 控制中心按钮：开着就收起，关着就打开
 #[tauri::command]
-pub fn cc_toggle(app: AppHandle, cx: f64, top: f64) {
+pub fn cc_toggle(app: AppHandle, window: tauri::WebviewWindow, cx: f64, top: f64) {
     if POPUP.really_shown(&app) {
         POPUP.hide(&app);
     } else {
         crate::atrium_panels::close_all(&app);
         crate::start_menu::close(&app);
-        show_impl(&app, cx, top);
+        show_impl(&app, cx, top, &window.label().to_string());
     }
 }
 
 /// 在 Dock 上方打开控制中心。`cx` 是按钮中心（Dock 窗口内 CSS px），`top` 是面板上沿。
 #[tauri::command]
-pub fn cc_show(app: AppHandle, cx: f64, top: f64) {
-    show_impl(&app, cx, top);
+pub fn cc_show(app: AppHandle, window: tauri::WebviewWindow, cx: f64, top: f64) {
+    show_impl(&app, cx, top, &window.label().to_string());
 }
 
-fn show_impl(app: &AppHandle, cx: f64, top: f64) {
+fn show_impl(app: &AppHandle, cx: f64, top: f64, dock_label: &str) {
     let Some(win) = app.get_webview_window(LABEL) else {
         let handle = app.clone();
         std::thread::spawn(move || init(&handle));
         return;
     };
-    let dock = app.get_webview_window("dock");
+    let dock = app.get_webview_window(dock_label);
     let scale = dock
         .as_ref()
         .and_then(|d| d.scale_factor().ok())
@@ -105,7 +105,11 @@ fn show_impl(app: &AppHandle, cx: f64, top: f64) {
         .unwrap_or((0.0, 0.0));
 
     let mut x = dx + cx * scale - (CC_W * scale) / 2.0;
-    if let Some(a) = crate::commands::primary_work_area(&app) {
+    // 钳制按锚点 Dock 那块屏（副屏上算出来的 4000+ 不能被主屏区间压回去）
+    if let Some(a) = crate::commands::work_area_at(
+        &app,
+        crate::commands::dock_monitor_index(dock_label).unwrap_or(0),
+    ) {
         let left = a.x as f64 + 8.0 * scale;
         let right = a.x as f64 + a.width as f64 - (CC_W + 8.0) * scale;
         if right > left {
@@ -127,6 +131,7 @@ fn show_impl(app: &AppHandle, cx: f64, top: f64) {
         gen,
         WatchConfig {
             card_inset: PAD,
+            dock_label: dock_label.to_string(),
             dock_inset: -8.0,
             leave_grace: None,
             scale,

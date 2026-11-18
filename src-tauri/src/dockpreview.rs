@@ -97,14 +97,22 @@ pub fn dock_preview_data() -> PreviewData {
 
 /// 显示预览。`cx` 是锚点中心（Dock 窗口内 CSS px），`top` 是面板上沿（CSS px）。
 #[tauri::command]
-pub fn dock_preview_show(app: AppHandle, cx: f64, top: f64, mode: String, group_key: String) {
+pub fn dock_preview_show(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    cx: f64,
+    top: f64,
+    mode: String,
+    group_key: String,
+) {
+    let dock_label = window.label().to_string();
     let Some(win) = app.get_webview_window(LABEL) else {
         // 启动时建窗失败（WebView2 未就绪）→ 换线程补建
         let handle = app.clone();
         std::thread::spawn(move || init(&handle));
         return;
     };
-    let dock = app.get_webview_window("dock");
+    let dock = app.get_webview_window(&dock_label);
     let scale = dock
         .as_ref()
         .and_then(|d| d.scale_factor().ok())
@@ -117,7 +125,11 @@ pub fn dock_preview_show(app: AppHandle, cx: f64, top: f64, mode: String, group_
 
     let mut x = dx + cx * scale - (PREVIEW_W * scale) / 2.0;
     let mut ph = PREVIEW_H;
-    if let Some(a) = crate::commands::primary_work_area(&app) {
+    // 按锚点 Dock 那块屏钳制（副屏预览不能被主屏工作区拽回来）
+    if let Some(a) = crate::commands::work_area_at(
+        &app,
+        crate::commands::dock_monitor_index(&dock_label).unwrap_or(0),
+    ) {
         let left = a.x as f64 + 8.0 * scale;
         let right = a.x as f64 + a.width as f64 - (PREVIEW_W + 8.0) * scale;
         if right > left {
@@ -157,6 +169,7 @@ pub fn dock_preview_show(app: AppHandle, cx: f64, top: f64, mode: String, group_
         gen,
         WatchConfig {
             card_inset: -12.0,
+            dock_label: dock_label.clone(),
             dock_inset: -12.0,
             leave_grace: Some(LEAVE_GRACE),
             scale,

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { emit } from '@tauri-apps/api/event'
 import { winListen } from '@/shared/events'
 import { App as AntApp } from 'ant-design-vue'
 import type {
@@ -15,12 +16,13 @@ import {
   LAUNCHER_ALL_TAB,
   LAUNCHER_DEFAULT_GROUP,
   TILE_KINDS,
+  addTilesToGroups,
   normalizeUrl,
+  tidyAutoGroups,
 } from '@/shared/dock-config'
 import { useFileIcons } from '@/shared/file-icon'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
-import ShortcutRecorder from '@/components/settings/ShortcutRecorder.vue'
 import SortableTiles from '@/components/settings/SortableTiles.vue'
 import ValueSlider from '@/components/settings/ValueSlider.vue'
 
@@ -219,7 +221,6 @@ let unlistenCfg: (() => void) | undefined
 
 onMounted(async () => {
   await load()
-  await checkShortcut()
   try {
     unlistenCfg = await winListen('launcher-config-changed', () => {
       void load()
@@ -248,6 +249,12 @@ onMounted(async () => {
 
 onActivated(() => {
   pageActive.value = true
+  // 快捷键现在在别的页面改，回到本页只刷这一个字段（不动面板草稿）
+  void invoke<{ shortcut: string }>('load_launcher_config')
+    .then((fresh) => {
+      if (typeof fresh?.shortcut === 'string') config.value.shortcut = fresh.shortcut
+    })
+    .catch(() => {})
 })
 onDeactivated(() => {
   pageActive.value = false
@@ -322,28 +329,53 @@ function resetPanel() {
 }
 
 async function persist(tip = '已保存，桌面整理面板已实时生效') {
+  // 快捷键的总开关在「快捷键管理」页：这里保存整份 config，
+  // 先用磁盘上的最新值刷新一遍，免得把在那边刚改过的键覆盖回旧值。
+  try {
+    const fresh = await invoke<{ shortcut: string }>('load_launcher_config')
+    config.value.shortcut = fresh.shortcut
+  } catch {
+    /* 读不到就按内存里的存，不影响其它字段 */
+  }
   await invoke('save_launcher_config', { config: config.value })
   message.success(tip)
 }
 
-/** 拖进来的文件一律进「未分类」 */
+/** 拖进来 / 手动添加：判重 + 自动归类（应用 / 文件夹 / 文件），网站留在「未分类」 */
 async function addPaths(paths: string[]) {
   if (!paths.length) return
-  const target = groups.value.find((g) => g.id === LAUNCHER_DEFAULT_GROUP) ?? groups.value[0]
-  if (!target) return
-  const added: Tile[] = []
+  const probed: Tile[] = []
   for (const p of paths) {
     try {
       const r = await invoke<ProbeResult>('probe_path', { path: p })
-      added.push({ kind: r.kind, name: r.name, target: r.target })
+      probed.push({ kind: r.kind, name: r.name, target: r.target })
     } catch {
       message.error(`无法添加：${p}`)
     }
   }
-  if (added.length) {
-    target.items.push(...added)
-    await persist(`已拖入添加 ${added.length} 个磁贴`)
+  if (!probed.length) return
+  const res = addTilesToGroups(groups.value, probed)
+  if (res.added.length) {
+    await persist(
+      res.dup
+        ? `已添加 ${res.added.length} 个磁贴，跳过重复 ${res.dup} 个`
+        : `已添加 ${res.added.length} 个磁贴`,
+    )
+  } else if (res.dup) {
+    message.info('这些项目已经在启动台里了')
   }
+}
+
+/** 一键整理：全局去重 + 未分类里能分流的磁贴自动归类（不动用户自建分类） */
+async function tidyAll() {
+  const res = tidyAutoGroups(groups.value)
+  if (!res.moved && !res.dup) {
+    message.info('已经很整齐了，没有可整理的磁贴')
+    return
+  }
+  await persist(
+    `已整理：归类 ${res.moved} 项${res.dup ? `，去重 ${res.dup} 项` : ''}`,
+  )
 }
 
 function addTile() {
@@ -352,72 +384,35 @@ function addTile() {
     message.warning('名称不能为空')
     return
   }
-  const g = groups.value.find((x) => x.id === LAUNCHER_DEFAULT_GROUP) ?? groups.value[0]
+  let tile: Tile
   if (kind === 'web') {
     const url = normalizeUrl(target)
     if (!url) {
       message.warning('请输入合法的网站链接，例如 example.com 或 https://example.com')
       return
     }
-    g?.items.push({
-      kind: 'web',
-      name: name.trim(),
-      target: url,
-      browser: browser || undefined,
-    })
+    tile = { kind: 'web', name: name.trim(), target: url, browser: browser || undefined }
   } else {
     if (!target.trim()) {
       message.warning('目标路径不能为空')
       return
     }
-    g?.items.push({ kind, name: name.trim(), target: target.trim() } as Tile)
+    tile = { kind, name: name.trim(), target: target.trim() } as Tile
+  }
+  // 同样走判重 + 归类（网站留在「未分类」，应用等进对应固定分类）
+  const res = addTilesToGroups(groups.value, [tile])
+  if (!res.added.length) {
+    message.info('这个项目已经在启动台里了')
+    return
   }
   adding.value = false
   form.value = { kind: 'app', name: '', target: '', browser: '' }
   persist()
 }
 
-/* ---------------- 全局快捷键 ---------------- */
-
-/** 快捷键是否真的注册上了（被别的程序占用时为 false） */
-const shortcutOk = ref(true)
-
-async function checkShortcut() {
-  try {
-    shortcutOk.value = await invoke<boolean>('launcher_shortcut_active')
-  } catch {
-    shortcutOk.value = true
-  }
-}
-
-/**
- * 录制完即时保存（照 GlassDesk 的 ShortcutRecorder「录制后自动保存」）。
- *
- * 保存的是整份 config，其中 panel 用的是**已确认值**（panelDraft 草稿不在 config 里），
- * 所以不会顺带把没点确认的面板样式写进去。
- */
-async function onShortcut(accel: string) {
-  const previous = config.value.shortcut
-  if (accel === previous) return
-  config.value.shortcut = accel
-  try {
-    await invoke('save_launcher_config', { config: config.value })
-    message.success(accel ? `快捷键已更新：${accel}` : '已清除快捷键')
-  } catch (e) {
-    // 注册失败（多半是被别的程序占用）：回滚显示，让用户重录一个
-    config.value.shortcut = previous
-    message.error(String(e))
-  }
-  await checkShortcut()
-}
-
-/** 录制期间临时停用全局快捷键，免得按到旧键把面板弹出来抢焦点 */
-async function onRecording(rec: boolean) {
-  try {
-    await invoke('suspend_launcher_shortcut', { suspended: rec })
-  } catch {
-    /* 非 Tauri 环境忽略 */
-  }
+/** 快捷键已统一到「设置 → 快捷键管理」 */
+function gotoShortcuts() {
+  void emit('app-open-settings', 'shortcuts').catch(() => {})
 }
 </script>
 
@@ -488,6 +483,9 @@ async function onRecording(rec: boolean) {
         title="磁贴"
         :desc="`共 ${totalCount} 项。按住一行拖动可在分类内换位置；每行的「分类」下拉可把磁贴移到别的分类。桌面整理面板里的操作与此完全同步。`"
       >
+        <div class="row-actions" style="margin-bottom: 10px">
+          <a-button size="small" @click="tidyAll">一键整理（去重 + 归类）</a-button>
+        </div>
         <div v-for="g in groups" :key="g.id" class="cat-block">
           <div class="cat-bar">
             <span class="cat-bar-name">{{ g.name }}</span>
@@ -550,22 +548,10 @@ async function onRecording(rec: boolean) {
 
       <SettingsSection
         title="快捷键"
-        desc="全局生效：在任意窗口都能用它呼出 / 收起居中面板。点方框开始录制，按下组合键即刻保存；Esc 取消，Backspace 清除。录完会立即生效，无需点确认。"
+        desc="全局生效：在任意窗口都能用它呼出 / 收起居中面板。录制器已统一到「设置 → 快捷键管理」，在那边改完立即生效。"
       >
-        <SettingsRow
-          title="开关桌面整理"
-          :subtitle="
-            shortcutOk
-              ? '建议至少带一个 Ctrl / Alt / Win 修饰键，否则会和正常打字抢键'
-              : '未生效：这个组合键已被系统或其他程序占用，请换一个'
-          "
-        >
-          <a-tag v-if="!shortcutOk" color="warning" style="margin: 0">未生效</a-tag>
-          <ShortcutRecorder
-            :value="config.shortcut"
-            @update:value="onShortcut"
-            @recording="onRecording"
-          />
+        <SettingsRow title="开关桌面整理" :subtitle="`当前：${config.shortcut || '未设置'}`">
+          <a-button size="small" @click="gotoShortcuts">去快捷键管理</a-button>
         </SettingsRow>
       </SettingsSection>
 

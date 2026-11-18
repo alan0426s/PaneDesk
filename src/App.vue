@@ -13,9 +13,10 @@ import GeneralSettings from './views/GeneralSettings.vue'
 import MemoSettings from './views/MemoSettings.vue'
 import ToolboxSettings from './views/ToolboxSettings.vue'
 import WorkbenchSettings from './views/WorkbenchSettings.vue'
-import IncentiveSettings from './views/IncentiveSettings.vue'
+import WidgetSettings from './views/WidgetSettings.vue'
 import IslandSettings from './views/IslandSettings.vue'
 import TodoSettings from './views/TodoSettings.vue'
+import ShortcutSettings from './views/ShortcutSettings.vue'
 import DownloadCenter from './views/DownloadCenter.vue'
 import NetworkSettings from './views/NetworkSettings.vue'
 
@@ -30,7 +31,7 @@ const navItems = [
   // 工作台先整体停用（用户要求：不渲染任何工作台相关入口）。
   // 恢复时把这一行和 pageMap 里的 workbench 一起放开即可。
   // { key: 'workbench', label: '工作台', icon: '🌌' },
-  { key: 'incentive', label: '工作激励', icon: '🎯' },
+  { key: 'widgets', label: '桌面小组件', icon: '🪟' },
   { key: 'island', label: '灵动岛', icon: '🏝️' },
   { key: 'dock', label: 'Dock 设置', icon: '🧩' },
   { key: 'launcher', label: '桌面整理', icon: '🗂️' },
@@ -39,6 +40,7 @@ const navItems = [
   { key: 'download', label: '下载中心', icon: '📥' },
   { key: 'network', label: '异地联机', icon: '🌐' },
   { key: 'toolbox', label: '工具箱', icon: '🧰' },
+  { key: 'shortcuts', label: '快捷键管理', icon: '⌨️' },
   { key: 'todo', label: '待办', icon: '✅' },
   { key: 'capture', label: '快速捕获', icon: '⚡' },
   { key: 'settings', label: '设置', icon: '⚙️' },
@@ -99,7 +101,9 @@ const currentLabel = computed(
 const pageMap: Record<string, Component> = {
   // 工作台整体停用，见 navItems 里的说明
   // workbench: WorkbenchSettings,
-  incentive: IncentiveSettings,
+  // 工作激励已并入「桌面小组件」；保留旧 key 兼容深链 / 已保存的跳转事件
+  widgets: WidgetSettings,
+  incentive: WidgetSettings,
   island: IslandSettings,
   dock: DockSettings,
   launcher: LauncherSettings,
@@ -108,6 +112,7 @@ const pageMap: Record<string, Component> = {
   download: DownloadCenter,
   network: NetworkSettings,
   toolbox: ToolboxSettings,
+  shortcuts: ShortcutSettings,
   todo: TodoSettings,
   settings: GeneralSettings,
 }

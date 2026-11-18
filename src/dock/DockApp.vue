@@ -4,8 +4,14 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import LiquidGlass from '@/components/LiquidGlass.vue'
-import type { DockConfig, Tile } from '@/shared/dock-config'
-import { DEFAULT_DOCK_CONFIG, glassAlpha } from '@/shared/dock-config'
+import type { DockConfig, FixedTileKind, Tile } from '@/shared/dock-config'
+import {
+  DEFAULT_DOCK_CONFIG,
+  FIXED_TILE_LABELS,
+  glassAlpha,
+  isFixedTile,
+  isUndeletableTile,
+} from '@/shared/dock-config'
 import { useFileIcons } from '@/shared/file-icon'
 import { winListen } from '@/shared/events'
 import {
@@ -34,7 +40,30 @@ const geometry = ref<TileGeometry[]>([])
 
 const stripRef = ref<HTMLElement>()
 
-const tiles = computed(() => config.value.tiles)
+/** 被隐藏的内置图标种类（开始 / 桌面整理 / 计算器：只能隐藏，不能删除） */
+const hiddenFixed = computed(() => config.value.settings.hiddenFixed ?? [])
+
+/**
+ * 真正画在 Dock 上的磁贴。
+ *
+ * `config.tiles` 里还留着被隐藏的内置图标（占顺序、随时可恢复），
+ * 这里过滤掉它们 —— **之后的索引一律是「可见磁贴」的下标**，
+ * 需要改配置时用 `realIndex()` 换算回 `config.tiles` 的位置。
+ */
+const shownTiles = computed(() =>
+  config.value.tiles
+    .map((t, i) => ({ t, i }))
+    .filter(({ t }) => !(isFixedTile(t) && hiddenFixed.value.includes(t.kind))),
+)
+const tiles = computed(() => shownTiles.value.map((o) => o.t))
+
+/** 可见下标 → config.tiles 下标 */
+function realIndex(i: number): number {
+  return shownTiles.value[i]?.i ?? -1
+}
+
+/** 当前可见的内置图标个数（拖动时给固定区画边界） */
+const fixedShownCount = computed(() => tiles.value.filter((t) => isFixedTile(t)).length)
 const s = computed(() => config.value.settings)
 
 /* ---------------- 运行中的程序（任务切换 + 悬停预览） ----------------
@@ -210,16 +239,38 @@ function onDragMove(e: PointerEvent) {
   }
   // 运行区图标不参与排序：拖到运行区就停在最后一个固定磁贴上
   const raw = indexAtX(e.clientX)
-  const target = Math.min(raw, tiles.value.length - 1)
+  const last = tiles.value.length - 1
+  const fx = fixedShownCount.value
+  const draggingFixed = isFixedTile(tiles.value[p.index])
+  let target = Math.min(raw, last)
+  // 内置图标只能在「固定区」内部调顺序，普通磁贴也不能挤进固定区 ——
+  // 否则用户一拖就把「开始 / 桌面整理 / 计算器」拖到栏中间去了。
+  if (draggingFixed) target = Math.min(target, Math.max(0, fx - 1))
+  else target = Math.max(target, Math.min(fx, last))
   dragOverIndex.value = target
   if (target >= 0 && target !== dragIndex.value) {
-    // 实时换位：磁贴带 left 过渡，会顺着滑过去
-    const arr = config.value.tiles
-    const [m] = arr.splice(dragIndex.value, 1)
-    arr.splice(target, 0, m)
+    moveShown(dragIndex.value, target)
     dragIndex.value = target
     orderChanged = true
   }
+}
+
+/**
+ * 在**可见磁贴**层面换位，再写回 `config.tiles`。
+ *
+ * 不能直接 `config.tiles.splice`：被隐藏的内置图标还占着数组位置，
+ * 可见下标和数组下标是两套。这里保留隐藏项原来的坑位（它们看不见，
+ * 位置无所谓），只把可见的那几格按新顺序重填。
+ */
+function moveShown(from: number, to: number) {
+  const vis = shownTiles.value.map((o) => o.t)
+  const [m] = vis.splice(from, 1)
+  if (!m) return
+  vis.splice(to, 0, m)
+  let k = 0
+  config.value.tiles = config.value.tiles.map((t) =>
+    isFixedTile(t) && hiddenFixed.value.includes(t.kind) ? t : vis[k++],
+  )
 }
 
 async function onDragUp() {
@@ -249,7 +300,7 @@ async function onDragUp() {
 }
 
 function tileLabel(t: Tile): string {
-  if (t.kind === 'launcher') return '桌面整理'
+  if (isFixedTile(t)) return FIXED_TILE_LABELS[t.kind as FixedTileKind]
   if (t.kind === 'thispc') return '此电脑'
   if (t.kind === 'desktopicons') return '切换桌面图标'
   return t.name
@@ -257,7 +308,8 @@ function tileLabel(t: Tile): string {
 
 /** 稳定 key：跟着磁贴走而不是跟着索引走，换位时节点才会平滑移动而不是原地换内容 */
 function tileKey(t: Tile): string {
-  if (t.kind === 'launcher' || t.kind === 'thispc' || t.kind === 'desktopicons') return t.kind
+  if (isFixedTile(t)) return `fixed:${t.kind}`
+  if (t.kind === 'thispc' || t.kind === 'desktopicons') return t.kind
   return `${t.kind}:${t.target || t.name}`
 }
 
@@ -286,11 +338,24 @@ const EXT_COLORS: Record<string, string> = {
 }
 
 function colorOf(t: Tile): string {
+  if (isFixedTile(t)) return '#5f5e5a'
   if (t.kind === 'folder') return '#fa8c16'
   if (t.kind === 'app') return '#1677ff'
   if (t.kind === 'web') return '#722ed1'
   const ext = extOf(t.target)
   return EXT_COLORS[ext] ?? '#5f5e5a'
+}
+
+/** 运行区（未固定）应用的未读角标：同一个口径，按 exe 全路径再按文件名兜底 */
+function runBadge(g: RunningGroup): number {
+  if (!g.path) return 0
+  const exact = unreadByExe.value[normalizeExe(g.path)]
+  if (exact) return exact
+  const stem = fileStem(g.path)
+  for (const [key, n] of Object.entries(unreadByExe.value)) {
+    if (n && fileStem(key) === stem) return n
+  }
+  return 0
 }
 
 /** 磁贴未读角标：tile.target 与 messenger 的 exe 键都规范成「小写 + 反斜杠」 */
@@ -306,7 +371,7 @@ function normalizeExe(p: string): string {
  * 完整路径不一致时再按 exe 文件名兜底（同一个程序可能有 Programs / WindowsApps 两份路径）。
  */
 function badgeOf(t: Tile): number {
-  if (!t?.target || t.kind === 'web') return 0
+  if (!t || !('target' in t) || !t.target || t.kind === 'web') return 0
   // kind=file 的磁贴也可能直接指着 exe，此时 exeForTile 返回空，用 target 兜底
   const exe = exeForTile(t) || (extOf(t.target) === 'exe' ? normalizeExe(t.target) : '')
   if (!exe) return 0
@@ -426,12 +491,12 @@ const wifiLit = computed(() => {
   return Math.max(1, Math.min(3, Math.ceil(barStatus.value.signal / 34)))
 })
 
-/** 栏最左端的开始按钮占 1 个几何槽位（Atrium 的 logo），所有磁贴索引整体后移 */
-const START_SLOTS = 1
+/* 开始按钮已经并入磁贴列表（`kind = 'start'`，见 config.rs 的 ensure_fixed_tiles），
+   所以「固定磁贴」= tiles 数组本身，不再有额外的槽位偏移。 */
 
 /** 应用区（固定 + 运行区）数量；系统区永远排在最右 */
 const appCount = computed(() => tiles.value.length + runningExtras.value.length)
-const dockCount = computed(() => appCount.value + SYSTEM_COUNT + START_SLOTS)
+const dockCount = computed(() => appCount.value + SYSTEM_COUNT)
 
 const runningIcons = ref<Record<string, string>>({})
 watch(
@@ -513,7 +578,7 @@ function schedulePreview(i: number, el: HTMLElement) {
 
 /* ---- 运行区图标 ---- */
 function runStyle(k: number) {
-  return tileStyle(tiles.value.length + k + START_SLOTS)
+  return tileStyle(tiles.value.length + k)
 }
 
 function onRunEnter(k: number, e: PointerEvent) {
@@ -572,18 +637,30 @@ function separatorAt(boundary: number) {
 const separatorStyle = computed(() => {
   const n = tiles.value.length
   if (!runningExtras.value.length || n === 0) return { display: 'none' }
-  return separatorAt(n + START_SLOTS)
+  return separatorAt(n)
 })
 
 /** 应用区与右侧系统区之间的分隔线（常驻应用右边那条） */
 const systemSepStyle = computed(() => {
   if (appCount.value === 0) return { display: 'none' }
-  return separatorAt(appCount.value + START_SLOTS)
+  return separatorAt(appCount.value)
 })
 
-async function onTileClick(i: number) {
+async function onTileClick(i: number, e?: MouseEvent) {
   if (suppressClick) return
   const t = tiles.value[i]
+  if (!t) return
+  // 内置图标：开始打开开始菜单，计算器直接拉起系统计算器
+  if (t.kind === 'start') {
+    onStartClick(e?.currentTarget as HTMLElement | null)
+    return
+  }
+  if (t.kind === 'calculator') {
+    hideTip()
+    hidePreview()
+    void invoke('open_calculator').catch((err) => console.error('[dock] calculator failed', err))
+    return
+  }
   // 应用正在运行：点一下 = 切换（前台→最小化，后台→提到前台）
   const group = runningGroupOf(t)
   if (group) {
@@ -617,7 +694,19 @@ async function openTile(i: number) {
   const t = tiles.value[i]
   if (!t) return
   try {
-    if (t.kind === 'launcher') {
+    if (t.kind === 'start') {
+      // 右键菜单的「打开」没有指针事件，用几何槽位反推磁贴中心
+      const el = stripRef.value
+      const g = geometry.value[i]
+      const left = el?.getBoundingClientRect().left ?? 0
+      const cx = left + (g?.center ?? 0)
+      const panel = stripRef.value?.closest('.dock-panel') as HTMLElement | null
+      hideTip()
+      hidePreview()
+      await invoke('start_toggle', { cx, top: panel?.getBoundingClientRect().top ?? 0 })
+    } else if (t.kind === 'calculator') {
+      await invoke('open_calculator')
+    } else if (t.kind === 'launcher') {
       await invoke('toggle_launcher')
     } else if (t.kind === 'desktopicons') {
       await invoke('toggle_desktop_icons')
@@ -718,13 +807,20 @@ async function load() {
  */
 /**
  * 每次 show 自增的序号：`dock_tip_show` 是异步 invoke，
- * 如果用户在 invoke 回来之前就离开了（快速划过），旧实现会因为「还没算显示过」而不去 hide，
- * 结果提示窗永远挂在屏幕上。用序号作废在途的 show，hide 永远真的发出去。
+ * 如果用户在 invoke 回来之前就离开了（快速划过），要用序号作废在途的 show。
+ *
+ * **`tipWanted` 是修「提示闪一下就消失」的关键**：放大动画会让相邻磁贴轮流滑到
+ * 光标下面，短时间内会连着来好几次 `pointerenter`（各自 ++tipSeq）。旧逻辑里
+ * 任意一次「过期 show」的 `.then` 都会调 `dock_tip_hide()` —— 后一次 show 已经
+ * 把提示亮起来了，结果又被前一次的迟到回调关掉，鼠标没动提示却没了。
+ * 现在只有「当前确实不想显示」（tipWanted=false，即真的离开了）才允许撤掉。
  */
 let tipSeq = 0
+let tipWanted = false
 
 function paintTipLabel(label: string, r: DOMRect) {
   const seq = ++tipSeq
+  tipWanted = true
   // 用面板上沿而不是窗口上沿：右键菜单展开时窗口顶边会临时上抬，面板本身不动
   const panelTop =
     (stripRef.value?.closest('.dock-panel') as HTMLElement | null)?.getBoundingClientRect().top ??
@@ -735,8 +831,8 @@ function paintTipLabel(label: string, r: DOMRect) {
     top: panelTop,
   })
     .then(() => {
-      if (seq !== tipSeq) {
-        // 期间已经离开/换过图标：把这次迟到的 show 撤掉
+      if (seq !== tipSeq && !tipWanted) {
+        // 期间已经离开（且之后没有再进入别的图标）：把这次迟到的 show 撤掉
         void invoke('dock_tip_hide').catch(() => {})
       }
     })
@@ -758,6 +854,7 @@ function onTileEnter(i: number, e: PointerEvent) {
 
 function hideTip() {
   tipSeq++
+  tipWanted = false
   void invoke('dock_tip_hide').catch(() => {})
 }
 
@@ -779,10 +876,16 @@ function onTileContext(e: MouseEvent, i: number) {
   hidePreview()
   menuOpen.value = true
   const t = tiles.value[i]
+  if (!t) return
   const items = [{ action: 'open', label: '打开' }]
-  if (t?.target && t.kind !== 'web') items.push({ action: 'reveal', label: '所在位置' })
-  if (t?.target) items.push({ action: 'rename', label: '重命名' })
-  items.push({ action: 'remove', label: '移除' })
+  if (isUndeletableTile(t)) {
+    // 内置图标：不给「移除」，只给「隐藏」（设置页里可以再显示出来）
+    items.push({ action: 'hideFixed', label: '隐藏' })
+  } else {
+    if (t.target && t.kind !== 'web') items.push({ action: 'reveal', label: '所在位置' })
+    if (t.target) items.push({ action: 'rename', label: '重命名' })
+    items.push({ action: 'remove', label: '移除' })
+  }
   // 菜单窗交给 Rust 定位；这里给磁贴中心 + 面板上沿（窗口比面板多一圈阴影留白，
   // 不能用窗口顶边当面板顶边）
   const r = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect()
@@ -883,9 +986,13 @@ async function refreshMessenger() {
     const snap = await invoke<{
       notifications?: { items?: unknown[] }
       unread?: Record<string, number>
+      /** 微信 / 企业微信的「提醒次数」（key = exe 文件名） */
+      reminders?: Record<string, number>
     }>('messenger_state')
     noticeCount.value = snap?.notifications?.items?.length ?? 0
-    unreadByExe.value = snap?.unread ?? {}
+    // 通知中心有精确条数的应用以它为准；微信 / 企业微信不写 Toast，
+    // 只有「提示窗弹了几次」这个计数，合并在下面兜底。
+    unreadByExe.value = { ...(snap?.reminders ?? {}), ...(snap?.unread ?? {}) }
   } catch {
     /* 忽略 */
   }
@@ -909,22 +1016,12 @@ function onSysWheel(k: number, e: WheelEvent) {
 }
 
 function sysStyle(k: number) {
-  return tileStyle(appCount.value + START_SLOTS + k)
+  return tileStyle(appCount.value + k)
 }
 
-/** 栏最左端的开始按钮：Atrium 的 Windows 徽标，点开自绘开始菜单 */
-function startStyle() {
-  return tileStyle(0)
-}
-
-function onStartEnter(e: PointerEvent) {
-  const el = e.currentTarget as HTMLElement | null
-  if (el) paintTipLabel('开始', el.getBoundingClientRect())
-  if (previewKey) hidePreview()
-}
-
-function onStartClick(e: MouseEvent) {
-  const el = e.currentTarget as HTMLElement | null
+/** 开始按钮：Atrium 的 Windows 徽标，点开自绘开始菜单。
+ *  它现在是磁贴列表里的一员（可以拖动换位、可以隐藏），所以只保留「点击」动作。 */
+function onStartClick(el: HTMLElement | null | undefined) {
   const r = el?.getBoundingClientRect()
   const panel = stripRef.value?.closest('.dock-panel') as HTMLElement | null
   const top = panel?.getBoundingClientRect().top ?? r?.top ?? 0
@@ -982,11 +1079,31 @@ async function revealTile(i: number) {
 
 async function removeTile(i: number) {
   const t = tiles.value[i]
-  if (!t) return
-  tiles.value.splice(i, 1)
+  const ri = realIndex(i)
+  if (!t || ri < 0) return
+  // 开始 / 桌面整理 / 计算器：只能隐藏。删掉就再也没有入口加回来了。
+  if (isUndeletableTile(t)) {
+    await hideFixedTile(t)
+    return
+  }
+  config.value.tiles.splice(ri, 1)
   try {
     await invoke('save_dock_config', { config: config.value })
     flash(`已移除「${tileLabel(t)}」`)
+  } catch (err) {
+    flash(String(err))
+  }
+}
+
+/** 隐藏一个内置图标：磁贴留在配置里（占顺序），只是 Dock 上不画。设置页可恢复 */
+async function hideFixedTile(t: Tile) {
+  if (!isFixedTile(t)) return
+  const list = new Set(config.value.settings.hiddenFixed ?? [])
+  list.add(t.kind)
+  config.value.settings.hiddenFixed = [...list]
+  try {
+    await invoke('save_dock_config', { config: config.value })
+    flash(`已隐藏「${tileLabel(t)}」· 可在 Dock 设置里恢复`)
   } catch (err) {
     flash(String(err))
   }
@@ -1012,6 +1129,10 @@ function onMenuAction(payload: { action: string; index: number }) {
   else if (action === 'reveal') void revealTile(index)
   else if (action === 'rename') void startRename(index)
   else if (action === 'remove') void removeTile(index)
+  else if (action === 'hideFixed') {
+    const t = tiles.value[index]
+    if (t) void hideFixedTile(t)
+  }
   else if (action === 'running') void openRunningList()
   else if (action === 'settings') void invoke('open_dock_settings').catch(() => {})
 }
@@ -1222,6 +1343,7 @@ let unlistenEdgeLeave: (() => void) | undefined
 let unlistenEdgeReset: (() => void) | undefined
 let unlistenTaskbar: (() => void) | undefined
 let unlistenMessenger: (() => void) | undefined
+let unlistenRunning: (() => void) | undefined
 let edgeHideTimer = 0
 
 /**
@@ -1262,6 +1384,9 @@ async function initEdgeAnimation() {
     // 要重新上报尺寸才会走 apply_dock_window 重摆
     unlistenTaskbar = await listen('taskbar-hidden-changed', () => void reportSize())
     unlistenMessenger = await winListen('messenger-changed', () => void refreshMessenger())
+    // 窗口销毁/新建事件（Rust 的 WinEvent 钩子）：应用一退出就重拉运行区，
+    // 不用等 2 秒轮询，图标跟窗口一起消失
+    unlistenRunning = await winListen('running-changed', () => void pollRunning())
   } catch {
     /* 非 Tauri 环境 */
   }
@@ -1280,6 +1405,7 @@ onUnmounted(() => {
   unlistenEdgeReset?.()
   unlistenTaskbar?.()
   unlistenMessenger?.()
+  unlistenRunning?.()
   window.clearTimeout(edgeHideTimer)
   menuOpen.value = false
   window.clearInterval(runTimer)
@@ -1335,14 +1461,25 @@ onUnmounted(() => {
         @pointerleave="onPointerLeave"
         @contextmenu.prevent="onDockContext"
       >
-        <!-- 栏最左端：Atrium 式开始按钮（Windows 四格徽标），点开 560×392 玻璃开始菜单 -->
+        <!-- 左侧三个内置图标（开始 / 桌面整理 / 计算器）现在都在 tiles 里：
+             可以拖动调顺序、可以隐藏（右键 → 隐藏），但不能删除。 -->
         <div
-          class="tile tile--start"
-          :style="startStyle()"
-          @pointerenter="onStartEnter($event)"
-          @click="onStartClick($event)"
+          v-for="(t, i) in tiles"
+          :key="tileKey(t)"
+          class="tile"
+          :class="{
+            'tile--start': t.kind === 'start',
+            dragging: tileKey(t) === dragKey && dragging,
+            'drag-over': dragOverIndex === i && dragging && dragOverIndex !== dragIndex,
+          }"
+          :style="tileStyle(i)"
+          @pointerdown="onTilePointerDown(i, $event)"
+          @pointerenter="onTileEnter(i, $event)"
+          @click="onTileClick(i, $event)"
+          @contextmenu.prevent="onTileContext($event, i)"
         >
-          <div class="dock-glass">
+          <!-- 开始菜单：Windows 四格徽标 -->
+          <div v-if="t.kind === 'start'" class="dock-glass">
             <svg viewBox="0 0 48 48" fill="none">
               <rect x="7" y="7" width="15" height="15" rx="2" fill="currentColor" />
               <rect x="26" y="7" width="15" height="15" rx="2" fill="currentColor" />
@@ -1350,22 +1487,23 @@ onUnmounted(() => {
               <rect x="26" y="26" width="15" height="15" rx="2" fill="currentColor" />
             </svg>
           </div>
-        </div>
-        <div
-          v-for="(t, i) in tiles"
-          :key="tileKey(t)"
-          class="tile"
-          :class="{
-            dragging: tileKey(t) === dragKey && dragging,
-            'drag-over': dragOverIndex === i && dragging && dragOverIndex !== dragIndex,
-          }"
-          :style="tileStyle(i + START_SLOTS)"
-          @pointerdown="onTilePointerDown(i, $event)"
-          @pointerenter="onTileEnter(i, $event)"
-          @click="onTileClick(i)"
-          @contextmenu.prevent="onTileContext($event, i)"
-        >
-          <div v-if="t.kind === 'launcher'" class="dock-glass">
+          <!-- 计算器：和开始 / 桌面整理同一套玻璃卡 + 白色线图标 -->
+          <div v-else-if="t.kind === 'calculator'" class="dock-glass">
+            <svg viewBox="0 0 48 48" fill="none">
+              <rect x="11" y="6" width="26" height="36" rx="6"
+                    stroke="currentColor" stroke-width="3" />
+              <rect x="16" y="12" width="16" height="7" rx="2" fill="currentColor" />
+              <g fill="currentColor">
+                <circle cx="18" cy="26" r="2.4" />
+                <circle cx="24" cy="26" r="2.4" />
+                <circle cx="30" cy="26" r="2.4" />
+                <circle cx="18" cy="33" r="2.4" />
+                <circle cx="24" cy="33" r="2.4" />
+                <circle cx="30" cy="33" r="2.4" />
+              </g>
+            </svg>
+          </div>
+          <div v-else-if="t.kind === 'launcher'" class="dock-glass">
             <svg viewBox="0 0 48 48">
               <rect x="6" y="6" width="36" height="36" rx="10" fill="none" stroke="currentColor" stroke-width="3.5" />
               <circle cx="18" cy="18" r="3" fill="currentColor" />
@@ -1443,6 +1581,9 @@ onUnmounted(() => {
           <div v-else class="tile-icon" style="background: #5f5e5a">
             <span class="tile-ext">{{ (g.name || '?').slice(0, 2) }}</span>
           </div>
+          <span v-if="runBadge(g)" class="tile-badge tile-badge--app">
+            {{ runBadge(g) > 99 ? '99+' : runBadge(g) }}
+          </span>
           <i class="tile-run" aria-hidden="true"></i>
         </div>
 

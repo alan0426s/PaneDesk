@@ -619,6 +619,23 @@ pub fn set_window_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
     }
 }
 
+/// 读窗口当前的屏幕物理矩形 `(x, y, w, h)`。
+///
+/// 给「位置没变就别再 SetWindowPos」的幂等判断用：无谓的挪窗会让前端
+/// `onMoved` 回调再去存一次锚点，存/取时的取整误差会一点点累积成漂移。
+pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    if hwnd == 0 {
+        return None;
+    }
+    unsafe {
+        let mut r = Rect::default();
+        if GetWindowRect(hwnd, &mut r) == 0 {
+            return None;
+        }
+        Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+    }
+}
+
 /// 确保窗口处于置顶带（幂等：只有缺少 `WS_EX_TOPMOST` 时才发一次 SetWindowPos）。
 ///
 /// 为什么不能只在切模式时置顶一次：tao 的 `set_always_on_top` 是一次性动作，

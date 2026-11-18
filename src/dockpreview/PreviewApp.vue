@@ -103,6 +103,7 @@ function seedMock() {
 let timer = 0
 let unData: (() => void) | undefined
 let unClosed: (() => void) | undefined
+let unRunning: (() => void) | undefined
 
 const currentGroup = computed(() => {
   const key = drill.value || groupKey.value
@@ -265,6 +266,10 @@ onMounted(async () => {
       thumbAt.clear()
       drill.value = ''
     })
+    // 运行区有窗口被销毁/新建：立刻重拉，别等 1.2s 轮询
+    unRunning = await winListen('running-changed', () => {
+      if (active.value) void refresh()
+    })
   } catch {
     /* 忽略 */
   }
@@ -279,6 +284,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
   unData?.()
   unClosed?.()
+  unRunning?.()
   hide()
 })
 </script>

@@ -33,6 +33,10 @@ const TIP_GAP: f64 = 8.0;
 /// 最近一次显示的文字：页面可能在第一次悬停时还没挂好监听，用它补一次
 static LAST: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 
+/// 最近一次显示用的窗口左上角（物理 px）。同名提示重复 show 时靠它判断
+/// 「是不是只是动画引起的重复上报」——位置跟着变就还是要挪。
+static LAST_POS: LazyLock<Mutex<(f64, f64)>> = LazyLock::new(|| Mutex::new((0.0, 0.0)));
+
 /// 每次 show 自增；旧的「光标看守线程」看到代号变化就自行退出
 static GEN: AtomicU64 = AtomicU64::new(0);
 
@@ -97,8 +101,17 @@ fn hide_now(app: &AppHandle) {
 ///
 /// `cx` 是磁贴中心的横坐标，`top` 是**面板上沿**在 Dock 窗口内的 CSS px。
 /// 用面板上沿而不是窗口上沿，窗口尺寸变化时提示位置也不会跑偏。
+///
+/// `window` 由 Tauri 注入 = **发起调用的那条 Dock**（主屏 `dock` / 副屏 `dock1`…），
+/// 多屏时提示必须跟着鼠标所在的那条 Dock 定位，写死 "dock" 会让副屏提示飞到主屏。
 #[tauri::command]
-pub fn dock_tip_show(app: AppHandle, text: String, cx: f64, top: f64) {
+pub fn dock_tip_show(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    text: String,
+    cx: f64,
+    top: f64,
+) {
     let Some(tip) = app.get_webview_window(LABEL) else {
         // 兜底：启动时那次建窗失败过（例如 WebView2 还没就绪）就再试一次。
         // 建窗必须离开主线程，否则会死锁。
@@ -106,14 +119,10 @@ pub fn dock_tip_show(app: AppHandle, text: String, cx: f64, top: f64) {
         std::thread::spawn(move || init(&handle));
         return;
     };
-    let dock = app.get_webview_window("dock");
-    let scale = dock
-        .as_ref()
-        .and_then(|d| d.scale_factor().ok())
-        .unwrap_or(1.0);
-    let (dx, dy) = dock
-        .as_ref()
-        .and_then(|d| d.outer_position().ok())
+    let dock_label = window.label().to_string();
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let (dx, dy) = window
+        .outer_position()
         .map(|p| (p.x as f64, p.y as f64))
         .unwrap_or((0.0, 0.0));
 
@@ -122,17 +131,31 @@ pub fn dock_tip_show(app: AppHandle, text: String, cx: f64, top: f64) {
     // 纵向固定：胶囊底边 = Dock 面板上沿 - TIP_GAP
     // 窗口底边 = 面板上沿 - TIP_GAP + PAD_BOTTOM，再往上让出窗口高度
     let y = dy + top * scale - (TIP_GAP - TIP_PAD_BOTTOM + TIP_H) * scale;
-    let _ = tip.set_size(tauri::LogicalSize::new(TIP_W, TIP_H));
-    let _ = tip.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
 
+    let same = LAST.lock().map(|s| *s == text).unwrap_or(false);
     if let Ok(mut last) = LAST.lock() {
         *last = text.clone();
     }
+    // 同一条提示、同一个位置重复 show（放大动画会让相邻磁贴反复 enter）时**连**
+    // SetWindowPos / ShowWindow 都不做：连发这两下会让窗口闪一下，
+    // 看起来就是「提示一闪就没」。
+    let moved = LAST_POS
+        .lock()
+        .map(|p| (p.0 - x).abs() >= 1.0 || (p.1 - y).abs() >= 1.0)
+        .unwrap_or(true);
+    if same && !moved && SHOWN.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Ok(mut p) = LAST_POS.lock() {
+        *p = (x, y);
+    }
+    let _ = tip.set_size(tauri::LogicalSize::new(TIP_W, TIP_H));
+    let _ = tip.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
     let _ = app.emit_to(LABEL, "dock-tip-text", text);
 
     SHOWN.store(true, Ordering::Relaxed);
     eprintln!(
-        "[dock-tip] show cx={cx:.0} y={y:.0} text={:?}",
+        "[dock-tip:{dock_label}] show cx={cx:.0} y={y:.0} text={:?}",
         LAST.lock().map(|s| s.clone()).unwrap_or_default()
     );
     let gen = GEN.fetch_add(1, Ordering::Relaxed) + 1;
@@ -145,7 +168,7 @@ pub fn dock_tip_show(app: AppHandle, text: String, cx: f64, top: f64) {
         // tao 在窗口状态变化时会整体重写 GWL_EXSTYLE，show 之后再补一次
         crate::sys::ensure_tip_window(h.0 as isize);
     }
-    watch_cursor(app.clone(), gen);
+    watch_cursor(app.clone(), gen, dock_label);
 }
 
 #[tauri::command]
@@ -164,14 +187,20 @@ pub fn dock_tip_text() -> String {
 /// 轮询线程：光标离开 Dock 矩形就收起。
 /// 不做「停留 N 秒自动收」—— 光标还在 Dock 上时提示应该一直可见，
 /// 提示窗本身鼠标穿透，不会挡住任何操作。
-fn watch_cursor(app: AppHandle, gen: u64) {
+///
+/// **要连续 3 次（约 360ms）都在 Dock 外面才真的收**：Dock 在触底滑出模式下会
+/// 上下滑动、磁贴放大也会改变窗口矩形的取数时机，单次采样抖一下就 hide 是
+/// 「提示闪一下就没」的另一半原因。
+fn watch_cursor(app: AppHandle, gen: u64, dock_label: String) {
+    const OUTSIDE_SAMPLES: u32 = 3;
     std::thread::spawn(move || {
+        let mut outside = 0u32;
         loop {
             std::thread::sleep(Duration::from_millis(120));
             if GEN.load(Ordering::Relaxed) != gen || !SHOWN.load(Ordering::Relaxed) {
                 return; // 已经被新的 show / hide 取代
             }
-            let Some(dock) = app.get_webview_window("dock") else {
+            let Some(dock) = app.get_webview_window(&dock_label) else {
                 hide_now(&app);
                 return;
             };
@@ -187,7 +216,12 @@ fn watch_cursor(app: AppHandle, gen: u64) {
                 && cur.0 <= pos.x + size.width as i32 + pad
                 && cur.1 >= pos.y - pad
                 && cur.1 <= pos.y + size.height as i32 + pad;
-            if !inside {
+            if inside {
+                outside = 0;
+                continue;
+            }
+            outside += 1;
+            if outside >= OUTSIDE_SAMPLES {
                 hide_now(&app);
                 return;
             }

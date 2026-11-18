@@ -5,6 +5,7 @@
   "windows": [
     "main",
     "dock",
+    "dock*",
     "launcher",
     "memo-*",
     "clock",
@@ -24,7 +25,8 @@
     "atrium-tray",
     "atrium-calendar",
     "atrium-notice",
-    "todo-card"
+    "todo-card",
+    "snap-guides"
   ],
   "permissions": [
     "core:default",

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { emit } from '@tauri-apps/api/event'
 import { App as AntApp } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
-import ShortcutRecorder from '@/components/settings/ShortcutRecorder.vue'
 import TranslateBox from '@/components/settings/TranslateBox.vue'
 import QrStudio from '@/components/settings/QrStudio.vue'
 import ImageCompressor from '@/components/settings/ImageCompressor.vue'
@@ -14,26 +14,12 @@ const { message } = AntApp.useApp()
 
 /* ---------------- 翻译 ---------------- */
 
-const translateShortcut = ref('')
-const translateOk = ref(true)
 const translateOpening = ref(false)
 
-async function checkTranslateShortcut() {
-  try {
-    translateOk.value = await invoke<boolean>('translate_shortcut_active')
-  } catch {
-    translateOk.value = true
-  }
+/** 快捷键统一在「快捷键管理」页设置 */
+function gotoShortcuts() {
+  void emit('app-open-settings', 'shortcuts').catch(() => {})
 }
-
-onMounted(async () => {
-  try {
-    translateShortcut.value = await invoke<string>('load_translate_shortcut')
-  } catch {
-    /* 浏览器预览 */
-  }
-  await checkTranslateShortcut()
-})
 
 async function openTranslateWindow() {
   if (translateOpening.value) return
@@ -47,28 +33,6 @@ async function openTranslateWindow() {
   }
 }
 
-async function onTranslateShortcut(accel: string) {
-  const previous = translateShortcut.value
-  if (accel === previous) return
-  translateShortcut.value = accel
-  try {
-    await invoke('set_translate_shortcut', { shortcut: accel })
-    message.success(accel ? `快捷键已更新：${accel}` : '已清除快捷键')
-  } catch (e) {
-    translateShortcut.value = previous
-    message.error(String(e))
-  }
-  await checkTranslateShortcut()
-}
-
-/** 录制期间临时停用全局快捷键，免得按到旧键把翻译窗弹出来抢焦点 */
-async function onTranslateRecording(rec: boolean) {
-  try {
-    await invoke('suspend_launcher_shortcut', { suspended: rec })
-  } catch {
-    /* 非 Tauri 环境忽略 */
-  }
-}
 </script>
 
 <template>
@@ -85,18 +49,9 @@ async function onTranslateRecording(rec: boolean) {
 
     <SettingsRow
       title="翻译快捷键"
-      :subtitle="
-        translateOk
-          ? '全局生效：打开 / 收起翻译窗口；点方框录制，Esc 取消，Backspace 清除'
-          : '未生效：这个组合键已被系统或其他程序占用，请换一个'
-      "
+      subtitle="已并入「设置 → 快捷键管理」，在那边的总表里改；这里不再单独放录制器"
     >
-      <a-tag v-if="!translateOk" color="warning" style="margin: 0">未生效</a-tag>
-      <ShortcutRecorder
-        :value="translateShortcut"
-        @update:value="onTranslateShortcut"
-        @recording="onTranslateRecording"
-      />
+      <a-button size="small" @click="gotoShortcuts">去设置</a-button>
     </SettingsRow>
 
     <TranslateBox />

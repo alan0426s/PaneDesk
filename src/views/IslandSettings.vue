@@ -100,9 +100,9 @@ const wechatStatusText = computed(() => {
   if (!w.enabled) return '已关闭'
   switch (w.status) {
     case 'listening':
-      return w.pending ? '微信刚请求了任务栏提醒' : '监听中：只检测任务栏提醒，不读取聊天内容'
+      return w.pending ? '微信 / 企业微信刚请求了任务栏提醒' : '监听中：只检测任务栏提醒，不读取聊天内容'
     case 'notInstalled':
-      return w.error || '未检测到已安装的微信'
+      return w.error || '未检测到已安装的微信 / 企业微信'
     case 'error':
       return w.error || '监听失败'
     default:
@@ -300,9 +300,101 @@ async function openTranslate() {
   }
 }
 
+/* ---------------- 天气地区（最多 5 个） ----------------
+ * 省份/城市列表来自 nmc.cn 的两级接口，只在设置页加载，不在岛上拉。
+ * 地区存 weather.json（Rust 侧 weather.rs），添加/删除后岛上切页会重读。 */
+const WX_MAX = 5
+interface WRegion {
+  station: string
+  city: string
+  province?: string
+}
+const wxRegions = ref<WRegion[]>([])
+const wxProvince = ref<string>('')
+const wxCity = ref<string>('')
+const wxProvinces = ref<WRegion[]>([])
+const wxCities = ref<WRegion[]>([])
+const wxProvinceLoading = ref(false)
+const wxCityLoading = ref(false)
+const wxAdding = ref(false)
+
+const wxProvinceOptions = computed(() =>
+  wxProvinces.value.map((p) => ({ value: p.station, label: p.province })),
+)
+const wxCityOptions = computed(() =>
+  wxCities.value.map((c) => ({ value: c.station, label: c.city })),
+)
+
+async function loadWeatherRegions() {
+  try {
+    const s = await invoke<{ regions: WRegion[]; active: number }>('weather_regions')
+    wxRegions.value = s?.regions ?? []
+  } catch (e) {
+    console.error('[island settings] weather_regions failed', e)
+  }
+}
+
+async function loadProvinces() {
+  if (wxProvinces.value.length) return
+  wxProvinceLoading.value = true
+  try {
+    wxProvinces.value = await invoke<WRegion[]>('weather_provinces')
+  } catch (e) {
+    message.error(`省份列表加载失败：${e}`)
+  } finally {
+    wxProvinceLoading.value = false
+  }
+}
+
+async function onProvinceChange(code: string) {
+  wxCity.value = ''
+  wxCities.value = []
+  if (!code) return
+  wxCityLoading.value = true
+  try {
+    wxCities.value = await invoke<WRegion[]>('weather_cities', { province: code })
+  } catch (e) {
+    message.error(`城市列表加载失败：${e}`)
+  } finally {
+    wxCityLoading.value = false
+  }
+}
+
+async function addRegion() {
+  const hit = wxCities.value.find((c) => c.station === wxCity.value)
+  if (!hit) return
+  wxAdding.value = true
+  try {
+    const s = await invoke<{ regions: WRegion[]; active: number }>('weather_add_region', {
+      region: hit,
+    })
+    wxRegions.value = s?.regions ?? []
+    wxCity.value = ''
+    message.success(`已添加「${hit.city}」`)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    wxAdding.value = false
+  }
+}
+
+async function removeRegion(r: WRegion) {
+  try {
+    const s = await invoke<{ regions: WRegion[]; active: number }>('weather_remove_region', {
+      station: r.station,
+    })
+    wxRegions.value = s?.regions ?? []
+    message.success(`已移除「${r.city}」`)
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
 onMounted(async () => {
   await load()
   await loadMessenger()
+  void loadWeatherRegions()
+  void loadProvinces()
   try {
     messengerOff = await winListen<MessengerState>('messenger-changed', (e) => {
       if (e.payload?.qq && e.payload?.wechat) messenger.value = e.payload
@@ -470,7 +562,7 @@ onUnmounted(() => {
 
   <SettingsSection
     title="消息提醒"
-    desc="把系统通知带进灵动岛：任何应用发来的 Windows 通知都会在顶部短暂展开成「应用图标 + 内容」，并保留最近 20 条。需要「通知访问权限」。微信只检测「微信请求了任务栏提醒」，不读取聊天内容、联系人或未读数。消息只保存在本机内存，重启后清空。"
+    desc="把系统通知带进灵动岛：任何应用发来的 Windows 通知都会在顶部短暂展开成「应用图标 + 内容」，并保留最近 20 条。需要「通知访问权限」。微信 / 企业微信只检测「请求了任务栏提醒」，不读取聊天内容、联系人或未读数：这两家不写系统通知，所以 Dock 上的红点表示「提示窗弹过几次」，不是真实未读条数。消息只保存在本机内存，重启后清空。"
     anchor="灵动岛消息"
   >
     <template #extra>
@@ -503,7 +595,7 @@ onUnmounted(() => {
       />
     </SettingsRow>
 
-    <SettingsRow title="微信提醒" :subtitle="wechatStatusText">
+    <SettingsRow title="微信 / 企业微信提醒" :subtitle="wechatStatusText">
       <template #lead>
         <span class="is-lead">💬</span>
       </template>
@@ -575,6 +667,65 @@ onUnmounted(() => {
     <SettingsRow title="打开翻译窗口" subtitle="与工具箱「翻译」是同一个窗口与快捷键">
       <a-button size="small" @click="openTranslate">打开</a-button>
     </SettingsRow>
+  </SettingsSection>
+
+  <SettingsSection
+    title="天气"
+    desc="岛上「天气」页的数据来自中国气象局官方站（nmc.cn）的公开接口，免密钥。最多添加 5 个地区，岛上点地区名即可切换，显示实况与前后 3 天预报。"
+    anchor="灵动岛天气"
+  >
+    <SettingsRow
+      :title="`地区列表（${wxRegions.length}/${WX_MAX}）`"
+      subtitle="省份 → 城市，添加后岛上就能切到它"
+    >
+      <template #lead>
+        <span class="is-lead">🌤️</span>
+      </template>
+      <a-select
+        v-model:value="wxProvince"
+        size="small"
+        style="width: 140px"
+        placeholder="省份"
+        show-search
+        option-filter-prop="label"
+        :options="wxProvinceOptions"
+        :loading="wxProvinceLoading"
+        @change="onProvinceChange"
+      />
+      <a-select
+        v-model:value="wxCity"
+        size="small"
+        style="width: 140px"
+        placeholder="城市"
+        show-search
+        option-filter-prop="label"
+        :options="wxCityOptions"
+        :disabled="!wxProvince"
+        :loading="wxCityLoading"
+      />
+      <a-button
+        size="small"
+        type="primary"
+        :disabled="!wxCity || wxRegions.length >= WX_MAX || wxAdding"
+        :loading="wxAdding"
+        @click="addRegion"
+      >
+        添加
+      </a-button>
+    </SettingsRow>
+
+    <div v-if="wxRegions.length" class="wx-list">
+      <div v-for="r in wxRegions" :key="r.station" class="wx-row">
+        <span class="wx-name">{{ r.city }}</span>
+        <span class="wx-prov">{{ r.province || '—' }}</span>
+        <a-button size="small" type="text" danger @click="removeRegion(r)">删除</a-button>
+      </div>
+    </div>
+    <SettingsRow
+      v-else
+      title="还没有地区"
+      subtitle="先选省份和城市，再点「添加」；不添加的话岛上天气页会显示一个「去设置里添加」的按钮"
+    />
   </SettingsSection>
 </template>
 
@@ -670,6 +821,40 @@ onUnmounted(() => {
   padding: 20px 14px;
   text-align: center;
   font-size: 12px;
+  color: var(--fg-3);
+}
+
+/* ---- 天气地区列表 ---- */
+.wx-list {
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--bg-row);
+  overflow: hidden;
+}
+
+.wx-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 40px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.wx-row:last-child {
+  border-bottom: 0;
+}
+
+.wx-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.wx-prov {
+  flex: none;
+  font-size: 11.5px;
   color: var(--fg-3);
 }
 </style>

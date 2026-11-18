@@ -11,12 +11,15 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { winListen } from '@/shared/events'
 import { MS, CSS_EASE } from '@/shared/atrium-motion'
+import argusLogo from '@/assets/toolbox/argus.svg'
 
 interface StartApp {
   name: string
   id: string
   iconTarget: string
   packaged: boolean
+  /** false = 这一格指向的软件还没装（例如 Argus），点它要给安装提示 */
+  installed?: boolean
 }
 
 const COLS = 7
@@ -38,6 +41,7 @@ const searchRef = ref<HTMLInputElement | null>(null)
 /** 输入法组字中：此时回车是「选词」，不能拿去启动应用 */
 const composing = ref(false)
 let rippleTimer = 0
+let unlistenPinsChanged: (() => void) | undefined
 
 const results = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -88,6 +92,8 @@ async function prefetch() {
   await Promise.all(
     list.map(async (a) => {
       if (icons.value[a.id]) return
+      // 未安装的占位项没有 iconTarget，直接跳过（前端自己画品牌图标）
+      if (!a.iconTarget) return
       try {
         const url = await invoke<string | null>('file_icon', {
           path: a.iconTarget,
@@ -117,6 +123,9 @@ function close() {
   window.setTimeout(() => void invoke('start_hide').catch(() => {}), MS.closeScale)
 }
 
+/// 未安装提示：存要装的软件名，非空时面板上盖一层小卡片
+const needInstall = ref('')
+
 async function launch(a: StartApp, e?: MouseEvent) {
   if (e) {
     const el = e.currentTarget as HTMLElement
@@ -126,11 +135,33 @@ async function launch(a: StartApp, e?: MouseEvent) {
     rippleTimer = window.setTimeout(() => (ripple.value = null), MS.ripplePanel)
   }
   try {
-    await invoke('start_launch', { id: a.id })
+    const r = await invoke<{ needInstall?: string | null }>('start_launch', { id: a.id })
+    // 后端没起进程而是说「还没装」：面板不关，就地给安装引导
+    if (r?.needInstall) {
+      needInstall.value = r.needInstall
+      return
+    }
     close()
   } catch (e) {
     console.error('[start] launch failed', e)
   }
+}
+
+/** 装上之后再点就正常了：直接带去下载中心（联动下载里有 Argus） */
+async function gotoDownload() {
+  try {
+    await invoke('start_goto_download')
+  } catch (e) {
+    console.error('[start] goto download failed', e)
+  }
+  needInstall.value = ''
+  close()
+}
+
+/** 未安装那一格用打包进应用的品牌图标（拿不到系统图标） */
+function uninstalledLogo(a: StartApp): string {
+  if (a.id === 'argus') return argusLogo
+  return ''
 }
 
 function activate(index: number) {
@@ -238,6 +269,7 @@ onMounted(async () => {
   try {
     unlistenShown = await winListen('start-shown', () => {
       leaving.value = false
+      needInstall.value = ''
       query.value = ''
       page.value = 0
       sel.value = -1
@@ -256,6 +288,10 @@ onMounted(async () => {
     unlistenBlur = await winListen('start-blur', () => {
       // 失焦不立刻关：点击托盘/控制中心等面板时保持，交给外部点击看守
     })
+    // 联动工具下载完成（Argus 免安装版落盘）→ 重拉 pins，别再显示「未安装」
+    unlistenPinsChanged = await winListen('start-pins-changed', () => {
+      void load()
+    })
   } catch {
     /* 浏览器预览 */
   }
@@ -267,6 +303,7 @@ onUnmounted(() => {
   unlistenShown?.()
   unlistenClosed?.()
   unlistenBlur?.()
+  unlistenPinsChanged?.()
 })
 </script>
 
@@ -320,7 +357,16 @@ onUnmounted(() => {
             @pointerenter="sel = i"
           >
             <span class="st-icon" :style="{ background: icons[a.id] ? 'transparent' : colorOf(a) }">
-              <img v-if="icons[a.id]" :src="icons[a.id]" alt="" />
+              <img
+                v-if="icons[a.id]"
+                :src="icons[a.id]"
+                alt=""
+              />
+              <!-- 未安装的占位项：用打包进来的品牌图标，右上角一个小 «未装» 角标 -->
+              <template v-else-if="uninstalledLogo(a)">
+                <img :src="uninstalledLogo(a)" alt="" />
+                <i class="st-notinst" aria-hidden="true"></i>
+              </template>
               <span v-else>{{ initial(a) }}</span>
             </span>
             <span class="st-name">{{ a.name }}</span>
@@ -359,6 +405,19 @@ onUnmounted(() => {
           <span class="sr-name">{{ a.name }}</span>
         </button>
         <div v-if="!pageItems.length" class="start-empty">没有找到应用</div>
+      </div>
+
+      <!-- 未安装提示：盖在主面板上，不新开窗口（这个窗口本身就是个小面板） -->
+      <div v-if="needInstall" class="start-install" @click.stop>
+        <div class="si-icon"><img :src="argusLogo" alt="" /></div>
+        <div class="si-title">还没安装 {{ needInstall }}</div>
+        <div class="si-desc">
+          这个入口打开的是 {{ needInstall }}。去「下载中心 → 联动下载」下载安装包，装完再点这里就能直接打开。
+        </div>
+        <div class="si-actions">
+          <button class="si-btn ghost" @click="needInstall = ''">取消</button>
+          <button class="si-btn primary" @click="gotoDownload">去下载</button>
+        </div>
       </div>
     </div>
 

@@ -22,6 +22,12 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde::Serialize;
 
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CHILDID_SELF, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, OBJID_WINDOW,
+};
+
 // ---------------------------------------------------------------------------
 // 数据结构
 // ---------------------------------------------------------------------------
@@ -482,9 +488,120 @@ pub fn running_close(handle: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// 快照缓存：WinEvent 触发时 Dock 和预览窗会同时来拉，250ms 内复用同一份结果，
+/// 免得窗口事件连发时把 EnumWindows 也连着跑好几遍。
+static SNAPSHOT: LazyLock<Mutex<Option<(Instant, Vec<RunningGroup>)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
 #[tauri::command]
 pub fn running_snapshot() -> Vec<RunningGroup> {
-    scan()
+    if let Ok(g) = SNAPSHOT.lock() {
+        if let Some((at, v)) = g.as_ref() {
+            if at.elapsed() < Duration::from_millis(250) {
+                return v.clone();
+            }
+        }
+    }
+    let v = scan();
+    if let Ok(mut g) = SNAPSHOT.lock() {
+        *g = Some((Instant::now(), v.clone()));
+    }
+    v
+}
+
+/* ---------------- 窗口销毁事件 → 让 Dock 立刻刷新 ----------------
+ *
+ * 只靠 Dock 每 2 秒拉一次快照的话，应用退出后那个图标最多会多留 2 秒；
+ * 用户看到的就是「点了退出，图标还在」。这里挂一个 out-of-context 的
+ * WinEvent 钩子，顶层窗口被销毁 / 隐藏 / 新建时立刻（300ms 去抖）广播
+ * `running-changed`，Dock 收到就重拉快照 —— 图标基本是跟着窗口一起消失的。
+ *
+ * 钩子必须跑在有消息循环的线程上，所以这里单独起一个线程跑 GetMessageW，
+ * 回调由系统在该线程投递。
+ */
+static HOOK_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+/// 上次广播时间（ms）。系统事件是成串来的（一个窗口销毁会连带几个子对象），必须去抖。
+static LAST_PING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+unsafe extern "system" fn on_win_event(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    _hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _pid: u32,
+    _tid: u32,
+) {
+    use std::sync::atomic::Ordering;
+    // 只要顶层窗口本身的事件：子对象（按钮/文本）的销毁与 Dock 无关
+    if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 {
+        return;
+    }
+    if !matches!(
+        event,
+        EVENT_OBJECT_DESTROY | EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE
+    ) {
+        return;
+    }
+    let t = now_ms();
+    if t.saturating_sub(LAST_PING.load(Ordering::Relaxed)) < 300 {
+        return;
+    }
+    LAST_PING.store(t, Ordering::Relaxed);
+    // 先把快照缓存作废：否则 Dock 紧接着来拉时可能拿到 250ms 内的旧列表
+    if let Ok(mut g) = SNAPSHOT.lock() {
+        *g = None;
+    }
+    if let Some(app) = HOOK_APP.get() {
+        use tauri::Emitter;
+        // Dock 与预览列表都靠这个信号重新拉快照。
+        // 多屏时每条 Dock（dock / dock1…）都要收到，否则副屏那条的运行区
+        // 只在它自己启动时刷过一次，应用开关都不会跟着变。
+        for idx in 0..crate::commands::monitor_count(app) {
+            let _ = app.emit_to(crate::commands::dock_label_of(idx), "running-changed", ());
+        }
+        let _ = app.emit_to("dock-preview", "running-changed", ());
+    }
+}
+
+/// setup 里调用：起 WinEvent 钩子线程（常驻，进程退出即结束）。
+pub fn init(app: &tauri::AppHandle) {
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, TranslateMessage, MSG, WINEVENT_OUTOFCONTEXT,
+    };
+
+    let _ = HOOK_APP.set(app.clone());
+    std::thread::spawn(move || unsafe {
+        // 0x8001..0x8003 = DESTROY / SHOW / HIDE 三个顶层窗口事件
+        let hook = SetWinEventHook(
+            EVENT_OBJECT_DESTROY,
+            EVENT_OBJECT_HIDE,
+            None,
+            Some(on_win_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        if hook.is_invalid() {
+            eprintln!("[running] SetWinEventHook failed");
+            return;
+        }
+        // 事件是投递到本线程消息队列的，没有泵就永远收不到
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = UnhookWinEvent(hook);
+    });
 }
 
 // ---------------------------------------------------------------------------

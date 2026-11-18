@@ -4,10 +4,76 @@ import { invoke } from '@tauri-apps/api/core'
 import { App } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
-import { TOOLS, type Tool } from '@/shared/toolbox'
+import ShortcutRecorder from '@/components/settings/ShortcutRecorder.vue'
+import { TOOLS, LINKED_TOOLS, type Tool } from '@/shared/toolbox'
 import { winListen } from '@/shared/events'
 
 const { message } = App.useApp()
+
+/** 两组卡片共用同一套模板：联动下载排前面（它跟 PaneDesk 自己的入口有关） */
+const sections = [
+  {
+    key: 'linked',
+    title: '联动下载',
+    desc: '这些软件会和 PaneDesk 自己的功能对接：Argus 下完后，开始菜单里的「任务管理器」直接打开它；要不要配快捷键看你自己（在这张卡片里录，默认空）。便携版存在应用数据目录，清空下载文件夹也不会被删。',
+    items: LINKED_TOOLS,
+  },
+  {
+    key: 'all',
+    title: '一键下载',
+    desc: '常用工具的官方最新安装包，装完即可把安装包删掉。',
+    items: TOOLS,
+  },
+]
+
+/* ---------------- Argus 的任务管理器快捷键 ----------------
+ * 放在联动下载卡片里就地设置；默认为空（不占用任何组合键）。 */
+const tmShortcut = ref('')
+const tmShortcutOk = ref(true)
+
+async function loadTmShortcut() {
+  try {
+    const s = await invoke<{ taskManagerShortcut?: string }>('load_app_settings')
+    tmShortcut.value = s?.taskManagerShortcut ?? ''
+  } catch (e) {
+    console.error('[download] load shortcut failed', e)
+  }
+}
+
+async function checkTmShortcut() {
+  try {
+    tmShortcutOk.value = await invoke<boolean>('task_manager_shortcut_active')
+  } catch {
+    tmShortcutOk.value = true
+  }
+}
+
+async function onTmShortcut(accel: string) {
+  const previous = tmShortcut.value
+  if (accel === previous) return
+  tmShortcut.value = accel
+  try {
+    await invoke('set_task_manager_shortcut', { shortcut: accel })
+    message.success(accel ? `任务管理器快捷键：${accel}` : '已清除任务管理器快捷键')
+  } catch (e) {
+    tmShortcut.value = previous
+    message.error(String(e))
+  }
+  await checkTmShortcut()
+}
+
+async function onTmRecording(rec: boolean) {
+  try {
+    await invoke('suspend_launcher_shortcut', { suspended: rec })
+  } catch {
+    /* 非 Tauri 环境忽略 */
+  }
+}
+
+/** 事件里只有 id，回查名称时两组都要看 */
+function toolName(id: string): string {
+  return [...LINKED_TOOLS, ...TOOLS].find((x) => x.id === id)?.name ?? '文件'
+}
 
 /* ---------------- 下载任务状态 ----------------
  * 每个工具一条：后端以 `toolbox-progress` 事件持续推 running，最后推
@@ -22,6 +88,8 @@ interface Job {
   path: string
   error: string
   note: string
+  /** 字节/秒，0 = 未知 */
+  speed: number
 }
 interface Progress {
   id: string
@@ -31,15 +99,19 @@ interface Progress {
   path: string
   error: string
   note: string
+  speed?: number
 }
 
 const jobs = reactive<Record<string, Job>>({})
 /** 已解析出的直链缓存：同一次运行里点第二次「重新下载」不用再爬一遍 */
 const resolvedCache = new Map<string, string>()
 const dir = ref('')
+/** 便携版 / 联动工具的目录（%LOCALAPPDATA%\PaneDesk\apps） */
+const appsDir = ref('')
 
 function job(id: string): Job {
-  if (!jobs[id]) jobs[id] = { phase: 'idle', received: 0, total: 0, path: '', error: '', note: '' }
+  if (!jobs[id])
+    jobs[id] = { phase: 'idle', received: 0, total: 0, path: '', error: '', note: '', speed: 0 }
   return jobs[id]
 }
 
@@ -100,7 +172,13 @@ async function download(t: Tool) {
   }
   try {
     j.phase = 'running'
-    await invoke('toolbox_download', { id: t.id, url, filename: t.file })
+    await invoke('toolbox_download', {
+      id: t.id,
+      url,
+      filename: t.file,
+      // 便携版存 LocalAppData（不会被清空下载文件夹带走），安装包存下载目录
+      dest: t.dest ?? null,
+    })
   } catch (e) {
     j.phase = 'error'
     j.error = String(e)
@@ -123,13 +201,27 @@ function openFile(path: string) {
   void invoke('open_target', { target: path }).catch((e) => message.error(String(e)))
 }
 
+/** 在资源管理器里选中这个文件（比打开整个下载目录更准） */
+function revealFile(path: string) {
+  void invoke('reveal_path', { path }).catch((e) => message.error(String(e)))
+}
+
 function openDir() {
   void invoke('toolbox_open_dir').catch((e) => message.error(String(e)))
 }
 
+function openAppsDir() {
+  void invoke('toolbox_open_apps_dir').catch((e) => message.error(String(e)))
+}
+
 async function loadDir() {
   try {
-    dir.value = await invoke<string>('toolbox_download_dir')
+    const [d, a] = await Promise.all([
+      invoke<string>('toolbox_download_dir'),
+      invoke<string>('toolbox_apps_dir').catch(() => ''),
+    ])
+    dir.value = d
+    appsDir.value = a
   } catch (e) {
     console.error('[download] download dir failed', e)
   }
@@ -138,6 +230,8 @@ async function loadDir() {
 let unlisten: (() => void) | undefined
 onMounted(async () => {
   void loadDir()
+  void loadTmShortcut()
+  void checkTmShortcut()
   try {
     // 只接收本窗口的事件（listen 默认 target=Any，会串到所有挂件窗口）
     unlisten = await winListen<Progress>('toolbox-progress', (e) => {
@@ -145,13 +239,13 @@ onMounted(async () => {
       const j = job(p.id)
       j.received = p.received
       j.total = p.total
+      j.speed = p.speed ?? 0
       j.path = p.path || j.path
       j.error = p.error
       if (p.note) j.note = p.note
       j.phase = p.state
       if (p.state === 'done') {
-        const name = TOOLS.find((x) => x.id === p.id)?.name ?? '文件'
-        message.success(`${name} 已下载完成`)
+        message.success(`${toolName(p.id)} 已下载完成`)
       }
     })
   } catch (err) {
@@ -163,12 +257,15 @@ onUnmounted(() => unlisten?.())
 
 <template>
   <SettingsSection
-    title="一键下载"
-    desc="点一下就从官方渠道拿最新安装包：目录里存的是「去哪儿找」，不是写死的版本号 —— 每次下载都会现场解析官网当前的最新直链，拿不到才回落到内置地址。文件保存到下面的下载目录，不会自动安装。"
+    title="软件下载"
+    desc="所有链接都是「去哪儿找」而不是写死的版本号：点下载时现场解析官方最新直链，拿不到才回落到内置地址。安装包不会自动安装。"
     anchor="一键下载"
   >
-    <div class="tools">
-      <article v-for="t in TOOLS" :key="t.id" class="tool">
+    <template v-for="sec in sections" :key="sec.key">
+      <h4 v-if="sec.title" class="sub-title">{{ sec.title }}</h4>
+      <p v-if="sec.desc" class="sub-desc">{{ sec.desc }}</p>
+      <div class="tools">
+        <article v-for="t in sec.items" :key="t.id" class="tool">
         <header class="tool-head">
           <div class="tool-icon"><img class="tool-logo" :src="t.logo" :alt="t.name" /></div>
           <div class="tool-title">
@@ -181,15 +278,33 @@ onUnmounted(() => unlisten?.())
         <p class="tool-desc">{{ t.desc }}</p>
         <p v-if="t.note" class="tool-note">{{ t.note }}</p>
 
+        <!-- Argus 专属：下载完就地录制「打开任务管理器」的快捷键，默认空 -->
+        <div v-if="t.id === 'argus'" class="tool-shortcut">
+          <span class="ts-label">任务管理器快捷键</span>
+          <ShortcutRecorder
+            :value="tmShortcut"
+            @update:value="onTmShortcut"
+            @recording="onTmRecording"
+          />
+          <span class="ts-hint" :class="{ bad: !tmShortcutOk }">
+            {{ tmShortcutOk ? '默认为空 · 点方框录制 · Backspace 清除' : '未生效：组合键被占用' }}
+          </span>
+        </div>
+
         <!-- 进度条：只在解析/下载时出现 -->
         <div v-if="job(t.id).phase === 'resolving' || job(t.id).phase === 'running'" class="tool-progress">
           <div class="bar">
             <div class="fill" :class="{ indet: !job(t.id).total }" :style="{ width: `${pct(job(t.id))}%` }" />
           </div>
+          <div v-if="job(t.id).note" class="bar-note">{{ job(t.id).note }}</div>
           <div class="bar-meta">
             <span v-if="job(t.id).phase === 'resolving'">正在解析官方最新地址…</span>
             <template v-else>
-              <span>{{ fmtSize(job(t.id).received) }} / {{ job(t.id).total ? fmtSize(job(t.id).total) : '未知大小' }}</span>
+              <span>
+                {{ fmtSize(job(t.id).received) }} /
+                {{ job(t.id).total ? fmtSize(job(t.id).total) : '未知大小' }}
+                <em v-if="job(t.id).speed" class="bar-speed">{{ fmtSize(job(t.id).speed) }}/s</em>
+              </span>
               <span>{{ pct(job(t.id)) }}%</span>
             </template>
           </div>
@@ -210,36 +325,92 @@ onUnmounted(() => unlisten?.())
           </template>
           <template v-else-if="job(t.id).phase === 'done'">
             <a-button size="small" type="primary" @click="openFile(job(t.id).path)">打开文件</a-button>
-            <a-button size="small" @click="openDir">所在文件夹</a-button>
+            <a-button size="small" @click="revealFile(job(t.id).path)">所在文件夹</a-button>
             <a-button size="small" type="text" @click="download(t)">重新下载</a-button>
           </template>
           <template v-else>
             <a-button size="small" type="primary" @click="download(t)">
-              {{ job(t.id).phase === 'error' ? '重试' : '下载安装包' }}
+              {{ job(t.id).phase === 'error' ? '重试' : t.dest === 'apps' ? '下载免安装版' : '下载安装包' }}
             </a-button>
           </template>
         </footer>
-      </article>
-    </div>
+        </article>
+      </div>
+    </template>
   </SettingsSection>
 
   <SettingsSection
     title="下载位置"
-    desc="所有安装包都放在这里，按文件名区分（同名文件不会覆盖，会追加「(2)」）。"
+    desc="安装包放「下载目录」：装完就能删。便携版/联动工具单独放应用数据目录 —— 清空下载文件夹、系统「存储感知」都不会动它。"
     anchor="下载位置"
   >
-    <SettingsRow title="保存目录" :subtitle="dir || '读取中…'">
+    <SettingsRow title="安装包目录" :subtitle="dir || '读取中…'">
       <template #lead>📁</template>
       <a-button size="small" @click="openDir">打开</a-button>
+    </SettingsRow>
+    <SettingsRow title="便携版目录" :subtitle="appsDir || '读取中…'">
+      <template #lead>🧰</template>
+      <a-button size="small" @click="openAppsDir">打开</a-button>
     </SettingsRow>
   </SettingsSection>
 </template>
 
 <style scoped>
+/* 分组小标题（联动下载 / 一键下载） */
+.sub-title {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-2);
+}
+
+.sub-desc {
+  margin: 0 0 10px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fg-3);
+}
+
 .tools {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 10px;
+}
+
+.tool-shortcut {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 6px;
+  padding: 6px 9px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  border-radius: 10px;
+  background: rgba(127, 127, 127, 0.05);
+}
+
+.ts-label {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--fg-2, rgba(255, 255, 255, 0.72));
+}
+
+.ts-hint {
+  font-size: 10.5px;
+  color: var(--fg-3, rgba(255, 255, 255, 0.42));
+}
+
+.ts-hint.bad {
+  color: #f87171;
+}
+
+/* 两组卡片之间的间距 */
+.tools + .sub-title,
+.sub-title + .sub-desc + .tools {
+  margin-top: 0;
+}
+
+.tools + .sub-title {
+  margin-top: 16px;
 }
 
 .tool {
@@ -404,6 +575,18 @@ onUnmounted(() => unlisten?.())
   font-size: 11px;
   color: var(--fg-3);
   font-variant-numeric: tabular-nums;
+}
+
+.bar-speed {
+  margin-left: 6px;
+  font-style: normal;
+  color: var(--fg-2);
+}
+
+/* 进度下方的一行提示：正在测速 / 已切镜像 / 并发路数 */
+.bar-note {
+  font-size: 11px;
+  color: var(--fg-3);
 }
 
 .tool-done {

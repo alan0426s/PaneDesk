@@ -36,6 +36,22 @@ pub struct StartApp {
     pub icon_target: String,
     /// true = UWP / AUMID
     pub packaged: bool,
+    /// false = 只是个「还没装」的占位项，点了要提示用户去下载中心装
+    #[serde(default = "default_true")]
+    pub installed: bool,
+}
+
+/// serde 的 `default = "..."` 只由派生代码调用，dead_code 分析看不到，标一下
+#[allow(dead_code)]
+fn default_true() -> bool {
+    true
+}
+
+/// 启动结果：`need_install` 有值表示这个入口指向的东西还没装，前端据此弹「去安装」。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchOutcome {
+    pub need_install: Option<String>,
 }
 
 /// PowerShell 5.1 的 stdout 走控制台代码页（中文系统 = GBK / 936）。
@@ -89,6 +105,128 @@ fn app_of(name: &str, id: &str) -> StartApp {
             id.to_string()
         },
         packaged,
+        installed: true,
+    }
+}
+
+/* ---------------- Argus（第三方任务管理器） ----------------
+ * 开始菜单的「任务管理器」入口指向 Argus 而不是系统 taskmgr。
+ * 装没装要现场判断：装了直接起它的 exe，没装就让前端弹「去下载中心装」。
+ */
+const ARGUS_ID: &str = "argus";
+
+fn is_argus_name(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    n == "argus" || n.starts_with("argus ")
+}
+
+/// Argus 的 exe 路径。三条来源，按可靠性排：
+/// 1. App Paths 注册表（安装器写的，最快最准，HKCU / HKLM 都查）；
+/// 2. 常见安装位置（Tauri NSIS：当前用户装到 %LOCALAPPDATA%\Argus，
+///    全机器装到 %ProgramFiles%\Argus，exe 名大小写不固定）；
+/// 3. PaneDesk 下载中心存的免安装版：`<app_local_data_dir>\apps\argus*.exe`。
+///    **必须**用 `toolbox::apps_dir()` 拿这个目录 —— Tauri 的 app_local_data_dir
+///    带 bundle id（`%LOCALAPPDATA%\com.desk.app`），手写 `%LOCALAPPDATA%\PaneDesk`
+///    会永远找不到 —— 这正是「下载完了还提示去下载」的根因。
+pub fn argus_exe(app: &AppHandle) -> Option<std::path::PathBuf> {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for name in [w!("argus.exe"), w!("Argus.exe")] {
+            let sub = w!("Software\\Microsoft\\Windows\\CurrentVersion\\App Paths");
+            let mut data = [0u16; 1024];
+            let mut bytes = (data.len() * 2) as u32;
+            let ok = unsafe {
+                RegGetValueW(
+                    hive,
+                    sub,
+                    name,
+                    windows::Win32::System::Registry::RRF_RT_REG_SZ,
+                    None,
+                    Some(data.as_mut_ptr().cast()),
+                    Some(&mut bytes),
+                )
+            }
+            .is_ok();
+            if ok {
+                let len = data.iter().position(|v| *v == 0).unwrap_or(data.len());
+                let p = std::path::PathBuf::from(String::from_utf16_lossy(&data[..len]));
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for base in ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"] {
+        if let Ok(v) = std::env::var(base) {
+            let root = std::path::PathBuf::from(&v);
+            dirs.push(root.join("Argus"));
+            if base == "LOCALAPPDATA" {
+                // Tauri 的 currentUser 安装模式默认落在 <LOCALAPPDATA>\Programs\<name>
+                dirs.push(root.join("Programs").join("Argus"));
+            }
+        }
+    }
+    // 下载中心的免安装版（文件名带版本号，如 Argus_0.5.0_x64.exe）
+    if let Ok(dir) = crate::toolbox::apps_dir(app) {
+        if let Some(hit) = first_argus_in(&dir) {
+            return Some(hit);
+        }
+    }
+    for dir in dirs {
+        for exe in ["argus.exe", "Argus.exe"] {
+            let p = dir.join(exe);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// 在某个目录里找 `argus*.exe`（下载中心存的免安装版带版本号）。
+/// 有多个版本时取修改时间最新的那个。
+fn first_argus_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = p.file_name()?.to_string_lossy().to_lowercase();
+        if !name.starts_with("argus") || !name.ends_with(".exe") {
+            continue;
+        }
+        let at = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().map(|(t, _)| at > *t).unwrap_or(true) {
+            best = Some((at, p));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// 开始菜单里「任务管理器」那一格：优先用系统里已注册的 Argus 条目
+/// （走 Get-StartApps 拿到 .lnk / AUMID，图标和启动方式都跟系统一致），
+/// 其次用 argus_exe() 找到的路径，都没有就给一个 `installed: false` 的占位项。
+fn argus_pin(apps: &[StartApp], app: &AppHandle) -> StartApp {
+    if let Some(a) = apps.iter().find(|a| is_argus_name(&a.name)) {
+        let mut hit = a.clone();
+        hit.name = "任务管理器".into();
+        return hit;
+    }
+    if let Some(p) = argus_exe(app) {
+        let mut hit = app_of("任务管理器", &p.to_string_lossy());
+        hit.installed = true;
+        return hit;
+    }
+    StartApp {
+        name: "任务管理器".into(),
+        id: ARGUS_ID.into(),
+        icon_target: String::new(),
+        packaged: false,
+        installed: false,
     }
 }
 
@@ -101,7 +239,7 @@ struct Cache {
 static CACHE: std::sync::LazyLock<std::sync::Mutex<Option<Cache>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
 
-fn enumerate() -> Result<(Vec<StartApp>, Vec<StartApp>), String> {
+fn enumerate(app: &AppHandle) -> Result<(Vec<StartApp>, Vec<StartApp>), String> {
     // Get-StartApps 一次拿全应用（Name / AppID），等价于 Atrium 的 AppsFolder 枚举。
     let raw = ps("Get-StartApps | ConvertTo-Json -Compress -Depth 3")?;
     let val: serde_json::Value = serde_json::from_str(raw.trim())
@@ -124,7 +262,7 @@ fn enumerate() -> Result<(Vec<StartApp>, Vec<StartApp>), String> {
     // 固定项：**不再读 Windows 自己的 pins**（原来靠 Export-StartLayout 导 JSON）。
     // 系统 pins 会随日常使用和安装器不断变化，而这块面板只有 7×3 一页，
     // 用户要的是固定不变的 7 个系统工具，所以这里直接列死清单。
-    let pins = curated_pins(&apps);
+    let pins = curated_pins(&apps, app);
     Ok((apps, pins))
 }
 
@@ -170,20 +308,27 @@ const PIN_SPECS: &[PinSpec] = &[
         prefer: "Microsoft.Windows.Photos",
         fallback: "Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
     },
+    // 任务管理器不再是系统 taskmgr：换成 Argus（第三方），没装就提示去下载
     PinSpec {
         name: "任务管理器",
-        prefer: "AutoGenerated",
-        fallback: "C:\\Windows\\System32\\taskmgr.exe",
+        prefer: "argus",
+        fallback: ARGUS_ID,
     },
 ];
 
 /// 按 PIN_SPECS 的顺序挑出固定项：优先用系统里的真实条目（拿得到 AUMID，
 /// 图标和启动都跟开始菜单一致），取不到才用兜底 id —— 免得哪天系统里换名字，
 /// 整块面板就空了。
-fn curated_pins(apps: &[StartApp]) -> Vec<StartApp> {
+///
+/// 「任务管理器」是唯一有特殊逻辑的一格（指向 Argus，且要带"未安装"状态），
+/// 直接走 `argus_pin`，不参与上面的按名字匹配。
+fn curated_pins(apps: &[StartApp], app: &AppHandle) -> Vec<StartApp> {
     PIN_SPECS
         .iter()
         .map(|spec| {
+            if spec.fallback == ARGUS_ID {
+                return argus_pin(apps, app);
+            }
             let named: Vec<&StartApp> =
                 apps.iter().filter(|a| a.name.trim() == spec.name).collect();
             let hit = if spec.prefer.is_empty() {
@@ -203,14 +348,14 @@ fn curated_pins(apps: &[StartApp]) -> Vec<StartApp> {
         .collect()
 }
 
-fn cached() -> Result<(Vec<StartApp>, Vec<StartApp>), String> {
+fn cached(app: &AppHandle) -> Result<(Vec<StartApp>, Vec<StartApp>), String> {
     if let Ok(mut g) = CACHE.lock() {
         if let Some(c) = g.as_ref() {
             if c.at.elapsed() < Duration::from_secs(60) {
                 return Ok((c.apps.clone(), c.pins.clone()));
             }
         }
-        let (apps, pins) = enumerate()?;
+        let (apps, pins) = enumerate(app)?;
         *g = Some(Cache {
             at: Instant::now(),
             apps: apps.clone(),
@@ -218,36 +363,49 @@ fn cached() -> Result<(Vec<StartApp>, Vec<StartApp>), String> {
         });
         return Ok((apps, pins));
     }
-    enumerate()
+    enumerate(app)
 }
 
 /// 全应用（按显示名排序），供开始菜单「打开即打字搜索」用。
 #[tauri::command]
-pub fn start_apps() -> Result<Vec<StartApp>, String> {
-    Ok(cached()?.0)
+pub fn start_apps(app: AppHandle) -> Result<Vec<StartApp>, String> {
+    Ok(cached(&app)?.0)
 }
 
 /// 固定项（7×3 一页）——由 `PIN_SPECS` 决定，不再跟 Windows 自己的 pins 走。
 #[tauri::command]
-pub fn start_pins() -> Result<Vec<StartApp>, String> {
-    Ok(cached()?.1)
+pub fn start_pins(app: AppHandle) -> Result<Vec<StartApp>, String> {
+    Ok(cached(&app)?.1)
 }
 
 /// 启动一个应用；AUMID / shell 解析名 / 桌面快捷方式分三条路。
+///
+/// 返回 `LaunchOutcome`：`need_install` 非空表示这个入口需要的软件还没装，
+/// 前端据此弹「去下载中心装」而不是报一个看不懂的错误。
 #[tauri::command]
-pub fn start_launch(id: String) -> Result<(), String> {
+pub fn start_launch(id: String) -> Result<LaunchOutcome, String> {
+    if id == ARGUS_ID {
+        return Ok(LaunchOutcome {
+            need_install: Some("Argus".into()),
+        });
+    }
+    launch_id(&id)?;
+    Ok(LaunchOutcome { need_install: None })
+}
+
+fn launch_id(id: &str) -> Result<(), String> {
     // 「此电脑」这类是 shell 解析名，只有 explorer.exe 认；
     // 交给 ShellExecuteW 会被当成未知命令直接失败。
     if id.starts_with("shell:") || id.starts_with("::{") {
         std::process::Command::new("explorer.exe")
             // raw_arg：解析名里可能带空格/引号，不能被 Command 自己加引号
-            .raw_arg(&id)
+            .raw_arg(id)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("启动失败：{e}"))?;
         return Ok(());
     }
-    if is_packaged(&id) {
+    if is_packaged(id) {
         let arg = format!("shell:AppsFolder\\{id}");
         std::process::Command::new("explorer.exe")
             .arg(&arg)
@@ -256,8 +414,48 @@ pub fn start_launch(id: String) -> Result<(), String> {
             .map_err(|e| format!("启动失败：{e}"))?;
         Ok(())
     } else {
-        crate::commands::open_target(id)
+        crate::commands::open_target(id.to_string())
     }
+}
+
+/// 联动工具下载完成后调用：清掉 pins 缓存并通知开始菜单页面重拉。
+/// 不清的话 60 秒内的 `start_pins()` 还会返回旧的 `installed:false` 占位项。
+pub fn invalidate_cache(app: &AppHandle) {
+    if let Ok(mut g) = CACHE.lock() {
+        *g = None;
+    }
+    use tauri::Emitter;
+    let _ = app.emit_to("start", "start-pins-changed", ());
+}
+
+/// 任务管理器快捷键的落地实现：有 Argus 就起 Argus，没有就把用户带到
+/// 下载中心（联动下载里有 Argus），而不是干按没反应。
+pub fn launch_task_manager(app: &AppHandle) -> Result<(), String> {
+    if let Some(p) = argus_exe(app) {
+        return launch_id(&p.to_string_lossy());
+    }
+    // exe 没找到，但开始菜单里可能注册了（装到别的盘 / 商店式安装）
+    if let Ok((apps, _)) = cached(app) {
+        if let Some(a) = apps.iter().find(|a| is_argus_name(&a.name)) {
+            return launch_id(&a.id);
+        }
+    }
+    crate::commands::focus_main_window(app);
+    let _ = app.emit("app-open-settings", "download");
+    Err("未安装 Argus，已打开下载中心".into())
+}
+
+/// 开始菜单弹「未安装」时点「去下载」：把设置窗拉起来并跳到下载中心。
+#[tauri::command]
+pub fn start_goto_download(app: AppHandle) {
+    crate::commands::focus_main_window(&app);
+    let _ = app.emit("app-open-settings", "download");
+}
+
+/// 设置页「现在打开」按钮：有 Argus 就起它，没有就报错（设置页自己会 toast）。
+#[tauri::command]
+pub fn open_task_manager(app: AppHandle) -> Result<(), String> {
+    launch_task_manager(&app)
 }
 
 /// 电源：sleep / restart / shutdown / lock
@@ -352,26 +550,43 @@ fn really_shown(app: &AppHandle) -> bool {
     }
 }
 
+/// 打开这条开始菜单的那条 Dock 的 label（主屏 `dock` / 副屏 `dock1`…）。
+/// 开始菜单里的「托盘」入口没有坐标，只能靠它知道自己该贴哪块屏。
+static OWNER: std::sync::LazyLock<std::sync::Mutex<String>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new("dock".to_string()));
+
+pub fn owner_label(app: &AppHandle) -> String {
+    OWNER
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_else(|_| crate::commands::dock_label_at_cursor(app))
+}
+
 /// 点开始按钮：开着收起，关着打开。`cx` 是按钮中心（Dock 内 CSS px），`top` 是面板上沿。
+/// `window` 由 Tauri 注入 = 点的那条 Dock（位置与钳制都按它那块屏算）。
 #[tauri::command]
-pub fn start_toggle(app: AppHandle, cx: f64, top: f64) {
+pub fn start_toggle(app: AppHandle, window: tauri::WebviewWindow, cx: f64, top: f64) {
     if really_shown(&app) {
         hide_now(&app);
     } else {
         SHOWN.store(false, Ordering::Relaxed);
         crate::atrium_panels::close_all(&app);
         crate::ccwindow::close(&app);
-        show_impl(&app, cx, top);
+        let label = window.label().to_string();
+        if let Ok(mut o) = OWNER.lock() {
+            *o = label.clone();
+        }
+        show_impl(&app, cx, top, &label);
     }
 }
 
-fn show_impl(app: &AppHandle, cx: f64, top: f64) {
+fn show_impl(app: &AppHandle, cx: f64, top: f64, dock_label: &str) {
     let Some(win) = app.get_webview_window(LABEL) else {
         let handle = app.clone();
         std::thread::spawn(move || init(&handle));
         return;
     };
-    let dock = app.get_webview_window("dock");
+    let dock = app.get_webview_window(dock_label);
     let scale = dock
         .as_ref()
         .and_then(|d| d.scale_factor().ok())
@@ -388,7 +603,11 @@ fn show_impl(app: &AppHandle, cx: f64, top: f64) {
         .map(|s| s.width as f64 / scale)
         .unwrap_or(W);
     let mut x = dx + (cx * scale) - PAD * scale;
-    if let Some(a) = crate::commands::primary_work_area(app) {
+    // 同上：钳制基准必须是锚点 Dock 所在那块屏，不能写死主屏工作区
+    if let Some(a) = crate::commands::work_area_at(
+        app,
+        crate::commands::dock_monitor_index(dock_label).unwrap_or(0),
+    ) {
         let left = a.x as f64 + 8.0 * scale;
         let right = a.x as f64 + a.width as f64 - (W + 8.0) * scale;
         if right > left {
@@ -404,10 +623,10 @@ fn show_impl(app: &AppHandle, cx: f64, top: f64) {
     let _ = win.show();
     let _ = win.set_focus();
     let _ = app.emit_to(LABEL, "start-shown", ());
-    spawn_outside_watch(app.clone(), gen, scale);
+    spawn_outside_watch(app.clone(), gen, scale, dock_label.to_string());
 }
 
-fn spawn_outside_watch(app: AppHandle, gen: u64, scale: f64) {
+fn spawn_outside_watch(app: AppHandle, gen: u64, scale: f64, dock_label: String) {
     std::thread::spawn(move || {
         let pad = (PAD * scale) as i32;
         let mut prev = mouse_down();
@@ -432,7 +651,7 @@ fn spawn_outside_watch(app: AppHandle, gen: u64, scale: f64) {
                     && cy >= pos.y + pad
                     && cy <= pos.y + size.height as i32 - pad;
                 let in_dock = app
-                    .get_webview_window("dock")
+                    .get_webview_window(&dock_label)
                     .and_then(|d| Some((d.outer_position().ok()?, d.outer_size().ok()?)))
                     .map(|(p, sz)| {
                         cx >= p.x - 8 && cx <= p.x + sz.width as i32 + 8
