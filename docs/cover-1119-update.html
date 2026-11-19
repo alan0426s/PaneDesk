@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>PaneDesk 11.09–11.19 更新主图</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html,body{width:1080px;height:1440px;overflow:hidden;}
+  body{
+    font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;color:#f3f2ee;
+    background:
+      radial-gradient(1000px 620px at 82% 2%, rgba(96,80,152,.5), transparent 58%),
+      radial-gradient(900px 700px at 8% 98%, rgba(32,88,108,.42), transparent 60%),
+      linear-gradient(155deg,#0f1119 0%,#1b1e2a 48%,#111620 100%);
+    position:relative;padding:62px 70px 0;
+  }
+  body::before{content:"";position:absolute;inset:0;pointer-events:none;
+    background-image:linear-gradient(rgba(255,255,255,.022) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.022) 1px,transparent 1px);
+    background-size:60px 60px;}
+
+  /* ---------- 顶部 ---------- */
+  .brand{display:flex;align-items:center;gap:14px;position:relative;z-index:2;}
+  .brand svg{width:34px;height:34px;}
+  .brand .nm{font-size:22px;font-weight:800;letter-spacing:.04em;}
+  .brand .ver{margin-left:auto;font-size:15px;letter-spacing:.14em;color:#e8b56d;
+    padding:9px 18px;border-radius:999px;background:rgba(232,181,109,.10);border:1px solid rgba(232,181,109,.32);}
+
+  h1{position:relative;z-index:2;margin-top:40px;font-size:78px;line-height:1.12;font-weight:800;letter-spacing:.01em;}
+  h1 em{font-style:normal;background:linear-gradient(100deg,#f6dcaa,#e8b56d 52%,#d4934a);
+    -webkit-background-clip:text;background-clip:text;color:transparent;}
+  .sub{position:relative;z-index:2;margin-top:24px;font-size:21px;line-height:1.6;color:rgba(255,255,255,.58);letter-spacing:.01em;}
+
+  /* ---------- 新功能卡 ---------- */
+  .sec-t{position:relative;z-index:2;margin-top:44px;display:flex;align-items:center;gap:14px;}
+  .sec-t .bar{width:5px;height:22px;border-radius:3px;background:linear-gradient(#f4d9a0,#d4934a);}
+  .sec-t span{font-size:22px;font-weight:700;letter-spacing:.04em;}
+  .sec-t small{font-size:15px;color:rgba(255,255,255,.35);margin-left:auto;letter-spacing:.04em;}
+
+  .cards{position:relative;z-index:2;margin-top:22px;display:grid;grid-template-columns:repeat(3,1fr);gap:18px;}
+  .card{height:212px;border-radius:20px;padding:20px;position:relative;overflow:hidden;
+    background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.11);
+    box-shadow:0 14px 34px rgba(0,0,0,.28);}
+  .card .ic{font-size:26px;}
+  .card .nm{margin-top:12px;font-size:20px;font-weight:700;}
+  .card .ds{margin-top:8px;font-size:14px;line-height:1.55;color:rgba(255,255,255,.5);}
+  .card.hot{border-color:rgba(232,181,109,.35);background:linear-gradient(155deg,rgba(232,181,109,.13),rgba(255,255,255,.04));}
+  .card.hot .nm{color:#f0cf95;}
+  .mini{position:absolute;right:14px;bottom:12px;width:74px;height:74px;opacity:.9;}
+  /* 迷你闹钟 */
+  .m-clock{border-radius:50%;border:3px solid rgba(232,181,109,.55);position:relative;background:rgba(0,0,0,.25);}
+  .m-clock::before{content:"";position:absolute;left:50%;top:10%;width:2px;height:8px;background:rgba(255,255,255,.5);transform:translateX(-50%);}
+  .m-clock .hh,.m-clock .mm{position:absolute;left:50%;top:50%;transform-origin:50% 90%;background:#e8b56d;border-radius:2px;}
+  .m-clock .hh{width:3px;height:22px;transform:translate(-50%,-90%) rotate(35deg);}
+  .m-clock .mm{width:2px;height:29px;transform:translate(-50%,-90%) rotate(150deg);background:#fff;}
+  /* 迷你天气 */
+  .m-wx{border-radius:12px;background:linear-gradient(160deg,#3a4b74,#6d5b7c);display:flex;flex-direction:column;
+    align-items:flex-start;justify-content:space-between;padding:8px;border:1px solid rgba(255,255,255,.18);}
+  .m-wx .t{font-size:20px;font-weight:800;color:#fff;}
+  .m-wx .s{font-size:9px;color:rgba(255,255,255,.8);}
+  .m-wx .sun{position:absolute;right:8px;top:8px;font-size:20px;}
+  /* 迷你网格 */
+  .m-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;}
+  .m-grid i{display:block;border-radius:5px;background:linear-gradient(160deg,#6d7fa5,#41506e);border:1px solid rgba(255,255,255,.12);}
+  /* 迷你红点 */
+  .m-dot{display:flex;align-items:center;justify-content:center;}
+  .m-dot .tile{width:56px;height:56px;border-radius:14px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);position:relative;}
+  .m-dot .bdg{position:absolute;right:-5px;top:-5px;min-width:20px;height:20px;border-radius:10px;background:#ff4d6d;color:#fff;
+    font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 5px;}
+  /* 迷你旋钮 */
+  .m-sw{display:flex;flex-direction:column;gap:8px;justify-content:center;}
+  .m-sw .row{height:9px;border-radius:5px;background:rgba(255,255,255,.12);position:relative;}
+  .m-sw .row i{position:absolute;right:6px;top:-3px;width:15px;height:15px;border-radius:50%;background:#a855f7;box-shadow:0 0 0 3px rgba(168,85,247,.25);}
+  /* 迷你相机 */
+  .m-cam{border-radius:10px;background:linear-gradient(135deg,#8b5cf6,#3b82f6);display:flex;align-items:center;justify-content:center;font-size:26px;}
+
+  /* ---------- 时间轴 ---------- */
+  .tl{position:relative;z-index:2;margin-top:38px;border-radius:20px;padding:24px 28px;
+    background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.10);}
+  .tl .th{font-size:18px;font-weight:700;color:#e8b56d;letter-spacing:.04em;margin-bottom:18px;}
+  .rows{position:relative;padding-left:22px;}
+  .rows::before{content:"";position:absolute;left:5px;top:6px;bottom:6px;width:2px;background:linear-gradient(rgba(232,181,109,.7),rgba(232,181,109,.08));}
+  .row{position:relative;display:flex;gap:20px;align-items:baseline;padding:8px 0;}
+  .row::before{content:"";position:absolute;left:-21px;top:15px;width:10px;height:10px;border-radius:50%;
+    background:#e8b56d;box-shadow:0 0 0 4px rgba(232,181,109,.15);}
+  .row .d{font-size:16px;font-weight:700;color:#f0cf95;white-space:nowrap;width:52px;letter-spacing:.02em;}
+  .row .c{font-size:15px;line-height:1.5;color:rgba(255,255,255,.72);}
+  .row .c b{color:#fff;font-weight:700;}
+
+  /* ---------- 底部 ---------- */
+  .ft{position:absolute;left:70px;right:70px;bottom:46px;z-index:2;display:flex;align-items:center;justify-content:space-between;}
+  .chips{display:flex;gap:14px;}
+  .chip{font-size:16px;color:rgba(255,255,255,.72);padding:12px 22px;border-radius:999px;
+    background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.13);}
+  .chip b{color:#e8b56d;}
+  .sig{font-size:14px;color:rgba(255,255,255,.28);letter-spacing:.1em;}
+</style>
+</head>
+<body>
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="8.5" height="8.5" rx="2.5" fill="#e8b56d"/><rect x="13.5" y="2" width="8.5" height="8.5" rx="2.5" fill="rgba(255,255,255,.75)"/><rect x="2" y="13.5" width="8.5" height="8.5" rx="2.5" fill="rgba(255,255,255,.75)"/><rect x="13.5" y="13.5" width="8.5" height="8.5" rx="2.5" fill="#e8b56d"/></svg>
+    <span class="nm">PaneDesk</span>
+    <span class="ver">11.09 — 11.19 UPDATE</span>
+  </div>
+
+  <h1>这十天，桌面<br/>又<em>进化</em>了</h1>
+  <div class="sub">一个人写的 Windows 桌面工具 · 更新没停过</div>
+
+  <div class="sec-t"><span class="bar"></span><span>这次新增</span><small>6 个最想要的功能</small></div>
+  <div class="cards">
+    <div class="card hot"><div class="ic">⏰</div><div class="nm">桌面闹钟</div>
+      <div class="ds">按周几定时弹窗<br/>新拟态表盘 · 贪睡 5 分钟</div>
+      <div class="mini m-clock"><i class="hh"></i><i class="mm"></i></div></div>
+    <div class="card hot"><div class="ic">🌤️</div><div class="nm">天气小组件</div>
+      <div class="ds">中央气象局 7 天预报<br/>无边框，直接贴桌面</div>
+      <div class="mini m-wx"><span class="sun">☀️</span><span class="t">28°</span><span class="s">晴天</span></div></div>
+    <div class="card"><div class="ic">🖼️</div><div class="nm">相册 / 倒计时</div>
+      <div class="ds">照片轮播 · 纪念日子<br/>进度条一眼看到</div>
+      <div class="mini m-cam">📷</div></div>
+    <div class="card"><div class="ic">🔍</div><div class="nm">开始菜单</div>
+      <div class="ds">7×3 磁贴 · 打字即搜<br/>网络音量电量电源都在</div>
+      <div class="mini m-grid"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+    <div class="card"><div class="ic">🔴</div><div class="nm">未读小红点</div>
+      <div class="ds">Dock 磁贴直接数通知<br/>有多少条一眼清楚</div>
+      <div class="mini m-dot"><div class="tile"><span class="bdg">5</span></div></div></div>
+    <div class="card"><div class="ic">⌨️</div><div class="nm">快捷键管理</div>
+      <div class="ds">7 个全局槽位自由改<br/>改一个不会冲掉其它</div>
+      <div class="mini m-sw"><div class="row"><i></i></div><div class="row"><i></i></div><div class="row"><i></i></div></div></div>
+  </div>
+
+  <div class="tl">
+    <div class="th">这十天都干了什么</div>
+    <div class="rows">
+      <div class="row"><div class="d">11.09</div><div class="c"><b>原生托盘操作</b> · 托盘小组件登场，系统托盘能直接点</div></div>
+      <div class="row"><div class="d">11.13</div><div class="c"><b>开始菜单 / 通知中心 / 日历 / 待办格子</b> 上线，灵动岛大改、Dock 深度优化</div></div>
+      <div class="row"><div class="d">11.16</div><div class="c">Dock 磁贴<b>未读小红点</b>，消息来了不漏看</div></div>
+      <div class="row"><div class="d">11.18</div><div class="c"><b>天气 / 相册 / 倒计时</b> 桌面小组件 + 快捷键管理 + 窗口对齐辅助线</div></div>
+      <div class="row"><div class="d">11.19</div><div class="c"><b>桌面闹钟</b> + <b>一键整理</b>，桌面文件勾选后批量归类</div></div>
+    </div>
+  </div>
+
+  <div class="ft">
+    <div class="chips"><span class="chip">全本地 <b>不上传</b></span><span class="chip">无广告 <b>无会员</b></span></div>
+    <div class="sig">WINDOWS 11 · PANEDESK</div>
+  </div>
+</body>
+</html>
