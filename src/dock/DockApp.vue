@@ -57,6 +57,9 @@ const shownTiles = computed(() =>
 )
 const tiles = computed(() => shownTiles.value.map((o) => o.t))
 
+/** 是否画消息小红点（设置页开关，默认关；企业微信那种「提醒次数」不想看就不画） */
+const showBadges = computed(() => !!config.value.settings.showBadges)
+
 /** 可见下标 → config.tiles 下标 */
 function realIndex(i: number): number {
   return shownTiles.value[i]?.i ?? -1
@@ -1550,7 +1553,7 @@ onUnmounted(() => {
           </div>
           <i v-if="runningGroupOf(t)" class="tile-run" aria-hidden="true"></i>
           <!-- 未读消息红点（QQ / 微信等，数据来自 messenger）：贴磁贴右上角 -->
-          <span v-if="badgeOf(t)" class="tile-badge tile-badge--app">
+          <span v-if="showBadges && badgeOf(t)" class="tile-badge tile-badge--app">
             {{ badgeOf(t) > 99 ? '99+' : badgeOf(t) }}
           </span>
         </div>
@@ -1581,7 +1584,7 @@ onUnmounted(() => {
           <div v-else class="tile-icon" style="background: #5f5e5a">
             <span class="tile-ext">{{ (g.name || '?').slice(0, 2) }}</span>
           </div>
-          <span v-if="runBadge(g)" class="tile-badge tile-badge--app">
+          <span v-if="showBadges && runBadge(g)" class="tile-badge tile-badge--app">
             {{ runBadge(g) > 99 ? '99+' : runBadge(g) }}
           </span>
           <i class="tile-run" aria-hidden="true"></i>
@@ -1637,7 +1640,7 @@ onUnmounted(() => {
                 <path d="M20 36a4 4 0 0 0 8 0" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
               </svg>
             </div>
-            <span v-if="noticeCount" class="tile-badge">{{ noticeCount > 9 ? '9+' : noticeCount }}</span>
+            <span v-if="showBadges && noticeCount" class="tile-badge">{{ noticeCount > 9 ? '9+' : noticeCount }}</span>
           </template>
         </div>
 

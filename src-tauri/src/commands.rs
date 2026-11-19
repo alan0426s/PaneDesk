@@ -203,6 +203,15 @@ pub fn save_dock_config(
     // sync_docks 负责建/删 dock1…，再把现有的每条按自己那块屏重摆一遍
     // （守护线程下一轮会切层级）。
     crate::sync_docks(&app);
+    if !config.settings.dock_enabled {
+        // 总开关关掉时立刻隐藏每条 Dock，不等守护线程下一轮（80ms 内会闪一下）
+        for idx in 0..8 {
+            let label = dock_label_of(idx);
+            if let Some(w) = app.get_webview_window(&label) {
+                let _ = w.hide();
+            }
+        }
+    }
     if let Err(e) = app.emit("dock-config-changed", ()) {
         eprintln!("[config] emit dock-config-changed failed: {e}");
     }
@@ -782,11 +791,27 @@ pub fn load_launcher_config(app: AppHandle) -> Result<crate::config::LauncherCon
 #[tauri::command]
 pub fn save_launcher_config(
     app: AppHandle,
-    config: crate::config::LauncherConfig,
+    mut config: crate::config::LauncherConfig,
 ) -> Result<(), String> {
     // 快捷键变了就先试注册：失败直接返回错误且**不落盘**，让用户换一个 ——
     // 否则会存下一个用不了的值，下次启动才发现。失败时把旧的注册回去。
     let previous_full = crate::config::load_launcher(&app)?;
+    // 「未分类」是内置分组：和它的桌面格子一样，名字不允许改。
+    // 前端已经隐藏了入口，这里再兜一次底（防止别的页面 / 旧代码把它写回去）。
+    if let (Some(new), Some(old)) = (
+        config
+            .groups
+            .iter_mut()
+            .find(|g| g.id == crate::config::DEFAULT_GROUP_ID),
+        previous_full
+            .groups
+            .iter()
+            .find(|g| g.id == crate::config::DEFAULT_GROUP_ID),
+    ) {
+        if new.name != old.name {
+            new.name = old.name.clone();
+        }
+    }
     let previous = previous_full.shortcut.clone();
     if config.shortcut != previous {
         if let Err(e) = apply_launcher_shortcut(&app, &config.shortcut) {

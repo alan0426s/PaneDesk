@@ -684,9 +684,12 @@ body,
   max-width: 88%;
   padding: 4px 10px;
   border-radius: 999px;
-  background: var(--dlg-menu-bg);
-  border: 1px solid var(--dlg-border);
-  color: var(--dlg-fg-2);
+  /* 不能吃 --dlg-menu-bg / --dlg-fg-2：格子固定在浅色主题下，
+     那两个令牌会变成「浅底 + 白字」（cell.css 把 --dlg-fg-2 强制成白色），
+     结果只看到胶囊看不到字。这里按黑卡写死对比色。 */
+  background: rgba(14, 14, 20, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.92);
   font-size: 10.5px;
   white-space: nowrap;
   overflow: hidden;

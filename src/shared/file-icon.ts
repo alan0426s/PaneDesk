@@ -1,8 +1,15 @@
 import { computed, ref, watch, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 
-/** 请求的图标边长（物理像素）。磁贴显示 46–77px，96 留足余量。 */
-export const ICON_PX = 96
+/**
+ * 请求的图标边长（物理像素）。
+ *
+ * 96 只够 1× 屏的 48px 磁贴：Dock 放大到 77px、启动台 60px 的图标在 2× 屏上
+ * 都需要 120–154 物理像素，96 会被浏览器放大成糊图。改成 192 后 2×/3× 屏
+ * 都够用（Rust `file_icon` 上限 256），且 IShellItemImageFactory 会优先挑 exe
+ * 内嵌的 256px 图标资源再缩到 192，不会拉大位图产生模糊。
+ */
+export const ICON_PX = 192
 
 const cache = new Map<string, string | null>()
 const inflight = new Map<string, Promise<string | null>>()

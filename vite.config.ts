@@ -33,6 +33,7 @@ export default defineConfig({
         calendar: 'calendar.html',
         notifications: 'notifications.html',
         todoCard: 'todo-card.html',
+        alarm: 'alarm.html',
       },
     },
   },

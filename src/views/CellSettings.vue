@@ -185,6 +185,10 @@ async function clearItems(id: string) {
 }
 
 function remove(id: string) {
+  if (id === 'default') {
+    message.info('「未分类」格子不能删除，只能关闭（隐藏）')
+    return
+  }
   modal.confirm({
     title: '删除格子',
     content: '如果它是整理格子，桌面整理里对应的分类也会一并删除。确定删除？',

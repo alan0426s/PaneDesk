@@ -18,7 +18,6 @@ import {
   TILE_KINDS,
   addTilesToGroups,
   normalizeUrl,
-  tidyAutoGroups,
 } from '@/shared/dock-config'
 import { useFileIcons } from '@/shared/file-icon'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
@@ -50,7 +49,10 @@ const form = ref<{
 const browsers = ref<BrowserInfo[]>([])
 
 const panelDirty = computed(
-  () => JSON.stringify(panelDraft.value) !== JSON.stringify(config.value.panel),
+  () =>
+    panelDraft.value.width !== config.value.panel.width ||
+    panelDraft.value.height !== config.value.panel.height ||
+    panelDraft.value.glassTransparency !== config.value.panel.glassTransparency,
 )
 
 const groups = computed(() => config.value.groups)
@@ -131,6 +133,7 @@ function addGroup() {
 }
 
 async function startGroupRename(id: string) {
+  if (id === LAUNCHER_DEFAULT_GROUP) return
   renamingGroup.value = id
   groupRenameValue.value = groups.value.find((g) => g.id === id)?.name ?? ''
   await nextTick()
@@ -215,15 +218,41 @@ const pageActive = ref(true)
 let unlistenEnter: (() => void) | undefined
 let unlistenLeave: (() => void) | undefined
 let unlistenDropped: (() => void) | undefined
+let unlistenCells: (() => void) | undefined
+
+/** 分类对应的桌面格子 id（launcher 类型）。未分类也能放，但只能显隐不能删/改名 */
+const desktopCellIds = ref<Set<string>>(new Set())
+
+async function refreshCells() {
+  try {
+    const list = await invoke<{ id: string; kind: string }[]>('load_cells')
+    desktopCellIds.value = new Set(
+      list.filter((c) => c.kind === 'launcher').map((c) => c.id),
+    )
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+
+async function toDesktop(id: string, name: string) {
+  try {
+    const r = await invoke<string>('cell_from_group', { groupId: id })
+    await refreshCells()
+    message.success(r === 'created' ? `「${name}」已放到桌面，之后两边内容自动同步` : `「${name}」已经在桌面上了`)
+  } catch (e) {
+    message.error(String(e))
+  }
+}
 
 /** 格子 / 面板改了分类或磁贴时刷新本页，避免本页保存时用过期快照覆盖别人的改动 */
 let unlistenCfg: (() => void) | undefined
 
 onMounted(async () => {
   await load()
+  await refreshCells()
   try {
     unlistenCfg = await winListen('launcher-config-changed', () => {
-      void load()
+      void load().then(() => refreshCells())
     })
   } catch {
     /* 非 Tauri 环境 */
@@ -245,6 +274,13 @@ onMounted(async () => {
     dragActive.value = false
     await addPaths(e.payload?.paths ?? [])
   })
+  try {
+    unlistenCells = await winListen('cells-changed', () => {
+      void refreshCells()
+    })
+  } catch {
+    /* 非 Tauri 环境 */
+  }
 })
 
 onActivated(() => {
@@ -266,6 +302,7 @@ onUnmounted(() => {
   unlistenEnter?.()
   unlistenLeave?.()
   unlistenDropped?.()
+  unlistenCells?.()
 })
 
 async function load() {
@@ -307,7 +344,7 @@ async function load() {
             items: [{ kind: 'file', name: '资料.zip', target: 'D:\\Docs\\资料.zip' }],
           },
         ],
-        panel: { width: 760, height: 520, glassTransparency: 45 },
+        panel: { width: 760, height: 520, glassTransparency: 45, panelScale: 4 },
         shortcut: 'Ctrl+Alt+Space',
         tabOrder: [LAUNCHER_ALL_TAB, LAUNCHER_DEFAULT_GROUP, 'g2', 'g3'],
       }
@@ -319,8 +356,18 @@ async function load() {
 
 /** 点「确认」才把面板样式草稿写入配置并实时生效 */
 async function applyPanel() {
-  config.value.panel = { ...panelDraft.value }
+  // panelScale 是「面板大小」那一行立即落盘的，草稿里带着旧值，不能一起写回去
+  config.value.panel = { ...panelDraft.value, panelScale: config.value.panel.panelScale }
   await persist('面板样式已确认并生效')
+}
+
+/** 整张面板的大小档位（不是图标大小）：x4 = 当前尺寸，x2 = 一半，x1 = 四分之一 */
+const PANEL_SCALES = [2, 3, 4]
+
+async function setPanelScale(v: number) {
+  const n = Math.max(1, Math.min(4, Number(v) || 4))
+  config.value.panel.panelScale = n
+  await persist(`面板大小已改为 x${n}`)
 }
 
 function resetPanel() {
@@ -364,18 +411,6 @@ async function addPaths(paths: string[]) {
   } else if (res.dup) {
     message.info('这些项目已经在启动台里了')
   }
-}
-
-/** 一键整理：全局去重 + 未分类里能分流的磁贴自动归类（不动用户自建分类） */
-async function tidyAll() {
-  const res = tidyAutoGroups(groups.value)
-  if (!res.moved && !res.dup) {
-    message.info('已经很整齐了，没有可整理的磁贴')
-    return
-  }
-  await persist(
-    `已整理：归类 ${res.moved} 项${res.dup ? `，去重 ${res.dup} 项` : ''}`,
-  )
 }
 
 function addTile() {
@@ -444,7 +479,14 @@ function gotoShortcuts() {
                   @blur="commitGroupRename"
                 />
                 <template v-else>
-                  <a-button size="small" type="text" @click="startGroupRename(id)">重命名</a-button>
+                  <a-button
+                    v-if="id !== LAUNCHER_DEFAULT_GROUP"
+                    size="small"
+                    type="text"
+                    @click="startGroupRename(id)"
+                  >
+                    重命名
+                  </a-button>
                   <a-button
                     v-if="id !== LAUNCHER_DEFAULT_GROUP"
                     size="small"
@@ -456,6 +498,14 @@ function gotoShortcuts() {
                   </a-button>
                 </template>
               </template>
+              <a-button
+                size="small"
+                type="text"
+                :disabled="desktopCellIds.has(id)"
+                @click="toDesktop(id, tabName(id))"
+              >
+                {{ desktopCellIds.has(id) ? '已在桌面' : '放到桌面' }}
+              </a-button>
               <a-button
                 size="small"
                 type="text"
@@ -483,9 +533,6 @@ function gotoShortcuts() {
         title="磁贴"
         :desc="`共 ${totalCount} 项。按住一行拖动可在分类内换位置；每行的「分类」下拉可把磁贴移到别的分类。桌面整理面板里的操作与此完全同步。`"
       >
-        <div class="row-actions" style="margin-bottom: 10px">
-          <a-button size="small" @click="tidyAll">一键整理（去重 + 归类）</a-button>
-        </div>
         <div v-for="g in groups" :key="g.id" class="cat-block">
           <div class="cat-bar">
             <span class="cat-bar-name">{{ g.name }}</span>
@@ -524,11 +571,26 @@ function gotoShortcuts() {
 
       <SettingsSection
         title="面板"
-        desc="面板尺寸固定为工作区的 86% × 74%，居中悬浮；内容超出高度时面板内部滚动。拖动滑杆只改草稿，点「确认」后才生效。"
+        desc="面板尺寸默认为工作区的 86% × 74%，居中悬浮；「面板大小」可整体缩小到 x1。内容超出高度时面板内部滚动。透明度滑杆只改草稿，点「确认」后才生效。"
       >
         <template #extra>
           <span v-if="panelDirty" class="badge">未确认</span>
         </template>
+
+        <SettingsRow
+          title="面板大小"
+          subtitle="整张面板的缩放：x4 = 当前尺寸（默认），x2 = 一半。立即生效"
+        >
+          <a-select
+            :value="config.panel.panelScale ?? 4"
+            style="width: 180px"
+            @change="(v: number) => setPanelScale(v)"
+          >
+            <a-select-option v-for="n in PANEL_SCALES" :key="n" :value="n">
+              x{{ n }}
+            </a-select-option>
+          </a-select>
+        </SettingsRow>
 
         <SettingsRow title="玻璃透明度" subtitle="越高越透，0 为纯白实心">
           <ValueSlider

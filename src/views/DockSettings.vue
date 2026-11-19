@@ -247,6 +247,18 @@ async function setDockMultiScreen(v: boolean) {
   await persist(v ? '副屏 Dock 已开启' : '副屏 Dock 已关闭')
 }
 
+/** Dock 总开关：关掉后整条 Dock 隐藏（守护线程也不会再显示它） */
+async function setDockEnabled(v: boolean) {
+  config.value.settings.dockEnabled = v
+  await persist(v ? 'Dock 已显示' : 'Dock 已隐藏')
+}
+
+/** 消息小红点：默认关，需要的人才打开（企业微信等只有「提醒次数」没有真实未读数） */
+async function setShowBadges(v: boolean) {
+  config.value.settings.showBadges = v
+  await persist(v ? 'Dock 消息红点已开启' : 'Dock 消息红点已关闭')
+}
+
 /** 触底滑出：鼠标移出 Dock 后延迟多久才开始收起。0 = 立刻收起。 */
 function onEdgeHideDelayChange(v: number) {
   delayDraft.value = v
@@ -267,6 +279,8 @@ async function applyStyle() {
     edgeHideDelayMs: live.edgeHideDelayMs,
     dockMultiScreen: live.dockMultiScreen,
     hiddenFixed: live.hiddenFixed,
+    showBadges: live.showBadges,
+    dockEnabled: live.dockEnabled,
     anchorX: live.anchorX,
     anchorY: live.anchorY,
   }
@@ -381,6 +395,30 @@ function removeTile(i: number) {
           <a-switch
             :checked="config.settings.dockMultiScreen ?? false"
             @change="(v: boolean) => setDockMultiScreen(v)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="显示 Dock"
+          subtitle="关掉后整条 Dock 从桌面消失；再打开会按当前模式重新摆位"
+        >
+          <a-switch
+            :checked="config.settings.dockEnabled ?? true"
+            checked-children="显示"
+            un-checked-children="隐藏"
+            @change="(v: boolean) => setDockEnabled(v)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          title="显示消息红点"
+          subtitle="默认关闭：应用磁贴的未读数 / 微信企业微信提醒次数、铃铛上的通知条数都不画；想看再打开"
+        >
+          <a-switch
+            :checked="config.settings.showBadges ?? false"
+            checked-children="显示"
+            un-checked-children="隐藏"
+            @change="(v: boolean) => setShowBadges(v)"
           />
         </SettingsRow>
 

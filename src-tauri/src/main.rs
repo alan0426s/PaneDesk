@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod tidy;
+mod alarm;
 mod account;
 mod todo_card;
 mod config;
@@ -202,6 +204,7 @@ fn main() {
             // 旧版「隐藏桌面图标」会把 SHELLDLL_DefView 藏起来导致整屏变黑，
             // 启动时先无条件把它恢复可见（显示是安全操作），再建各个挂件窗口
             sys::ensure_desktop_icon_view_visible();
+            alarm::init(app.handle());
             taskbar::init(app.handle());
             // Dock 名称提示窗：启动即建好（隐藏），悬停时只做移动+show
             docktip::init(app.handle());
@@ -329,6 +332,22 @@ fn main() {
             translate::translate_take_pending,
             commands::open_target,
             commands::reveal_path,
+            alarm::alarm_list,
+            alarm::alarm_add,
+            alarm::alarm_remove,
+            alarm::alarm_set_enabled,
+            alarm::alarm_snooze,
+            alarm::alarm_dismiss,
+            alarm::alarm_test,
+            alarm::alarm_current,
+            alarm::alarm_snooze_minutes,
+            alarm::alarm_set_snooze_minutes,
+            alarm::alarm_theme,
+            alarm::alarm_set_theme,
+            tidy::desktop_tiles,
+            tidy::tidy_add_tiles,
+            tidy::tidy_replace_dock,
+            tidy::tidy_assign_group,
             commands::desktop_dir,
             commands::pick_directory,
             commands::create_folder,
@@ -423,6 +442,9 @@ fn main() {
             cells::cell_apply_size,
             cells::cell_add_items,
             cells::cell_remove_item,
+            cells::cell_from_group,
+            cells::copy_files_for_paste,
+            cells::cell_copy_item,
             cells::cell_clear_items,
             cells::cell_set_layout,
             cells::set_cell_look,
@@ -728,8 +750,16 @@ pub fn place_launcher_window_on(app: &tauri::AppHandle, monitor: usize, force: b
     let Some(area) = commands::work_area_at(app, monitor) else {
         return;
     };
-    let panel_width = area.width as f64 / area.scale * LAUNCHER_W_RATIO;
-    let panel_height = area.height as f64 / area.scale * LAUNCHER_H_RATIO;
+    // 整张面板的大小档位：4 = 100%（工作区 86%×74%），2 = 50%，1 = 25%。
+    // 只改 Rust 算出的窗口尺寸即可 —— CSS 的 .launcher-panel 是
+    // `calc(100vw - 240px)` / `calc(100vh - 240px)`，会自动填满新窗口。
+    // 下限保证 x1 在小屏上仍能放得下分类胶囊和几行磁贴。
+    let size_factor = crate::config::load_launcher(app)
+        .map(|c| (c.panel.panel_scale.clamp(1, 4) as f64) / 4.0)
+        .unwrap_or(1.0);
+    let panel_width = (area.width as f64 / area.scale * LAUNCHER_W_RATIO * size_factor).max(420.0);
+    let panel_height =
+        (area.height as f64 / area.scale * LAUNCHER_H_RATIO * size_factor).max(300.0);
     if !force {
         if let Some(state) = app.try_state::<LauncherPlacement>() {
             let last = state.0.lock().map(|v| *v).unwrap_or((0.0, 0.0, 0));
@@ -815,6 +845,8 @@ fn spawn_dock_keeper(app: &tauri::AppHandle, label: String, monitor_idx: usize) 
         let mut last_should: Option<bool> = None;
         // 触底滑出：鼠标离开 Dock 范围的起始时刻（收起延迟计时，见 edge 分支）
         let mut left_since: Option<Instant> = None;
+        // Dock 总开关的上一轮状态：重新打开时要强制复位层级/动画状态并 show
+        let mut last_enabled: Option<bool> = None;
 
         loop {
             std::thread::sleep(Duration::from_millis(80));
@@ -825,6 +857,26 @@ fn spawn_dock_keeper(app: &tauri::AppHandle, label: String, monitor_idx: usize) 
             };
 
             let cfg = crate::config::load(&app).unwrap_or_default();
+            let enabled = cfg.settings.dock_enabled;
+            if last_enabled != Some(enabled) {
+                if !enabled {
+                    let _ = dock.hide();
+                } else {
+                    // 重新打开：让下面的层级分支和显隐分支都重新跑一遍
+                    last_layer = None;
+                    last_should = None;
+                    left_since = None;
+                    let _ = dock.show();
+                }
+                last_enabled = Some(enabled);
+            }
+            if !enabled {
+                if dock.is_visible().unwrap_or(false) {
+                    let _ = dock.hide();
+                }
+                last_should = Some(false);
+                continue;
+            }
             let edge = cfg.settings.mode == "edge";
             // edge 模式天生置顶；拖拽模式只有在「Dock 置顶」开关打开时才置顶。
             // 置顶的窗口**不能挂桌面 owner**，否则 SetWindowPos(HWND_TOPMOST) 会被系统忽略。

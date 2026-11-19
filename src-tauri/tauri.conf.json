@@ -49,6 +49,22 @@
         "resizable": false,
         "shadow": false,
         "visible": false
+      },
+      {
+        "label": "alarm",
+        "title": "闹钟",
+        "url": "alarm.html",
+        "width": 500,
+        "height": 400,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "visible": false,
+        "center": true,
+        "focus": false
       }
     ],
     "security": {

@@ -26,7 +26,8 @@
     "atrium-calendar",
     "atrium-notice",
     "todo-card",
-    "snap-guides"
+    "snap-guides",
+    "alarm"
   ],
   "permissions": [
     "core:default",

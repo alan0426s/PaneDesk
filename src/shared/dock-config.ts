@@ -130,45 +130,6 @@ export function addTilesToGroups(
   return out
 }
 
-/**
- * 一键整理：全局去重（先出现者保留），再把「未分类」里能分流的磁贴
- * 挪进 应用 / 文件夹 / 文件。**不动用户自建分类**里的内容。
- */
-export function tidyAutoGroups(groups: LauncherGroup[]): { moved: number; dup: number } {
-  const seen = new Set<string>()
-  let dup = 0
-  for (const g of groups) {
-    const keep: Tile[] = []
-    for (const t of g.items) {
-      const id = tileIdentity(t)
-      if (seen.has(id)) {
-        dup++
-        continue
-      }
-      seen.add(id)
-      keep.push(t)
-    }
-    g.items = keep
-  }
-  const box =
-    groups.find((g) => g.id === LAUNCHER_DEFAULT_GROUP) ?? groups.find((g) => AUTO_GROUPS.every((a) => a.id !== g.id))
-  if (!box) return { moved: 0, dup }
-  const stay: Tile[] = []
-  let moved = 0
-  for (const t of box.items) {
-    const auto = autoGroupFor(t)
-    if (!auto) {
-      stay.push(t)
-      continue
-    }
-    const idx = ensureAutoGroup(groups, auto)
-    groups[idx].items.push(t)
-    moved++
-  }
-  box.items = stay
-  return { moved, dup }
-}
-
 /** 本机已安装的浏览器（Rust list_browsers 的返回） */
 export interface BrowserInfo {
   name: string
@@ -238,6 +199,10 @@ export interface DockSettings {
    * 设置页保存配置时它会被整个丢掉（只回写前端认识的字段）。
    */
   hiddenFixed?: string[]
+  /** 是否在 Dock 上显示消息小红点（默认关）。字段必须声明，否则保存时会被冲掉 */
+  showBadges?: boolean
+  /** Dock 总开关（默认开）：关掉后整条 Dock 隐藏 */
+  dockEnabled?: boolean
 }
 
 export interface DockConfig {
@@ -249,6 +214,8 @@ export interface LauncherPanel {
   width: number
   height: number
   glassTransparency: number
+  /** 整个面板的大小档位（1–4，默认 4 = 当前尺寸）。不是图标大小 */
+  panelScale: number
 }
 
 /** 「未分类」分组的固定 id：恒存在，但不再强制排最前（顺序随 tabOrder 可调） */
@@ -283,13 +250,13 @@ export const DEFAULT_DOCK_CONFIG: DockConfig = {
     iconSize: 48, peak: 1.6, spacing: 12, glassTransparency: 84,
     showRunningApps: true, dockHeight: 0, clockColor: '#ffffff',
     mode: 'drag', bottomOffset: 12, dockAlwaysOnTop: false, edgeHideDelayMs: 500,
-    dockMultiScreen: false, hiddenFixed: [],
+    dockMultiScreen: false, hiddenFixed: [], showBadges: false, dockEnabled: true,
   },
 }
 
 export const DEFAULT_LAUNCHER_CONFIG: LauncherConfig = {
   groups: [{ id: LAUNCHER_DEFAULT_GROUP, name: '未分类', items: [] }],
-  panel: { width: 760, height: 520, glassTransparency: 45 },
+  panel: { width: 760, height: 520, glassTransparency: 45, panelScale: 4 },
   shortcut: 'Ctrl+Alt+Space',
   tabOrder: [LAUNCHER_ALL_TAB, LAUNCHER_DEFAULT_GROUP],
 }

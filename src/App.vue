@@ -17,6 +17,8 @@ import WidgetSettings from './views/WidgetSettings.vue'
 import IslandSettings from './views/IslandSettings.vue'
 import TodoSettings from './views/TodoSettings.vue'
 import ShortcutSettings from './views/ShortcutSettings.vue'
+import TidySettings from './views/TidySettings.vue'
+import AlarmSettings from './views/AlarmSettings.vue'
 import DownloadCenter from './views/DownloadCenter.vue'
 import NetworkSettings from './views/NetworkSettings.vue'
 
@@ -35,6 +37,8 @@ const navItems = [
   { key: 'island', label: '灵动岛', icon: '🏝️' },
   { key: 'dock', label: 'Dock 设置', icon: '🧩' },
   { key: 'launcher', label: '桌面整理', icon: '🗂️' },
+  { key: 'tidy', label: '一键整理', icon: '🧹' },
+  { key: 'alarm', label: '闹钟', icon: '⏰' },
   { key: 'cells', label: '桌面格子', icon: '🧱' },
   { key: 'memo', label: '随记', icon: '📝' },
   { key: 'download', label: '下载中心', icon: '📥' },
@@ -107,6 +111,8 @@ const pageMap: Record<string, Component> = {
   island: IslandSettings,
   dock: DockSettings,
   launcher: LauncherSettings,
+  tidy: TidySettings,
+  alarm: AlarmSettings,
   cells: CellSettings,
   memo: MemoSettings,
   download: DownloadCenter,

@@ -358,6 +358,9 @@ pub fn add_cell(app: AppHandle, kind: String) -> Result<CellConfig, String> {
 
 #[tauri::command]
 pub fn remove_cell(app: AppHandle, id: String) -> Result<(), String> {
+    if id == crate::config::DEFAULT_GROUP_ID {
+        return Err("「未分类」格子不能删除，只能关闭（隐藏）".into());
+    }
     let mut file = load(&app);
     let kind = file.cells.iter().find(|c| c.id == id).map(|c| c.kind.clone());
     file.cells.retain(|c| c.id != id);
@@ -501,7 +504,11 @@ fn sync_group_from_cell(app: &AppHandle, cell_id: &str, cell_name: &str, items: 
     match cfg.groups.iter_mut().find(|g| g.id == cell_id) {
         Some(g) => {
             g.items = items;
-            if !g.name.is_empty() && g.name != name {
+            // 「未分类」是内置桶：格子这边的自定义名不回写它（用户在格子里也不能改名）
+            if cell_id != crate::config::DEFAULT_GROUP_ID
+                && !g.name.is_empty()
+                && g.name != name
+            {
                 g.name = name.to_string();
             }
         }
@@ -527,7 +534,7 @@ pub fn sync_cells_with_launcher(app: &AppHandle) {
     let mut cfile = load(app);
     let mut l_changed = false;
     let mut c_changed = false;
-    for c in cfile.cells.iter_mut().filter(|c| c.kind == "launcher" && c.id != "default") {
+    for c in cfile.cells.iter_mut().filter(|c| c.kind == "launcher") {
         match lcfg.groups.iter_mut().find(|g| g.id == c.id) {
             Some(g) => {
                 if c.items != g.items {
@@ -582,10 +589,8 @@ pub fn apply_launcher_groups(
     let mut slot_n = cfile.cells.len() as f64;
 
     for g in &cfg.groups {
-        // 「未分类」(default) 是兜底桶、「全部」是前端虚拟页，都不做成桌面格子
-        if g.id == "default" {
-            continue;
-        }
+        // 「未分类」(default) 不**自动**铺到桌面，但用户主动放上去之后：
+        // 它和别的分类一样保持双向同步（只是不能改名 / 不能删除）。
         match cfile
             .cells
             .iter_mut()
@@ -603,6 +608,9 @@ pub fn apply_launcher_groups(
                 }
             }
             None => {
+                if g.id == crate::config::DEFAULT_GROUP_ID {
+                    continue; // 仍然不自动给「未分类」建格子
+                }
                 let (w, h) = default_size("launcher");
                 let step = 28.0;
                 let slot = (slot_n % 8.0) * step;
@@ -665,6 +673,73 @@ pub fn apply_launcher_groups(
             }
         }
     });
+}
+
+/// 把桌面整理的一个分类（含「未分类」）落地成桌面格子。
+/// 返回 `"created"`（新建）或 `"shown"`（原本就有，只是重新显示）。
+///
+/// 「未分类」不自动铺桌面，但用户主动放上去后与别的分类一样双向同步；
+/// 区别只是它不能改名 / 不能删除（见 `cell_rename` / `remove_cell`）。
+#[tauri::command]
+pub fn cell_from_group(app: AppHandle, group_id: String) -> Result<String, String> {
+    let lcfg = crate::config::load_launcher(&app)?;
+    let group = lcfg
+        .groups
+        .iter()
+        .find(|g| g.id == group_id)
+        .ok_or_else(|| "分类不存在".to_string())?
+        .clone();
+    let mut file = load(&app);
+    let existing = file
+        .cells
+        .iter()
+        .position(|c| c.id == group.id && c.kind == "launcher");
+    if let Some(pos) = existing {
+        if !file.cells[pos].visible {
+            file.cells[pos].visible = true;
+            save(&app, &file)?;
+            let _ = app.emit("cells-changed", ());
+            if let Some(w) = app.get_webview_window(&label(&group.id)) {
+                let _ = w.show();
+            } else if let Some(c) = file.cells.iter().find(|c| c.id == group.id).cloned() {
+                let app2 = app.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = spawn(&app2, &c) {
+                        eprintln!("[cells] spawn {} failed: {e}", c.id);
+                    }
+                });
+            }
+        }
+        return Ok("shown".into());
+    }
+    let (w, h) = default_size("launcher");
+    let (wa_x, wa_y, wa_w, wa_h) = work_area(&app);
+    let (x, y) = find_free_spot(&file, w, h, wa_x, wa_y, wa_w, wa_h);
+    let cell = CellConfig {
+        id: group.id.clone(),
+        kind: "launcher".into(),
+        x,
+        y,
+        w,
+        h,
+        visible: true,
+        items: group.items.clone(),
+        name: group.name.clone(),
+        expanded: false,
+        restore: None,
+        layout: "grid".into(),
+        data: String::new(),
+    };
+    file.cells.push(cell.clone());
+    save(&app, &file)?;
+    let _ = app.emit("cells-changed", ());
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = spawn(&app2, &cell) {
+            eprintln!("[cells] spawn {} failed: {e}", cell.id);
+        }
+    });
+    Ok("created".into())
 }
 
 /// 往整理格子里加条目（拖文件进来 / 设置页加路径）。返回该格子的完整条目列表。
@@ -826,6 +901,9 @@ pub fn cell_set_data(app: AppHandle, id: String, data: String) -> Result<String,
 /// 重命名格子（空串 = 恢复默认类型名）
 #[tauri::command]
 pub fn cell_rename(app: AppHandle, id: String, name: String) -> Result<String, String> {
+    if id == crate::config::DEFAULT_GROUP_ID {
+        return Err("「未分类」格子不能重命名".into());
+    }
     let trimmed: String = name.trim().chars().take(24).collect();
     let mut file = load(&app);
     {
@@ -975,6 +1053,103 @@ pub fn reload(app: &AppHandle) {
         }
     }
     init(app);
+}
+
+// ---------------------------------------------------------------------------
+// 复制：写系统剪贴板 CF_HDROP，文件可以粘到桌面 / 文件夹 / QQ / 微信。
+// 不做应用内粘贴（用户明确不需要），所以不读剪贴板、不建 TILE_CLIP。
+// ---------------------------------------------------------------------------
+
+/// 写系统剪贴板（CF_HDROP）：DROPFILES 头 20 字节 + 宽路径 + 结尾双 0
+fn set_clipboard_files(paths: &[String]) -> Result<(), String> {
+    const CF_HDROP: u32 = 15;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: isize) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, mem: isize) -> isize;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
+        fn GlobalLock(mem: isize) -> *mut core::ffi::c_void;
+        fn GlobalUnlock(mem: isize) -> i32;
+        fn GlobalFree(mem: isize) -> isize;
+    }
+    let mut data: Vec<u16> = Vec::new();
+    for p in paths {
+        data.extend(p.encode_utf16());
+        data.push(0);
+    }
+    data.push(0);
+    let bytes = 20 + data.len() * 2;
+    unsafe {
+        if OpenClipboard(0) == 0 {
+            return Err("打开剪贴板失败（可能被其他程序占用）".into());
+        }
+        let _ = EmptyClipboard();
+        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if mem == 0 {
+            let _ = CloseClipboard();
+            return Err("剪贴板内存分配失败".into());
+        }
+        let p = GlobalLock(mem) as *mut u8;
+        if p.is_null() {
+            let _ = GlobalFree(mem);
+            let _ = CloseClipboard();
+            return Err("剪贴板内存锁定失败".into());
+        }
+        // DROPFILES: pFiles=20, pt=(0,0), fNC=0, fWide=1
+        std::ptr::write_unaligned(p as *mut u32, 20u32);
+        for i in 4..20 {
+            std::ptr::write(p.add(i), 0u8);
+        }
+        std::ptr::write_unaligned(p.add(16) as *mut i32, 1i32);
+        std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, p.add(20), data.len() * 2);
+        let _ = GlobalUnlock(mem);
+        if SetClipboardData(CF_HDROP, mem) == 0 {
+            let _ = GlobalFree(mem);
+            let _ = CloseClipboard();
+            return Err("写入剪贴板失败".into());
+        }
+        let _ = CloseClipboard();
+    }
+    Ok(())
+}
+
+/// 桌面整理磁贴右键「复制」：路径写系统剪贴板（可粘到桌面/文件夹/QQ/微信）
+#[tauri::command]
+pub fn copy_files_for_paste(paths: Vec<String>) -> Result<(), String> {
+    let owned: Vec<String> = paths
+        .into_iter()
+        .map(|p| p.trim().trim_matches('"').to_string())
+        .filter(|p| {
+            !p.is_empty() && (std::path::Path::new(p).is_file() || std::path::Path::new(p).is_dir())
+        })
+        .collect();
+    if owned.is_empty() {
+        return Err("没有可复制的文件".into());
+    }
+    set_clipboard_files(&owned)
+}
+
+/// 整理格子磁贴右键「复制」
+#[tauri::command]
+pub fn cell_copy_item(app: AppHandle, id: String, index: usize) -> Result<(), String> {
+    let file = load(&app);
+    let Some(c) = file.cells.iter().find(|c| c.id == id) else {
+        return Err("格子不存在".into());
+    };
+    let Some(t) = c.items.get(index) else {
+        return Err("磁贴不存在".into());
+    };
+    if let Some(path) = tile_target(t) {
+        set_clipboard_files(&[path.to_string()])
+    } else {
+        Err("这个磁贴没有本地文件可以复制".into())
+    }
 }
 
 /// setup：恢复所有可见格子

@@ -81,6 +81,14 @@ pub struct DockSettings {
     /// 只是 Dock 上不画出来。
     #[serde(default)]
     pub hidden_fixed: Vec<String>,
+    /// Dock 上是否显示消息小红点（未读角标 / 提醒次数）。**默认关**：
+    /// 之前常驻角标在没有真实未读数（企业微信只报「提醒过几次」）时容易误导，
+    /// 需要的人到「Dock 设置 → 显示消息红点」自己打开。
+    #[serde(default)]
+    pub show_badges: bool,
+    /// Dock 总开关（默认开）。关掉后所有 dock 窗口隐藏，守护线程也不再显示它们。
+    #[serde(default = "default_true")]
+    pub dock_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -121,6 +129,8 @@ impl Default for DockSettings {
             edge_hide_delay_ms: default_edge_hide_delay(),
             dock_multi_screen: false,
             hidden_fixed: Vec::new(),
+            show_badges: false,
+            dock_enabled: true,
         }
     }
 }
@@ -142,6 +152,14 @@ pub struct LauncherPanel {
     pub height: f64,
     #[serde(default = "default_transparency", alias = "glass_transparency")]
     pub glass_transparency: f64,
+    /// 整个面板的大小档位（1–4）：4 = 当前尺寸（工作区 86%×74%），
+    /// 2 = 一半，1 = 四分之一。调的是**整张玻璃卡**，不是里面的磁贴图标。
+    #[serde(default = "default_panel_scale")]
+    pub panel_scale: i32,
+}
+
+fn default_panel_scale() -> i32 {
+    4
 }
 
 impl Default for LauncherPanel {
@@ -152,6 +170,7 @@ impl Default for LauncherPanel {
             // 面板里有大量深色文字，透明窗口下 backdrop-filter 又采不到桌面，
             // 底白度必须够（alpha ≈ 0.55），否则深字压深壁纸看不清
             glass_transparency: 45.0,
+            panel_scale: default_panel_scale(),
         }
     }
 }
@@ -358,6 +377,8 @@ pub fn load_launcher(app: &tauri::AppHandle) -> Result<LauncherConfig, String> {
     }
     cfg.panel.glass_transparency =
         clamp(cfg.panel.glass_transparency, 0.0, 100.0, d.glass_transparency);
+    // 面板大小档位：老配置没有这个字段时 serde default 已给 4；手改 JSON 超界时兜底
+    cfg.panel.panel_scale = cfg.panel.panel_scale.clamp(1, 4);
     cfg.shortcut = cfg.shortcut.trim().to_string();
 
     // 迁移：旧版的扁平 items 并进「未分类」组；「未分类」恒存在但顺序自由（不强制置顶）

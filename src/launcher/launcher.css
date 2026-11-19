@@ -185,11 +185,6 @@ body,
   color: var(--dlg-fg);
 }
 
-.launcher-sub {
-  font-size: 13px;
-  color: var(--dlg-fg-3);
-}
-
 .launcher-count {
   margin-left: auto;
   font-size: 13px;

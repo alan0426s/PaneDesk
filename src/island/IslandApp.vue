@@ -731,12 +731,6 @@ function openWorkbench() {
   void invoke('open_workbench').catch(() => {})
 }
 
-/** 打开 Windows 自带计算器：先收岛，否则置顶的岛会压住计算器窗口顶部 */
-function openCalculator() {
-  collapse()
-  void invoke('open_calculator').catch(() => {})
-}
-
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && expanded.value) {
     e.preventDefault()
@@ -1063,12 +1057,6 @@ onUnmounted(() => {
             </button>
           </nav>
           <div class="head-actions">
-            <button type="button" title="打开计算器" @click="openCalculator">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3.4" y="2.2" width="9.2" height="11.6" rx="1.8" />
-                <path d="M5.4 5h5.2M5.4 8h1.6M9 8h1.6M5.4 10.8h1.6M9 10.8h1.6" />
-              </svg>
-            </button>
             <!-- 工作台整体停用（用户要求不渲染任何工作台入口），恢复时放开这行
             <button type="button" title="打开工作台" @click="openWorkbench">台</button>
             -->

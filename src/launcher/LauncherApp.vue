@@ -10,7 +10,6 @@ import {
   LAUNCHER_DEFAULT_GROUP,
   addTilesToGroups,
   glassAlpha,
-  tidyAutoGroups,
 } from '@/shared/dock-config'
 import { useFileIcons } from '@/shared/file-icon'
 
@@ -326,17 +325,6 @@ async function addPaths(paths: string[], preferGroup = '') {
   }
 }
 
-/** 一键整理：全局去重 + 把「未分类」里能分流的磁贴归到 应用 / 文件夹 / 文件 */
-async function tidyAll() {
-  const res = tidyAutoGroups(groups.value)
-  if (!res.moved && !res.dup) {
-    flash('已经很整齐了')
-    return
-  }
-  await persist('tidy')
-  flash(`已整理：归类 ${res.moved} 项${res.dup ? `，去重 ${res.dup} 项` : ''}`)
-}
-
 async function removeAt(groupId: string, i: number) {
   groupById(groupId)?.items.splice(i, 1)
   await persist('removed')
@@ -357,6 +345,7 @@ function addGroup() {
 }
 
 async function startGroupRename(id: string) {
+  if (id === LAUNCHER_DEFAULT_GROUP) return
   const g = groupById(id)
   if (!g) return
   renamingGroup.value = id
@@ -854,6 +843,20 @@ async function menuRemove() {
   flash('已删除磁贴')
 }
 
+/** 右键磁贴 → 复制：路径写系统剪贴板，磁贴进进程内槽，供格子 Ctrl+V 粘贴 */
+async function menuCopy() {
+  const m = menu.value
+  const t = m ? groupById(m.groupId)?.items[m.index] : undefined
+  closeMenus()
+  if (!t || !('target' in t) || !t.target) return
+  try {
+    await invoke('copy_files_for_paste', { paths: [t.target] })
+    flash('已复制：到格子右键「粘贴磁贴」会复制一份文件过去')
+  } catch (e) {
+    flash(String(e))
+  }
+}
+
 /** 删除文件：丢回收站 + 移除磁贴；两段式确认 */
 const deleteFileLabel = ref('删除文件')
 let deleteFileArmed = false
@@ -915,6 +918,19 @@ async function menuGroupRemove() {
   window.clearTimeout(groupRemoveTimer)
   closeMenus()
   await removeGroup(g.id)
+}
+
+/** 分类（含「未分类」）右键 → 放到桌面成一个整理格子 */
+async function menuGroupToDesktop() {
+  const g = groupMenu.value
+  closeMenus()
+  if (!g) return
+  try {
+    const r = await invoke<string>('cell_from_group', { groupId: g.id })
+    flash(r === 'created' ? `「${g.name}」已放到桌面` : `「${g.name}」已经在桌面上了`)
+  } catch (e) {
+    flash(String(e))
+  }
 }
 
 /* ---------------- 新建文件夹 ----------------
@@ -1161,6 +1177,7 @@ onUnmounted(() => {
       >
         重命名
       </button>
+      <button class="l-menu-item" @click="menuCopy">复制</button>
       <button class="l-menu-item danger" @click="menuRemove">删除磁贴</button>
       <button
         v-if="groupById(menu.groupId)?.items[menu.index]?.target"
@@ -1172,8 +1189,15 @@ onUnmounted(() => {
     </div>
 
     <div v-if="groupMenu" class="l-menu" :style="{ left: groupMenu.x + 'px', top: groupMenu.y + 'px' }">
+      <button class="l-menu-item" @click="menuGroupToDesktop">放到桌面</button>
       <button class="l-menu-item" @click="openNewFolder(groupMenu.id)">新建文件夹</button>
-      <button class="l-menu-item" @click="menuGroupRename">重命名分类</button>
+      <button
+        v-if="groupMenu.id !== LAUNCHER_DEFAULT_GROUP"
+        class="l-menu-item"
+        @click="menuGroupRename"
+      >
+        重命名分类
+      </button>
       <button
         v-if="groupMenu.id !== LAUNCHER_DEFAULT_GROUP"
         class="l-menu-item danger"
@@ -1223,7 +1247,6 @@ onUnmounted(() => {
         <div class="lg-content">
         <div class="launcher-head">
           <span class="launcher-title">桌面整理</span>
-          <span class="launcher-sub">点击打开 · 拖拽排序 · 拖到上方胶囊换分类 · 拖入添加</span>
           <span class="launcher-count">{{ totalCount }} 项</span>
           <!-- 搜索：搜全部磁贴，命中后自动切分类 + 高亮定位 -->
           <div class="launcher-search">
@@ -1295,7 +1318,6 @@ onUnmounted(() => {
               </template>
             </button>
           </template>
-          <button class="l-tab l-tab-tidy" title="一键整理：去重 + 按类型归类" @click="tidyAll">整</button>
           <button class="l-tab l-tab-add" title="新建分类" @click="addGroup">＋</button>
         </div>
 

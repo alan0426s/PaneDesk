@@ -281,8 +281,11 @@ body,
   height: 44px;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 12px 0 14px;
+  /* 有些设备的字体渲染更宽，tab 会被 flex 压缩到两行甚至只显示图标。
+     这里显式禁止换行 + 禁止 tab 收缩，宁可把胶囊间距收紧也不能折叠。 */
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--line);
   cursor: grab;
 }
@@ -293,16 +296,20 @@ body,
 
 .tabs {
   display: flex;
-  gap: 4px;
+  flex: none;
+  flex-wrap: nowrap;
+  gap: 3px;
 }
 
 /* tab 变成胶囊：icon + 文字 + 计数 */
 .tabs button {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 5px;
+  white-space: nowrap;
+  gap: 4px;
   height: 28px;
-  padding: 0 11px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.05);
@@ -335,6 +342,7 @@ body,
 }
 
 .tabs em {
+  flex: none;
   font-style: normal;
   font-size: 10px;
   padding: 0 5px;
@@ -349,8 +357,10 @@ body,
 }
 
 .head-actions {
+  flex: none;
   margin-left: auto;
   display: flex;
+  flex-wrap: nowrap;
   gap: 5px;
 }
 

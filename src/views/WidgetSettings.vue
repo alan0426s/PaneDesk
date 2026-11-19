@@ -181,6 +181,10 @@ async function openWidget(c: Cell) {
 }
 
 async function removeWidget(c: Cell) {
+  if (c.id === 'default') {
+    message.info('「未分类」格子不能删除，只能关闭（隐藏）')
+    return
+  }
   try {
     await invoke('remove_cell', { id: c.id })
     await loadCells()

@@ -366,8 +366,46 @@ async function removeItem(i: number) {
   }
 }
 
+/* ---------------- 复制（不提供应用内粘贴） ----------------
+ * 右键「复制」写的是系统剪贴板 CF_HDROP：可以粘到桌面、任意文件夹、QQ/微信聊天框。
+ * 格子内不再做「粘贴磁贴 / 粘贴文件」——用户明确不需要。
+ * 点一下网格抢焦点，Ctrl+C 才落到本窗口而不是别的前台程序。 */
+const isDefaultCell = computed(() => cellId === 'default')
+
+function grabFocus() {
+  if (!win) return
+  void win.setFocus().catch(() => {})
+}
+
+async function copyFromMenu() {
+  const i = tileMenu.value?.index
+  closeTileMenu()
+  if (i == null) return
+  try {
+    await invoke('cell_copy_item', { id: cellId, index: i })
+    flash('已复制，可粘贴到桌面 / 文件夹 / 聊天窗口')
+  } catch (e) {
+    flash(String(e))
+  }
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (kind.value !== 'launcher' || renaming.value || menuOpen.value || tileMenu.value) return
+  const el = e.target as HTMLElement | null
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
+    // 格子没有选中态：复制「最后一次右键过的那个磁贴」
+    if (lastContextIndex.value >= 0) {
+      e.preventDefault()
+      void invoke('cell_copy_item', { id: cellId, index: lastContextIndex.value }).catch(() => {})
+    }
+  }
+}
+
 /* ---------------- 磁贴右键菜单：删除 / 打开文件所在位置 ---------------- */
 const tileMenu = ref<{ index: number; x: number; y: number } | null>(null)
+/** Ctrl+C 复制「最后一次右键过的那个」：菜单关了也还记得是谁 */
+const lastContextIndex = ref(-1)
 const menuTile = computed(() => (tileMenu.value ? items.value[tileMenu.value.index] : undefined))
 const canReveal = computed(() => {
   const t = menuTile.value
@@ -382,6 +420,7 @@ function onTileContext(e: MouseEvent, i: number) {
   menuOpen.value = false
   const maxX = Math.max(6, window.innerWidth - TILE_MENU_W - 6)
   const maxY = Math.max(6, window.innerHeight - TILE_MENU_H - 6)
+  lastContextIndex.value = i
   tileMenu.value = {
     index: i,
     x: Math.min(Math.max(6, e.clientX), maxX),
@@ -446,10 +485,9 @@ async function revealFromMenu() {
 }
 
 function onDocPointerDown(e: PointerEvent) {
-  if (!tileMenu.value) return
   const el = e.target as HTMLElement | null
   if (el?.closest('.tile-menu')) return
-  closeTileMenu()
+  if (tileMenu.value) closeTileMenu()
 }
 
 async function openItem(t: Tile) {
@@ -613,6 +651,7 @@ onMounted(async () => {
   }
   if (win) unlisteners.push(await win.listen('tauri://resize', onResized))
   document.addEventListener('pointerdown', onDocPointerDown, true)
+  window.addEventListener('keydown', onKeydown)
 })
 
 onBeforeUnmount(() => {
@@ -620,6 +659,7 @@ onBeforeUnmount(() => {
   window.clearTimeout(resizeTimer)
   window.clearTimeout(dropMsgTimer)
   document.removeEventListener('pointerdown', onDocPointerDown, true)
+  window.removeEventListener('keydown', onKeydown)
   unlisteners.forEach((off) => off())
 })
 </script>
@@ -679,7 +719,7 @@ onBeforeUnmount(() => {
         </button>
         <button v-if="kind === 'launcher'" class="m-item" @click="toggleExpand">{{ expanded ? '收起' : '展开' }}</button>
         <button v-if="editable" class="m-item" @click="openSettings">编辑</button>
-        <button class="m-item" @click="startRename">重命名</button>
+        <button v-if="!isDefaultCell" class="m-item" @click="startRename">重命名</button>
         <button v-if="kind === 'launcher'" class="m-item" @click="addAnother">新增格子</button>
         <button class="m-item danger" @click="closeCell">关闭格子</button>
       </div>
@@ -748,12 +788,15 @@ onBeforeUnmount(() => {
       v-else-if="kind === 'launcher'"
       class="c-grid"
       :class="{ 'drop-on': dropOn, list: layout === 'list' }"
+      @pointerdown="grabFocus"
+      @contextmenu.prevent.stop
     >
       <button
         v-for="(t, i) in items"
         :key="targetOf(t) || `${t.kind}-${i}`"
         class="tile"
-        :title="`${'name' in t ? t.name : ''}\n右键：删除 / 打开文件所在位置`"
+        :title="tileMenu ? '' : ('name' in t ? t.name : '')"
+
         @click.stop="openItem(t)"
         @contextmenu.prevent.stop="onTileContext($event, i)"
       >
@@ -794,6 +837,7 @@ onBeforeUnmount(() => {
         <button v-if="canReveal" class="m-item" @click="revealFromMenu">
           打开文件所在位置
         </button>
+        <button class="m-item" @click="copyFromMenu">复制</button>
         <button class="m-item danger" @click="deleteFromMenu">删除磁贴</button>
         <button v-if="canReveal" class="m-item danger" @click="deleteFileFromMenu">
           {{ deleteFileLabel }}
