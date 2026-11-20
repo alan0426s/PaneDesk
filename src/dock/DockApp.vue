@@ -1442,7 +1442,7 @@ onUnmounted(() => {
     <LiquidGlass
       class="dock-panel shadow-short"
       :class="{ 'drag-active': dropActive }"
-      :radius="22"
+      :radius="config.settings.dockRadius ?? 22"
       :tint="glassTint"
       variant="dark"
     >

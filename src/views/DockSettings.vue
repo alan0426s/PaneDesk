@@ -31,6 +31,7 @@ const STYLE_KEYS = [
   'spacing',
   'glassTransparency',
   'dockHeight',
+  'dockRadius',
   'clockColor',
 ] as const
 
@@ -474,6 +475,9 @@ function removeTile(i: number) {
           <span v-if="styleDirty" class="badge">未确认</span>
         </template>
 
+        <SettingsRow title="玻璃卡圆角" subtitle="整条 Dock 玻璃卡的圆角，0 = 直角，默认 22px">
+          <ValueSlider v-model:value="styleDraft.dockRadius" :min="0" :max="40" unit=" px" />
+        </SettingsRow>
         <SettingsRow title="图标大小" subtitle="Dock 图标的基准边长">
           <ValueSlider v-model:value="styleDraft.iconSize" :min="32" :max="64" unit=" px" />
         </SettingsRow>

@@ -31,13 +31,29 @@ pub const GUTTER: f64 = 14.0;
 /// 天气 / 相册自己就是完整画面，没有外投影 → 窗口不留透明边。
 /// 这两类的窗口尺寸 == 可见卡片尺寸，吸附时也按 0 留白算。
 pub fn frameless_kind(kind: &str) -> bool {
-    matches!(kind, "weather" | "album")
+    matches!(kind, "weather" | "album" | "wave")
 }
 
-/// 固定尺寸：尺寸由组件自己决定（天气按参考稿 252×394，相册按比例预设），
-/// 窗口不可拖拽缩放，也不显示右下角缩放热区。
+/// 固定尺寸：尺寸由组件自己决定（天气按参考稿 252×394，相册按比例预设，
+/// 音浪默认 1066×280、可在设置页改），窗口不可拖拽缩放，也不显示右下角缩放热区。
 pub fn fixed_kind(kind: &str) -> bool {
-    matches!(kind, "weather" | "album")
+    matches!(kind, "weather" | "album" | "wave")
+}
+
+/// 音浪尺寸：data 里存 `w`/`h`（设置页写入），没写时用当前默认 1066×280。
+/// 范围放宽到 320..2400 × 120..800，避免设置页手滑输入把窗口撑爆。
+fn wave_size(data: &str) -> (f64, f64) {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
+        if let (Some(w), Some(h)) = (
+            v.get("w").and_then(|x| x.as_f64()),
+            v.get("h").and_then(|x| x.as_f64()),
+        ) {
+            if (320.0..=2400.0).contains(&w) && (120.0..=800.0).contains(&h) {
+                return (w, h);
+            }
+        }
+    }
+    (1066.0, 280.0)
 }
 
 /// 相册的比例预设 → 可见卡片尺寸（CSS px）
@@ -61,6 +77,7 @@ fn fixed_size(c: &CellConfig) -> Option<(f64, f64)> {
     match c.kind.as_str() {
         "weather" => Some(default_size("weather")),
         "album" => Some(album_size(&c.data)),
+        "wave" => Some(wave_size(&c.data)),
         _ => None,
     }
 }
@@ -152,6 +169,8 @@ fn default_size(kind: &str) -> (f64, f64) {
         "weather" => (252.0, 394.0),
         // 相册：默认 4:3，比例可在设置里换（见 album_size）
         "album" => (320.0, 240.0),
+        // 音浪：六种可视化共用一个固定舞台，默认 = 用户当前在用的尺寸
+        "wave" => (1066.0, 280.0),
         _ => (300.0, 200.0),
     }
 }
@@ -392,10 +411,20 @@ pub fn cell_save_bounds(app: AppHandle, id: String, x: f64, y: f64, w: f64, h: f
     let mut file = load(&app);
     if let Some(c) = file.cells.iter_mut().find(|c| c.id == id) {
         let g = gutter_of(c);
-        c.x = x + g;
-        c.y = y + g;
-        c.w = (w - g * 2.0).max(MIN_W);
-        c.h = (h - g * 2.0).max(MIN_H);
+        let cw = (w - g * 2.0).max(MIN_W);
+        let ch = (h - g * 2.0).max(MIN_H);
+        // 硬约束：卡片（含拖拽条）必须完整留在工作区内，拖出桌面就再也拿不回来
+        let (cx, cy) = crate::snap::clamp_card_to_work_area(&app, x + g, y + g, cw, ch);
+        c.x = cx;
+        c.y = cy;
+        c.w = cw;
+        c.h = ch;
+        // 吸附/落盘时位置被改过：立刻同步窗口，别等下次启动
+        if (cx - (x + g)).abs() > 0.5 || (cy - (y + g)).abs() > 0.5 {
+            if let Some(win) = app.get_webview_window(&label(&id)) {
+                let _ = win.set_position(tauri::LogicalPosition::new(cx - g, cy - g));
+            }
+        }
         if let Err(e) = save(&app, &file) {
             eprintln!("[cells] save bounds failed: {e}");
         }
@@ -408,19 +437,15 @@ pub fn cell_save_bounds(app: AppHandle, id: String, x: f64, y: f64, w: f64, h: f
 #[tauri::command]
 pub fn cell_apply_size(app: AppHandle, id: String, w: f64, h: f64) -> Result<(), String> {
     let mut file = load(&app);
-    let (wx, wy, ww, wh) = work_area(&app);
     let Some(c) = file.cells.iter_mut().find(|c| c.id == id) else {
         return Err("格子不存在".into());
     };
     let g = gutter_of(c);
     c.w = w.max(MIN_W);
     c.h = h.max(MIN_H);
-    if c.x + c.w > wx + ww - 8.0 {
-        c.x = (wx + ww - c.w - 8.0).max(wx + 8.0);
-    }
-    if c.y + c.h > wy + wh - 8.0 {
-        c.y = (wy + wh - c.h - 8.0).max(wy + 8.0);
-    }
+    let (nx, ny) = crate::snap::clamp_card_to_work_area(&app, c.x, c.y, c.w, c.h);
+    c.x = nx;
+    c.y = ny;
     let (x, y, cw, ch) = (c.x, c.y, c.w, c.h);
     save(&app, &file)?;
     if let Some(win) = app.get_webview_window(&label(&id)) {
@@ -1161,19 +1186,19 @@ pub fn init(app: &AppHandle) {
     let before = file.cells.len();
     file.cells.retain(|c| c.kind != "search");
     let mut dirty = file.cells.len() != before;
-    // 固定尺寸组件（天气 / 相册）每轮启动都按自身规格纠正尺寸。
-    let (_, _, sw, sh) = work_area(app);
+    // 固定尺寸组件（天气 / 相册 / 音浪）每轮启动都按自身规格纠正尺寸。
     for c in file.cells.iter_mut() {
-        let target = fixed_size(c).filter(|(w, h)| (c.w - w).abs() > 0.5 || (c.h - h).abs() > 0.5);
-        if let Some((w, h)) = target {
+        if let Some((w, h)) = fixed_size(c).filter(|(w, h)| (c.w - w).abs() > 0.5 || (c.h - h).abs() > 0.5) {
             c.w = w;
             c.h = h;
-            if c.x + w > sw - 8.0 {
-                c.x = (sw - w - 8.0).max(8.0);
-            }
-            if c.y + h > sh - 8.0 {
-                c.y = (sh - h - 8.0).max(8.0);
-            }
+            dirty = true;
+        }
+        // 所有格子（含历史配置里已经出界的时钟）启动都钳回工作区，
+        // 否则拖拽条跑到屏幕外，用户再也拿不回来。
+        let (nx, ny) = crate::snap::clamp_card_to_work_area(app, c.x, c.y, c.w, c.h);
+        if (nx - c.x).abs() > 0.5 || (ny - c.y).abs() > 0.5 {
+            c.x = nx;
+            c.y = ny;
             dirty = true;
         }
     }

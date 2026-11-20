@@ -30,6 +30,8 @@ interface ClockSettings {
   showWeather: boolean
   cityName: string
   cityCode: string
+  style?: string
+  theme?: string
 }
 
 const clock = ref<ClockSettings>({
@@ -41,6 +43,8 @@ const clock = ref<ClockSettings>({
   showWeather: true,
   cityName: '北京',
   cityCode: '101010100',
+  style: 'minimal',
+  theme: 'dark',
 })
 const clockBusy = ref(false)
 
@@ -127,6 +131,8 @@ interface Cell {
   name: string
   visible: boolean
   data: string
+  w?: number
+  h?: number
 }
 const cells = ref<Cell[]>([])
 
@@ -140,11 +146,12 @@ interface WidgetDef {
 }
 
 const WIDGETS: WidgetDef[] = [
-  { kind: 'clock', label: '桌面时钟', emoji: '🕐', desc: '公历 / 农历 / 星期 / 节日节气，天气可选', single: true },
+  { kind: 'clock', label: '桌面时钟', emoji: '🕐', desc: '五套皮肤（极简/暖纸/玻璃/新拟物/霓虹）× 亮暗双主题，可设天气地点', single: true },
   { kind: 'incentive', label: '工作激励', emoji: '🎯', desc: '今日已挣 · 下一个小目标 · 大件心愿单', single: true },
   { kind: 'countdown', label: '倒数日', emoji: '📆', desc: '标题 · 剩余天数 · 目标日期 · 进度条' },
   { kind: 'weather', label: '天气', emoji: '🌤️', desc: '晴 / 大风 / 暴雨 / 暴雪 四张动效卡 + 中国气象局 7 天预报' },
   { kind: 'album', label: '相册', emoji: '🖼️', desc: '选一个文件夹，照片轮流播放' },
+  { kind: 'wave', label: '音浪', emoji: '🎵', desc: '频谱 / 流体 / 环形 / 点阵 / 语音条 / 涟漪 六种可视化' },
 ]
 
 const isSingle = (kind: string) => !!WIDGETS.find((w) => w.kind === kind)?.single
@@ -226,6 +233,8 @@ const form = reactive({
   title: '', target: undefined as unknown, start: undefined as unknown,
   folder: '', interval: 8, ratio: '4:3',
   timeSize: 64, showSeconds: true, showWeather: true, cityName: '北京', cityCode: '101010100',
+  style: 'minimal', theme: 'dark', mode: 'bars', sim: false,
+  waveW: 1066, waveH: 280,
 })
 const province = ref('')
 const city = ref('')
@@ -283,7 +292,8 @@ async function openEditor(kind: string, id: string) {
   listKind.value = kind
   modalKind.value = kind
   modalCellId.value = id
-  modalData.value = cells.value.find((c) => c.id === id)?.data ?? ''
+  const current = cells.value.find((c) => c.id === id)
+  modalData.value = current?.data ?? ''
   Object.assign(form, {
     title: '',
     target: undefined,
@@ -291,6 +301,8 @@ async function openEditor(kind: string, id: string) {
     folder: '',
     interval: 8,
     ratio: '4:3',
+    mode: 'bars', sim: false,
+    waveW: 1066, waveH: 280,
     timeSize: 64,
     showSeconds: true,
     showWeather: true,
@@ -302,6 +314,11 @@ async function openEditor(kind: string, id: string) {
   if (typeof d.folder === 'string') form.folder = d.folder
   if (typeof d.interval === 'number') form.interval = d.interval
   if (typeof d.ratio === 'string') form.ratio = d.ratio
+  if (typeof d.mode === 'string') form.mode = d.mode
+  form.sim = d.sim === true
+  // 音浪尺寸：data 里存过就用存值；没存过就带出当前窗口尺寸（默认 1066×280）
+  form.waveW = typeof d.w === 'number' && d.w > 0 ? d.w : (current?.w ?? 1066)
+  form.waveH = typeof d.h === 'number' && d.h > 0 ? d.h : (current?.h ?? 280)
   if (typeof d.start === 'string' && d.start) form.start = d.start as never
   if (typeof d.target === 'string' && d.target) form.target = d.target as never
   if (kind === 'clock') {
@@ -310,10 +327,18 @@ async function openEditor(kind: string, id: string) {
     form.showWeather = clock.value.showWeather
     form.cityName = clock.value.cityName
     form.cityCode = clock.value.cityCode
+    form.style = clock.value.style || 'minimal'
+    form.theme = clock.value.theme || 'dark'
   }
   formError.value = ''
   modalOpen.value = true
-  if (kind === 'weather') void loadProvinces()
+  // 时钟和天气组件共用 nmc.cn 的省/市两级列表（和灵动岛一样，城市很全）
+  if (kind === 'weather' || kind === 'clock') {
+    province.value = ''
+    city.value = ''
+    cities.value = []
+    void loadProvinces()
+  }
 }
 
 /** 列表 → 编辑某一个 */
@@ -351,6 +376,12 @@ async function pickConfigCell(id: string) {
   modalData.value = c?.data ?? ''
   const d = parseData(modalData.value)
   form.title = typeof d.title === 'string' ? d.title : ''
+  if (modalKind.value === 'wave') {
+    form.mode = typeof d.mode === 'string' ? d.mode : 'bars'
+    form.sim = d.sim === true
+    form.waveW = typeof d.w === 'number' && d.w > 0 ? d.w : (c?.w ?? 1066)
+    form.waveH = typeof d.h === 'number' && d.h > 0 ? d.h : (c?.h ?? 280)
+  }
 }
 
 async function loadProvinces() {
@@ -384,6 +415,16 @@ async function pickFolder() {
 
 /** dayjs 日期 → YYYY-MM-DD（antdv4 的 DatePicker 值是 dayjs） */
 /** 时钟弹窗里的城市选择：只更新表单，点「保存」才落盘 */
+/** 时钟弹窗：省/市两级选中后，把城市名和站点码写进表单 */
+function onClockCityPick(station: string) {
+  const hit = cities.value.find((c) => c.station === station)
+  if (!hit) return
+  form.cityName = hit.city
+  form.cityCode = hit.station
+  // 选了城市就是要看天气：自动打开开关，省得「选完了却什么都没有」
+  form.showWeather = true
+}
+
 function onModalCityPick(v: unknown) {
   const [name, code] = String(v ?? '').split('|')
   if (!name || !code) return
@@ -410,6 +451,8 @@ async function saveConfig() {
         showWeather: form.showWeather,
         cityName: form.cityName,
         cityCode: form.cityCode,
+        style: form.style,
+        theme: form.theme,
       }
       await invoke('save_clock_settings', { settings: next })
       clock.value = next
@@ -454,6 +497,13 @@ async function saveConfig() {
       }
     }
     data = {}
+  } else if (modalKind.value === 'wave') {
+    data = {
+      mode: form.mode,
+      sim: !!form.sim,
+      w: Math.max(320, Math.min(2400, Math.round(form.waveW) || 1066)),
+      h: Math.max(120, Math.min(800, Math.round(form.waveH) || 280)),
+    }
   }
   try {
     await invoke('cell_set_data', { id: modalCellId.value, data: JSON.stringify(data) })
@@ -461,6 +511,10 @@ async function saveConfig() {
     if (modalKind.value === 'album') {
       const size = RATIO_SIZE[form.ratio] ?? RATIO_SIZE['4:3']
       await invoke('cell_apply_size', { id: modalCellId.value, w: size[0], h: size[1] })
+    } else if (modalKind.value === 'wave') {
+      // 音浪不给拖拽缩放，尺寸只在这里改；Rust 侧会同步落盘并立刻改窗口
+      const d = data as { w: number; h: number }
+      await invoke('cell_apply_size', { id: modalCellId.value, w: d.w, h: d.h })
     }
     modalOpen.value = false
     message.success('设置已保存')
@@ -528,6 +582,7 @@ onUnmounted(() => offWidgetEdit?.())
               <WeatherWidget preview />
             </div>
             <AlbumWidget v-else-if="w.kind === 'album'" data="" />
+            <div v-else-if="w.kind === 'wave'" class="pw-wave">🎵 6 种音浪效果</div>
           </div>
 
           <footer class="wc-foot">
@@ -569,20 +624,80 @@ onUnmounted(() => offWidgetEdit?.())
         </div>
 
         <template v-if="modalKind === 'clock'">
+          <label class="cfg-row">
+            <span>样式</span>
+            <a-select v-model:value="form.style" style="width: 100%">
+              <a-select-option value="minimal">极简白</a-select-option>
+              <a-select-option value="paper">暖纸</a-select-option>
+              <a-select-option value="glass">玻璃</a-select-option>
+              <a-select-option value="neumorph">新拟物</a-select-option>
+              <a-select-option value="neon">霓虹 HUD</a-select-option>
+            </a-select>
+          </label>
+          <label class="cfg-row">
+            <span>主题</span>
+            <a-radio-group v-model:value="form.theme" button-style="solid">
+              <a-radio-button value="light">浅色</a-radio-button>
+              <a-radio-button value="dark">深色</a-radio-button>
+            </a-radio-group>
+          </label>
           <label class="cfg-row"><span>时间字号</span><a-slider v-model:value="form.timeSize" :min="32" :max="140" /></label>
           <label class="cfg-row"><span>显示秒</span><a-switch v-model:checked="form.showSeconds" /></label>
           <label class="cfg-row"><span>显示天气</span><a-switch v-model:checked="form.showWeather" /></label>
           <label class="cfg-row">
-            <span>天气城市：{{ form.cityName }}</span>
-            <a-auto-complete
-              :options="cityOptions"
-              placeholder="输入城市名"
-              style="width: 100%"
-              :filter-option="false"
-              @search="searchCities"
-              @select="onModalCityPick"
+            <span>省份</span>
+            <a-select v-model:value="province" style="width: 100%" placeholder="选择省份" show-search option-filter-prop="label" @change="onProvinceChange">
+              <a-select-option v-for="p in provinces" :key="p.station" :value="p.station">{{ p.province }}</a-select-option>
+            </a-select>
+          </label>
+          <label class="cfg-row">
+            <span>城市（当前：{{ form.cityName }}）</span>
+            <a-select v-model:value="city" style="width: 100%" placeholder="先选省份，再选城市" show-search option-filter-prop="label" :disabled="!province" @change="onClockCityPick">
+              <a-select-option v-for="c in cities" :key="c.station" :value="c.station">{{ c.city }}</a-select-option>
+            </a-select>
+          </label>
+          <p class="cfg-hint">城市列表与灵动岛共用（全国两级），选中后点「保存」才生效。</p>
+        </template>
+
+        <template v-else-if="modalKind === 'wave'">
+          <label class="cfg-row">
+            <span>效果</span>
+            <a-select v-model:value="form.mode" style="width: 100%">
+              <a-select-option value="bars">01 频谱柱 · 中心对称</a-select-option>
+              <a-select-option value="wave">02 流动声波 · 三重叠加</a-select-option>
+              <a-select-option value="ring">03 环形律动 · 旋转刻度</a-select-option>
+              <a-select-option value="dots">04 点阵呼吸 · 像素感</a-select-option>
+              <a-select-option value="voice">05 语音条 · 浅色形态</a-select-option>
+              <a-select-option value="ripple">06 涟漪脉冲 · 节拍扩散</a-select-option>
+            </a-select>
+          </label>
+          <label class="cfg-row">
+            <span>模拟节拍</span>
+            <a-switch v-model:checked="form.sim" />
+          </label>
+          <label class="cfg-row">
+            <span>宽度</span>
+            <a-input-number
+              v-model:value="form.waveW"
+              :min="320"
+              :max="2400"
+              :step="10"
+              size="small"
+              style="width: 132px; flex: none"
             />
           </label>
+          <label class="cfg-row">
+            <span>高度</span>
+            <a-input-number
+              v-model:value="form.waveH"
+              :min="120"
+              :max="800"
+              :step="10"
+              size="small"
+              style="width: 132px; flex: none"
+            />
+          </label>
+          <p class="cfg-hint">默认关：跟随系统正在播放的音乐（不需要麦克风），没声音就不动；打开则用内置模拟节拍一直跳动。盒子尺寸只在这里改（默认 1066 × 280），不能拖拽缩放。</p>
         </template>
 
         <template v-else-if="modalKind === 'incentive'">
@@ -890,5 +1005,16 @@ onUnmounted(() => offWidgetEdit?.())
   margin: 0;
   font-size: 11.5px;
   color: #f87171;
+}
+.pw-wave {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  border-radius: 12px;
+  background: #0b0c10;
+  color: #22d3ee;
+  font-size: 12px;
+  letter-spacing: 0.06em;
 }
 </style>

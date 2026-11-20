@@ -203,6 +203,8 @@ export interface DockSettings {
   showBadges?: boolean
   /** Dock 总开关（默认开）：关掉后整条 Dock 隐藏 */
   dockEnabled?: boolean
+  /** Dock 玻璃卡圆角（CSS px，默认 22） */
+  dockRadius?: number
 }
 
 export interface DockConfig {
@@ -250,7 +252,7 @@ export const DEFAULT_DOCK_CONFIG: DockConfig = {
     iconSize: 48, peak: 1.6, spacing: 12, glassTransparency: 84,
     showRunningApps: true, dockHeight: 0, clockColor: '#ffffff',
     mode: 'drag', bottomOffset: 12, dockAlwaysOnTop: false, edgeHideDelayMs: 500,
-    dockMultiScreen: false, hiddenFixed: [], showBadges: false, dockEnabled: true,
+    dockMultiScreen: false, hiddenFixed: [], showBadges: false, dockEnabled: true, dockRadius: 22,
   },
 }
 

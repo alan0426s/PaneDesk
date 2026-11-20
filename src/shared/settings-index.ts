@@ -26,6 +26,22 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     page: 'widgets',
     pageLabel: '桌面小组件',
     section: '桌面小组件',
+    title: '音浪',
+    subtitle: '六种音浪可视化：频谱 / 流体 / 环形 / 点阵 / 语音条 / 涟漪',
+    keywords: ['wave', '音浪', '频谱', '可视化', '音频', '动画', '组件'],
+  },
+  {
+    page: 'widgets',
+    pageLabel: '桌面小组件',
+    section: '桌面时钟',
+    title: '时钟样式与主题',
+    subtitle: '极简 / 暖纸 / 玻璃 / 新拟物 / 霓虹五种样式，各带浅色深色',
+    keywords: ['clock', '时钟', '样式', '主题', '浅色', '深色', '极简', '霓虹'],
+  },
+  {
+    page: 'widgets',
+    pageLabel: '桌面小组件',
+    section: '桌面小组件',
     title: '倒数日 / 一周天气 / 相册',
     subtitle: '点添加创建到桌面，右上角「⋯」可编辑或关闭',
     keywords: [
@@ -799,6 +815,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     title: '收起延迟',
     subtitle: '触底滑出时鼠标移出 Dock 后延迟多久才收起，默认 500ms',
     keywords: ['dock', 'edge', 'delay', '延迟', '收起', '缩回', '触底', '多窗口', '预览'],
+  },
+  {
+    page: 'dock',
+    pageLabel: 'Dock 设置',
+    section: '外观',
+    title: '玻璃卡圆角',
+    subtitle: '整条 Dock 的圆角，0 为直角',
+    keywords: ['radius', '圆角', 'dock', '玻璃卡', '直角', '外观'],
   },
   {
     page: 'dock',

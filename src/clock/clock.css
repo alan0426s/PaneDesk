@@ -165,3 +165,198 @@ body,
 :root[data-theme='light'] .clock-pill {
   background: rgba(183, 121, 31, 0.12);
 }
+
+/* ==========================================================================
+   五套原生皮肤（skin-*）+ 亮/暗主题（theme-*）
+   全部在本组件内用 CSS 实现，不再嵌 iframe；尺寸按 --ts 等比缩放。
+   ========================================================================== */
+.clock-card {
+  --fg: #f2f2f2;
+  --fg2: rgba(242, 242, 242, 0.72);
+  --accent: #e8b56d;
+  --card-bg: transparent;
+  --radius: 16px;
+  background: var(--card-bg);
+  border-radius: var(--radius);
+  font-family: var(--clock-font, 'Microsoft YaHei UI Light', 'Microsoft YaHei Light',
+      'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans-serif);
+  color: var(--fg);
+}
+.clock-card .t-main { color: var(--fg); font-family: var(--clock-font, inherit); }
+.clock-card .t-sec { color: var(--fg2); }
+.clock-card .clock-date,
+.clock-card .clock-lunar { color: var(--fg2); }
+.clock-card .clock-weather { color: var(--fg2); }
+.clock-card .clock-rule { background: var(--accent); opacity: 0.72; }
+.clock-card .clock-pill {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+/* ---- 01 极简 ---- */
+.clock-card.skin-minimal.theme-dark { --fg:#f4f4f4; --fg2:rgba(244,244,244,.62); --accent:#f4f4f4; }
+.clock-card.skin-minimal.theme-light { --fg:#0a0a0a; --fg2:rgba(10,10,10,.55); --accent:#0a0a0a; }
+.clock-card.skin-minimal { padding: calc(var(--ts) * .34) calc(var(--ts) * .3); }
+.clock-card.skin-minimal .t-main { font-weight: 200; letter-spacing: -0.04em; }
+.clock-card.skin-minimal .clock-rule { width: 46%; height: 1px; }
+.clock-card.skin-minimal .clock-date { letter-spacing: .12em; }
+
+/* ---- 02 暖纸 ---- */
+.clock-card.skin-paper.theme-dark {
+  --fg:#f2ede2; --fg2:rgba(242,237,226,.62); --accent:#e08a63;
+  --card-bg:#151310; --radius:6px;
+}
+.clock-card.skin-paper.theme-light {
+  --fg:#1f1d1a; --fg2:rgba(31,29,26,.62); --accent:#c2653f;
+  --card-bg:#faf9f5; --radius:6px;
+}
+.clock-card.skin-paper {
+  --clock-font: Georgia, 'Songti SC', 'Times New Roman', serif;
+  padding: calc(var(--ts) * .3) calc(var(--ts) * .34);
+  border: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+}
+.clock-card.skin-paper .t-main { font-weight: 500; letter-spacing: -0.02em; }
+.clock-card.skin-paper .clock-rule { width: 34%; height: 2px; }
+.clock-card.skin-paper .clock-date { font-family: var(--clock-font); letter-spacing: .08em; }
+
+/* ---- 03 玻璃 ---- */
+.clock-card.skin-glass.theme-dark {
+  --fg:#f2f4f7; --fg2:rgba(233,238,245,.62); --accent:#3ee8cf;
+  --card-bg:rgba(255,255,255,.055); --radius:24px;
+}
+.clock-card.skin-glass.theme-light {
+  --fg:#0d141b; --fg2:rgba(13,20,27,.6); --accent:#0e9384;
+  --card-bg:rgba(255,255,255,.62); --radius:24px;
+}
+.clock-card.skin-glass {
+  padding: calc(var(--ts) * .32) calc(var(--ts) * .36);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  position: relative;
+  overflow: hidden;
+}
+.clock-card.skin-glass::before {
+  content: '';
+  position: absolute;
+  left: -20%;
+  top: -40%;
+  width: 60%;
+  height: 120%;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--accent) 0%, transparent 68%);
+  opacity: 0.24;
+  pointer-events: none;
+}
+.clock-card.skin-glass .t-main { font-weight: 300; }
+.clock-card.skin-glass .clock-rule { width: 40%; height: 1px; }
+
+/* ---- 04 新拟物 ---- */
+.clock-card.skin-neumorph.theme-dark {
+  --fg:#eef2f8; --fg2:rgba(238,242,248,.62); --accent:#8f9ef0;
+  --card-bg:#272d36; --radius:28px;
+  box-shadow: 10px 10px 22px rgba(0,0,0,.55), -10px -10px 22px rgba(255,255,255,.07);
+}
+.clock-card.skin-neumorph.theme-light {
+  --fg:#2b3440; --fg2:rgba(43,52,64,.6); --accent:#6b7fd7;
+  --card-bg:#e8ecf2; --radius:28px;
+  box-shadow: 10px 10px 22px rgba(163,177,198,.6), -10px -10px 22px rgba(255,255,255,.92);
+}
+.clock-card.skin-neumorph {
+  padding: calc(var(--ts) * .34) calc(var(--ts) * .38);
+  border: 1px solid transparent;
+}
+.clock-card.skin-neumorph .t-main { font-weight: 500; }
+.clock-card.skin-neumorph .clock-rule { width: 38%; height: 3px; }
+
+/* ---- 05 霓虹 HUD ---- */
+.clock-card.skin-neon.theme-dark {
+  --fg:#d9fff8; --fg2:rgba(190,230,225,.6); --accent:#35f0d0;
+  --card-bg:#05070d; --radius:6px;
+}
+.clock-card.skin-neon.theme-light {
+  --fg:#08201f; --fg2:rgba(8,32,31,.6); --accent:#0a8f7b;
+  --card-bg:#eef3f4; --radius:6px;
+}
+.clock-card.skin-neon {
+  --clock-font: ui-monospace, SFMono-Regular, Consolas, monospace;
+  padding: calc(var(--ts) * .32) calc(var(--ts) * .36);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  box-shadow: 0 0 22px -6px color-mix(in srgb, var(--accent) 55%, transparent);
+  position: relative;
+}
+.clock-card.skin-neon .t-main {
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  text-shadow: 0 0 12px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.clock-card.skin-neon .clock-rule { width: 52%; height: 1px; opacity: .9; }
+.clock-card.skin-neon::before,
+.clock-card.skin-neon::after {
+  content: '';
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--accent);
+  opacity: .8;
+  pointer-events: none;
+}
+.clock-card.skin-neon::before { left: 6px; top: 6px; border-right: 0; border-bottom: 0; }
+.clock-card.skin-neon::after { right: 6px; bottom: 6px; border-left: 0; border-top: 0; }
+
+
+/* ==========================================================================
+   样式复刻宿主：卡片保持 16:10，iframe 固定 1440×900 设计稿整体缩放
+   ========================================================================== */
+.clock-card {
+  position: relative;
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  background: transparent;
+}
+.clock-stage {
+  position: absolute;
+  inset: 16px 0 0;
+  overflow: hidden;
+}
+.clock-frame {
+  /* 让指针事件落到宿主卡片上，才能「碰到整个钟表盒子」就显示拖拽条 */
+  pointer-events: none;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1440px;
+  height: 900px;
+  border: 0;
+  background: transparent;
+  transform: scale(var(--scale, 0.5));
+  transform-origin: top left;
+}
+.clock-card .clock-drag {
+  position: absolute;
+  z-index: 20;
+  top: 1px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 64px;
+  height: 14px;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.clock-card:hover .clock-drag,
+.clock-card.is-hover .clock-drag,
+.clock-card .clock-drag:active { opacity: 1; }
+.clock-card .clock-drag i {
+  width: 40px;
+  height: 4px;
+  border-radius: 2px;
+  /* 深浅主题都能看清：中灰主体 + 双向描边 */
+  background: #ffffff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.6);
+}

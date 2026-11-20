@@ -28,6 +28,19 @@ pub struct ClockSettings {
     pub city_name: String,
     #[serde(default = "default_city_code")]
     pub city_code: String,
+    /// 时钟样式：minimal / paper / glass / neumorph / neon
+    #[serde(default = "default_style")]
+    pub style: String,
+    /// 样式主题：light / dark（每种样式都带双主题）
+    #[serde(default = "default_theme")]
+    pub theme: String,
+}
+
+fn default_style() -> String {
+    "minimal".into()
+}
+fn default_theme() -> String {
+    "dark".into()
 }
 
 fn default_true() -> bool {
@@ -51,6 +64,8 @@ impl Default for ClockSettings {
             show_weather: true,
             city_name: default_city(),
             city_code: default_city_code(),
+            style: default_style(),
+            theme: default_theme(),
         }
     }
 }
@@ -118,11 +133,59 @@ fn trim_temp(s: Option<String>) -> Option<String> {
     }
 }
 
-/// 实时（sk_2d）+ 预报（dingzhi）合并成一行：城市  天气  当前℃  高~低℃  风向风力  湿度xx%
-fn fetch_weather(client: &reqwest::blocking::Client, code: &str, name: &str) -> Option<String> {
+/// 统一天气入口：设置页城市列表来自 nmc.cn（站号如郑州 YVItN），旧版存的是
+/// weather.com.cn 的 9 位数字码（郑州 101180101）。两套编码互不兼容 —— 之前
+/// 拿 YVItN 去 d1.weather.com.cn 请求只会 302，天气永远刷新不出来。
+/// 现在优先走 nmc（和城市选择器同源），9 位数字老配置再回退老接口。
+fn fetch_weather(_app: &AppHandle, code: &str, name: &str) -> Option<String> {
     if code.is_empty() {
         return None;
     }
+    // 和灵动岛完全同源：走 weather 模块的缓存接口（同一份 nmc 数据、同一份缓存/
+    // 失败兜底）。fresh=true 强制重新取，取不到时 forecast_cached 会回退旧值。
+    if let Ok(now) = crate::weather::forecast_cached(code, true) {
+        let mut parts: Vec<String> = Vec::new();
+        let has_text = !now.text.trim().is_empty();
+        let city = if now.city.trim().is_empty() { name } else { &now.city };
+        parts.push(city.to_string());
+        if has_text {
+            parts.push(now.text);
+        }
+        if !now.temp.trim().is_empty() {
+            parts.push(format!("{}℃", now.temp));
+        }
+        if let Some(d) = now.days.first() {
+            if !d.high.trim().is_empty() && !d.low.trim().is_empty() {
+                parts.push(format!("{}~{}℃", d.high, d.low));
+            }
+        }
+        if !now.wind.trim().is_empty() {
+            parts.push(now.wind);
+        }
+        if !now.humidity.trim().is_empty() {
+            parts.push(format!("湿度{}", now.humidity));
+        }
+        // 只要拿到任意一条有效信息就展示（含只有城市名/只有温度的地区）
+        if !now.city.trim().is_empty()
+            || !now.temp.trim().is_empty()
+            || has_text
+            || !now.days.is_empty()
+        {
+            return Some(parts.join("  "));
+        }
+    }
+    // 老配置：weather.com.cn 9 位数字码
+    if code.len() == 9 && code.bytes().all(|b| b.is_ascii_digit()) {
+        let mut builder = reqwest::blocking::Client::builder();
+        builder = builder.timeout(std::time::Duration::from_secs(8));
+        let Ok(client) = builder.build() else { return None };
+        return fetch_weather_com(&client, code, name);
+    }
+    None
+}
+
+/// 老接口（weather.com.cn）：实时（sk_2d）+ 预报（dingzhi）合并成一行
+fn fetch_weather_com(client: &reqwest::blocking::Client, code: &str, name: &str) -> Option<String> {
     let rt = http_get(client, &format!("http://d1.weather.com.cn/sk_2d/{code}.html")).unwrap_or_default();
     let fc = http_get(client, &format!("http://d1.weather.com.cn/dingzhi/{code}.html")).unwrap_or_default();
 
@@ -172,14 +235,11 @@ fn fetch_weather(client: &reqwest::blocking::Client, code: &str, name: &str) -> 
 }
 
 fn refresh_weather(app: &AppHandle) {
-    let mut builder = reqwest::blocking::Client::builder();
-    builder = builder.timeout(std::time::Duration::from_secs(8));
-    let Ok(client) = builder.build() else { return };
     let s = load(app);
     if !s.show_weather || s.city_code.is_empty() {
         return;
     }
-    if let Some(text) = fetch_weather(&client, &s.city_code, &s.city_name) {
+    if let Some(text) = fetch_weather(app, &s.city_code, &s.city_name) {
         *WEATHER.lock().unwrap() = Some(text.clone());
         use tauri::Emitter;
         let _ = app.emit_to("clock", "clock-weather", text);
@@ -239,10 +299,12 @@ pub fn spawn(app: &AppHandle, s: &ClockSettings) -> Result<(), String> {
     }
     let (wa_x, wa_y, wa_w, _wa_h) = work_area(app);
     let (x, y) = if s.x >= 0.0 && s.y >= 0.0 {
-        (s.x, s.y)
+        // 历史配置可能把时钟存到屏幕外（拖拽条跟着出界，再也拿不回来），
+        // 建窗前先按大卡片尺寸保守钳回工作区；页面上报真实尺寸后再精调。
+        crate::snap::clamp_card_to_work_area(app, s.x, s.y, 640.0, 300.0)
     } else {
-        // 默认右上角留 40px
-        (wa_x + wa_w - 420.0, wa_y + 60.0)
+        // 默认右上角；新样式卡片约 640px 宽，按新宽度留位置避免跑出屏幕
+        (wa_x + wa_w - 680.0, wa_y + 60.0)
     };
     WebviewWindowBuilder::new(app, "clock", WebviewUrl::App("clock.html".into()))
         .title("桌面时钟")
@@ -391,14 +453,23 @@ pub fn load_clock_settings(app: AppHandle) -> ClockSettings {
 
 #[tauri::command]
 pub fn save_clock_settings(app: AppHandle, settings: ClockSettings) {
+    // 先读旧值再写盘：写完之后 load 回来就已经是新值，永远判不出「换城市了」
+    let before = load(&app);
     if let Err(e) = save(&app, &settings) {
         eprintln!("[clock] save settings failed: {e}");
         return;
     }
     use tauri::Emitter;
     let _ = app.emit_to("clock", "clock-settings", &settings);
-    // 刚打开天气开关且还没有缓存：立刻补一次
-    if settings.show_weather && WEATHER.lock().unwrap().is_none() {
+    // 换城市 / 开关天气都要立刻重新取：之前只在缓存为空时才刷新，
+    // 结果把「长沙」换成「北京」后仍显示缓存里的长沙。
+    let changed = before.city_code != settings.city_code
+        || before.city_name != settings.city_name
+        || before.show_weather != settings.show_weather;
+    if changed && settings.show_weather && !settings.city_code.is_empty() {
+        if let Ok(mut w) = WEATHER.lock() {
+            *w = None;
+        }
         let app2 = app.clone();
         std::thread::spawn(move || refresh_weather(&app2));
     }
@@ -440,8 +511,15 @@ pub fn set_clock_enabled(app: AppHandle, enabled: bool) {
             if let Some(w) = app2.get_webview_window("clock") {
                 if !matches!(w.is_visible(), Ok(true)) {
                     let (wa_x, wa_y, wa_w, _) = work_area(&app2);
-                    let x = if s2.x >= 0.0 && s2.y >= 0.0 { s2.x } else { wa_x + wa_w - 420.0 };
-                    let y = if s2.x >= 0.0 && s2.y >= 0.0 { s2.y } else { wa_y + 60.0 };
+                    let (x, y) = if s2.x >= 0.0 && s2.y >= 0.0 {
+                        let (cw, ch) = w.outer_size().ok().map(|sz| {
+                            let scale = w.scale_factor().unwrap_or(1.0);
+                            (sz.width as f64 / scale, sz.height as f64 / scale)
+                        }).unwrap_or((360.0, 200.0));
+                        crate::snap::clamp_card_to_work_area(&app2, s2.x, s2.y, cw, ch)
+                    } else {
+                        (wa_x + wa_w - 680.0, wa_y + 60.0)
+                    };
                     let _ = w.set_position(tauri::LogicalPosition::new(x, y));
                     let _ = w.show();
                 }
@@ -473,7 +551,9 @@ pub fn clock_resize(app: AppHandle, w: f64, h: f64) {
             let (ow, oh) = (sz.width as f64 / scale, sz.height as f64 / scale);
             let dx = (ow - nw) / 2.0;
             let dy = (oh - nh) / 2.0;
-            let _ = win.set_position(tauri::LogicalPosition::new(lp.x + dx, lp.y + dy));
+            // 卡片变大/变小时后也钳一次：缩放不能把窗口顶出桌面
+            let (cx, cy) = crate::snap::clamp_card_to_work_area(&app, lp.x + dx, lp.y + dy, nw, nh);
+            let _ = win.set_position(tauri::LogicalPosition::new(cx, cy));
         }
         let _ = win.set_size(tauri::LogicalSize::new(nw, nh));
     }
@@ -493,8 +573,24 @@ pub fn clock_drag_move(app: AppHandle, x: f64, y: f64) {
 #[tauri::command]
 pub fn clock_save_pos(app: AppHandle, x: f64, y: f64) {
     let mut s = load(&app);
-    s.x = x;
-    s.y = y;
+    // 落盘前按窗口真实尺寸钳制，避免时钟（含拖拽条）留在桌面外
+    let (w, h) = app
+        .get_webview_window("clock")
+        .and_then(|win| {
+            win.outer_size().ok().map(|sz| {
+                let scale = win.scale_factor().unwrap_or(1.0);
+                (sz.width as f64 / scale, sz.height as f64 / scale)
+            })
+        })
+        .unwrap_or((360.0, 200.0));
+    let (cx, cy) = crate::snap::clamp_card_to_work_area(&app, x, y, w, h);
+    s.x = cx;
+    s.y = cy;
+    if (cx - x).abs() > 0.5 || (cy - y).abs() > 0.5 {
+        if let Some(win) = app.get_webview_window("clock") {
+            let _ = win.set_position(tauri::LogicalPosition::new(cx, cy));
+        }
+    }
     if let Err(e) = save(&app, &s) {
         eprintln!("[clock] save pos failed: {e}");
     }

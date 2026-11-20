@@ -29,8 +29,8 @@ const kind = params.get('kind') ?? 'clock'
 
 /** 无外壳组件（自己画整块卡片，不留 GUTTER 与玻璃底） */
 const FRAMELESS_KINDS = ['weather', 'album']
-/** 固定尺寸组件（尺寸由组件规格决定，不给缩放热区） */
-const FIXED_KINDS = ['weather', 'album']
+/** 固定尺寸组件（尺寸由组件规格决定，不给缩放热区；音浪只能在设置页改尺寸） */
+const FIXED_KINDS = ['weather', 'album', 'wave']
 
 const KIND_LABEL: Record<string, string> = {
   clock: '时钟',
@@ -366,6 +366,40 @@ async function removeItem(i: number) {
   }
 }
 
+/** 音浪格子：data 存 JSON {"mode":"bars"}，兼容旧的字符串写法 */
+const waveSim = computed(() => {
+  try {
+    return JSON.parse(cellData.value || '{}')?.sim === true
+  } catch {
+    return false
+  }
+})
+
+const waveFrame = ref<HTMLIFrameElement>()
+let audioTimer = 0
+
+/** 音浪跟随「系统正在播放的音量」，而不是麦克风；每 60ms 把峰值发给 iframe */
+async function pushAudioLevel() {
+  try {
+    const peak = await invoke<number>('audio_peak')
+    waveFrame.value?.contentWindow?.postMessage(
+      { type: 'audio-level', value: Math.max(0, Math.min(1, peak)) },
+      '*',
+    )
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+
+const waveMode = computed(() => {
+  try {
+    const d = JSON.parse(cellData.value || '{}')
+    return typeof d?.mode === 'string' ? d.mode : 'bars'
+  } catch {
+    return cellData.value || 'bars'
+  }
+})
+
 /* ---------------- 复制（不提供应用内粘贴） ----------------
  * 右键「复制」写的是系统剪贴板 CF_HDROP：可以粘到桌面、任意文件夹、QQ/微信聊天框。
  * 格子内不再做「粘贴磁贴 / 粘贴文件」——用户明确不需要。
@@ -390,7 +424,7 @@ async function copyFromMenu() {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (kind.value !== 'launcher' || renaming.value || menuOpen.value || tileMenu.value) return
+  if (kind !== 'launcher' || renaming.value || menuOpen.value || tileMenu.value) return
   const el = e.target as HTMLElement | null
   if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return
   if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
@@ -510,7 +544,6 @@ let grabDY = 0
 let lastSend = 0
 
 function onDown(e: PointerEvent) {
-  // 只有顶部拖拽条会调到这里：卡片其余区域一概不拖动（内容该点就点、该滚就滚）
   if (e.button !== 0) return
   if (menuOpen.value) menuOpen.value = false
   dragging = true
@@ -518,6 +551,12 @@ function onDown(e: PointerEvent) {
   grabDY = e.screenY - window.screenY
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   e.preventDefault()
+}
+
+/** 音浪没有拖拽条：按下卡片的任意位置都能拖（iframe 已 pointer-events:none，事件会落到这里） */
+function onCellDown(e: PointerEvent) {
+  if (kind !== 'wave') return
+  onDown(e)
 }
 
 /** 右键格子任意位置：打开与「⋯」相同的菜单（含关闭格子） */
@@ -652,6 +691,11 @@ onMounted(async () => {
   if (win) unlisteners.push(await win.listen('tauri://resize', onResized))
   document.addEventListener('pointerdown', onDocPointerDown, true)
   window.addEventListener('keydown', onKeydown)
+  // 注意：kind 是普通字符串（URL 参数），不是 ref。之前写 kind.value 永远为
+  // undefined，音频轮询从未启动 —— 音浪看起来一动不动。
+  if (kind === 'wave' && !waveSim.value) {
+    audioTimer = window.setInterval(() => void pushAudioLevel(), 80)
+  }
 })
 
 onBeforeUnmount(() => {
@@ -660,6 +704,7 @@ onBeforeUnmount(() => {
   window.clearTimeout(dropMsgTimer)
   document.removeEventListener('pointerdown', onDocPointerDown, true)
   window.removeEventListener('keydown', onKeydown)
+  window.clearInterval(audioTimer)
   unlisteners.forEach((off) => off())
 })
 </script>
@@ -670,16 +715,18 @@ onBeforeUnmount(() => {
     :class="[`k-${kind}`, { expanded, clear, frameless: FRAMELESS_KINDS.includes(kind) }]"
     :style="styleVars"
     @contextmenu.prevent.stop="onCellContext"
+    @pointerdown="onCellDown"
+    @pointermove="onMove"
+    @pointerup="onUp"
+    @pointercancel="onUp"
   >
-    <!-- 拖拽条：唯一能移动格子窗口的地方。卡片其余区域不参与拖动，
+    <!-- 拖拽条：音浪（k-wave）不需要，整块卡片都能拖；其它格子仍只认这条，
          这样磁贴、随记、列表都能正常点按/滚动，不会一碰就把窗口拖走。 -->
     <div
+      v-if="kind !== 'wave'"
       class="cell-drag"
       :title="`拖动「${displayName}」`"
       @pointerdown="onDown"
-      @pointermove="onMove"
-      @pointerup="onUp"
-      @pointercancel="onUp"
     >
       <i />
     </div>
@@ -734,6 +781,17 @@ onBeforeUnmount(() => {
       <div class="l">
         {{ lunar.text }}<span v-if="lunar.accent" class="pill">{{ lunar.accent }}</span>
       </div>
+    </div>
+
+    <!-- 音浪：六种可视化效果，样式名存在 cell.data 里 -->
+    <div v-else-if="kind === 'wave'" class="c-wave">
+      <iframe
+        ref="waveFrame"
+        :src="'/wave.html?mode=' + waveMode + '&sim=' + (waveSim ? '1' : '0')"
+        frameborder="0"
+        scrolling="no"
+        title="音浪"
+      />
     </div>
 
     <!-- 系统监控 -->

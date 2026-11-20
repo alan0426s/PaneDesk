@@ -316,6 +316,7 @@ fn main() {
             clipboard::clipboard_toggle_favorite,
             clipboard::clipboard_clear,
             clipboard::clipboard_save_settings,
+            media::audio_peak,
             media::media_snapshot,
             media::media_action,
             messenger::messenger_state,

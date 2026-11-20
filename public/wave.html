@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>音浪</title>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+#stage{display:block;width:100%;height:100%}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+(function(){
+  'use strict';
+
+  var DPR_CAP = 2;
+  var qs = new URLSearchParams(location.search);
+
+  // ============ 全局状态 ============
+  var state = {
+    playing: true,
+    t: 0,
+    last: performance.now(),
+    intensity: 1,
+    beatPeriod: 0.48,
+    pulse: 1,
+    prevKick: 0,
+    mic: null,
+    analyser: null,
+    freq: null
+  };
+
+  var BANDS = 32;
+  var data = {
+    bands: new Float32Array(BANDS),
+    kick: 0,
+    level: 0,
+    onBeat: false
+  };
+
+  // ============ 平滑噪声 ============
+  var NOISE_N = 256;
+  var noiseTable = new Float32Array(NOISE_N);
+  for (var i = 0; i < NOISE_N; i++) noiseTable[i] = Math.random();
+
+  function sNoise(x){
+    var fl = Math.floor(x);
+    var i0 = ((fl % NOISE_N) + NOISE_N) % NOISE_N;
+    var i1 = (i0 + 1) % NOISE_N;
+    var f = x - fl;
+    var s = f * f * (3 - 2 * f);
+    return noiseTable[i0] + (noiseTable[i1] - noiseTable[i0]) * s;
+  }
+
+  function clamp(v, a, b){ return v < a ? a : (v > b ? b : v); }
+
+  // ============ 颜色工具 ============
+  var C_CYAN   = [34, 211, 238];
+  var C_VIOLET = [124, 92, 255];
+  var C_WARM   = [255, 122, 89];
+
+  function mixRgb(a, b, t){
+    t = clamp(t, 0, 1);
+    return 'rgb(' + Math.round(a[0] + (b[0] - a[0]) * t) + ',' +
+                    Math.round(a[1] + (b[1] - a[1]) * t) + ',' +
+                    Math.round(a[2] + (b[2] - a[2]) * t) + ')';
+  }
+  function mixRgba(a, b, t, al){
+    return mixRgb(a, b, t).replace('rgb(', 'rgba(').replace(')', ',' + al + ')');
+  }
+
+  // ============ 音频采样 ============
+  function sampleSim(dt){
+    var period = state.beatPeriod;
+    var t = state.t;
+    var ph = (t % period) / period;
+    var kick = Math.exp(-ph * 7);
+    var halfPh = ((t + period * 0.5) % period) / period;
+    var ghost = Math.exp(-halfPh * 10) * 0.55;
+
+    for (var i = 0; i < BANDS; i++){
+      var f = i / (BANDS - 1);
+      var tilt = Math.pow(1 - f, 0.9);
+      var nz = sNoise(i * 2.7 + t * 9.0);
+      var target =
+        (0.12 + 0.62 * tilt) * (0.30 + 0.70 * kick) +
+        nz * (0.10 + 0.30 * tilt) * (0.45 + 0.55 * kick) +
+        ghost * 0.14 * tilt;
+      target = clamp(target * state.intensity, 0, 1);
+      var k = target > data.bands[i] ? 0.55 : 0.16;
+      data.bands[i] += (target - data.bands[i]) * Math.min(1, k * dt * 60);
+    }
+
+    var d = kick - state.prevKick;
+    if (d > 0.15){ state.pulse = 1; data.onBeat = true; }
+    else { state.pulse *= Math.exp(-dt * 5); }
+    state.prevKick = kick;
+    data.kick = kick;
+
+    var sum = 0;
+    for (var j = 0; j < BANDS; j++) sum += data.bands[j];
+    data.level = sum / BANDS;
+  }
+
+  function sampleMic(dt){
+    var bins = state.freq;
+    state.analyser.getByteFrequencyData(bins);
+
+    var energy = 0;
+    for (var i = 0; i < BANDS; i++){
+      var f = Math.pow(i / (BANDS - 1), 1.45);
+      var idx = Math.min(bins.length - 1, Math.round(f * bins.length * 0.62));
+      var v = clamp((bins[idx] / 255) * 1.9, 0, 1) * state.intensity;
+      var k = v > data.bands[i] ? 0.6 : 0.22;
+      data.bands[i] += (v - data.bands[i]) * Math.min(1, k * dt * 60);
+      if (i < 4) energy += v;
+    }
+    energy /= 4;
+
+    var d = energy - state.prevKick;
+    if (d > 0.12){ state.pulse = 1; data.onBeat = true; }
+    else { state.pulse *= Math.exp(-dt * 5); }
+    state.prevKick = energy;
+    data.kick = energy;
+    data.level = energy;
+  }
+
+  // ============ 绘制基元 ============
+  function roundRect(ctx, x, y, w, h, r){
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function smoothPath(ctx, pts){
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (var i = 1; i < pts.length - 1; i++){
+      var xc = (pts[i].x + pts[i + 1].x) / 2;
+      var yc = (pts[i].y + pts[i + 1].y) / 2;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, xc, yc);
+    }
+    var last = pts[pts.length - 1];
+    ctx.lineTo(last.x, last.y);
+  }
+
+  function bandAt(f){ // f: 0..1
+    var idx = Math.round(clamp(f, 0, 1) * (BANDS - 1));
+    return data.bands[idx];
+  }
+
+  // ============ 01 频谱柱 ============
+  function drawBars(ctx, w, h){
+    var n = 26, gap = 4;
+    var contentW = w * 0.74;
+    var bw = (contentW - gap * (n - 1)) / n;
+    var totalW = bw * n + gap * (n - 1);
+    var x0 = (w - totalW) / 2;
+    var baseY = h * 0.80;
+    var maxH = h * 0.56;
+
+    var g = ctx.createLinearGradient(0, baseY - maxH, 0, baseY);
+    g.addColorStop(0, '#22D3EE');
+    g.addColorStop(0.5, '#7C5CFF');
+    g.addColorStop(1, '#4B3BFF');
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(124,92,255,.55)';
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = g;
+    for (var i = 0; i < n; i++){
+      var mid = Math.abs(i - (n - 1) / 2) / ((n - 1) / 2);
+      var v = bandAt(mid) * (1.02 - mid * 0.30);
+      var bh = Math.max(4, v * maxH);
+      var x = x0 + i * (bw + gap);
+      roundRect(ctx, x, baseY - bh, bw, bh, bw / 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 地面高光
+    var fg = ctx.createLinearGradient(0, baseY, 0, baseY + 1.5);
+    fg.addColorStop(0, 'rgba(124,92,255,.45)');
+    fg.addColorStop(1, 'rgba(124,92,255,0)');
+    ctx.fillStyle = fg;
+    ctx.fillRect(x0 - 6, baseY + 4, totalW + 12, 1.5);
+  }
+
+  // ============ 02 流动声波 ============
+  function drawWave(ctx, w, h){
+    var cy = h * 0.52;
+    var layers = [
+      { amp: 1.00, alpha: 1.00, color: '#22D3EE', lw: 2.8, ph: 0.0, spd: 2.2, glow: true },
+      { amp: 0.76, alpha: 0.62, color: '#7C5CFF', lw: 2.4, ph: 1.9, spd: 1.6, glow: false },
+      { amp: 0.52, alpha: 0.40, color: '#FF7A59', lw: 1.8, ph: 3.7, spd: 2.9, glow: false }
+    ];
+    var steps = 80;
+    var t = state.t;
+
+    for (var L = 0; L < layers.length; L++){
+      var o = layers[L];
+      var pts = [];
+      for (var i = 0; i <= steps; i++){
+        var f = i / steps;
+        var b = bandAt(f);
+        var env = Math.pow(Math.sin(Math.PI * f), 0.55);
+        var y = cy + env * (0.16 + b * 0.92) * h * 0.60 * o.amp * (
+          Math.sin(f * Math.PI * 2 * 1.5 + t * o.spd + o.ph) * 0.70 +
+          Math.sin(f * Math.PI * 2 * 3.2 - t * o.spd * 0.62 + o.ph) * 0.30
+        );
+        pts.push({ x: f * w, y: y });
+      }
+
+      if (o.glow){
+        // 填充
+        smoothPath(ctx, pts);
+        ctx.lineTo(w, cy + h * 0.48);
+        ctx.lineTo(0, cy + h * 0.48);
+        ctx.closePath();
+        var fg = ctx.createLinearGradient(0, cy - h * 0.34, 0, cy + h * 0.48);
+        fg.addColorStop(0, 'rgba(34,211,238,.30)');
+        fg.addColorStop(0.5, 'rgba(124,92,255,.16)');
+        fg.addColorStop(1, 'rgba(124,92,255,0)');
+        ctx.fillStyle = fg;
+        ctx.fill();
+      }
+
+      smoothPath(ctx, pts);
+      ctx.strokeStyle = o.color;
+      ctx.globalAlpha = o.alpha;
+      ctx.lineWidth = o.lw;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      if (o.glow){
+        ctx.shadowColor = 'rgba(34,211,238,.85)';
+        ctx.shadowBlur = 16;
+      } else {
+        ctx.shadowBlur = 0;
+      }
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.globalAlpha = 1;
+    }
+
+    // 中线刻度
+    ctx.strokeStyle = 'rgba(255,255,255,.07)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.06, cy);
+    ctx.lineTo(w * 0.94, cy);
+    ctx.stroke();
+  }
+
+  // ============ 03 环形律动 ============
+  function drawRing(ctx, w, h){
+    var cx = w / 2, cy = h / 2;
+    var R = Math.min(w, h) * 0.27;
+    var t = state.t;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // 内圈光球
+    var pulse = 1 + data.kick * 0.10 + state.pulse * 0.04;
+    var orbR = R * 0.80 * pulse;
+    var og = ctx.createRadialGradient(0, -orbR * 0.3, 0, 0, 0, orbR);
+    og.addColorStop(0, 'rgba(158,128,255,.95)');
+    og.addColorStop(0.42, 'rgba(110,96,250,.45)');
+    og.addColorStop(1, 'rgba(34,211,238,.04)');
+    ctx.fillStyle = og;
+    ctx.beginPath();
+    ctx.arc(0, 0, orbR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 细圆
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 0.62, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,255,255,.14)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // 刻度
+    ctx.rotate(t * 0.35);
+    var n = 56;
+    ctx.lineCap = 'round';
+    for (var i = 0; i < n; i++){
+      var a = i / n * Math.PI * 2;
+      var k = Math.abs(i - n / 2) / (n / 2);
+      var v = bandAt(k);
+      var len = 5 + v * 26;
+      var x1 = Math.cos(a) * R, y1 = Math.sin(a) * R;
+      var x2 = Math.cos(a) * (R + len), y2 = Math.sin(a) * (R + len);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = mixRgba(C_CYAN, C_VIOLET, v, (0.22 + v * 0.78).toFixed(3));
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // 扫描弧
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-t * 1.1);
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 0.94, 0, 0.9);
+    ctx.strokeStyle = 'rgba(34,211,238,.9)';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.shadowColor = 'rgba(34,211,238,.9)';
+    ctx.shadowBlur = 12;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ============ 04 点阵呼吸 ============
+  function drawDots(ctx, w, h){
+    var cols = 21, rows = 9;
+    var padX = w * 0.11, padY = h * 0.16;
+    var gw = (w - padX * 2) / (cols - 1);
+    var gh = (h - padY * 2) / (rows - 1);
+
+    for (var c = 0; c < cols; c++){
+      var k = Math.abs(c - (cols - 1) / 2) / ((cols - 1) / 2);
+      var v = bandAt(k);
+      for (var r = 0; r < rows; r++){
+        var rk = Math.abs(r - (rows - 1) / 2) / ((rows - 1) / 2);
+        var env = 1 - rk * 0.62;
+        var rad = (1.5 + v * 5.6) * env;
+        var al = 0.22 + v * 0.78 * env;
+        ctx.beginPath();
+        ctx.arc(padX + c * gw, padY + r * gh, Math.max(0.7, rad), 0, Math.PI * 2);
+        ctx.fillStyle = mixRgba(C_VIOLET, C_CYAN, v * (1 - rk * 0.5), al.toFixed(3));
+        ctx.fill();
+      }
+    }
+  }
+
+  // ============ 05 语音条（浅色） ============
+  function drawVoice(ctx, w, h){
+    var cy = h * 0.5;
+    var btnR = 19;
+    var bx = 26 + btnR;
+    var prog = 0.58;
+
+    // 播放按钮
+    var bg = ctx.createLinearGradient(bx - btnR, cy - btnR, bx + btnR, cy + btnR);
+    bg.addColorStop(0, '#7C5CFF');
+    bg.addColorStop(1, '#5B7CFA');
+    ctx.beginPath();
+    ctx.arc(bx, cy, btnR, 0, Math.PI * 2);
+    ctx.fillStyle = bg;
+    ctx.shadowColor = 'rgba(124,92,255,.35)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 4;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+
+    // 三角
+    ctx.beginPath();
+    ctx.moveTo(bx - 4, cy - 7);
+    ctx.lineTo(bx + 8, cy);
+    ctx.lineTo(bx - 4, cy + 7);
+    ctx.closePath();
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+
+    // 波形
+    var x0 = bx + btnR + 18;
+    var x1 = w - 20; // 不再给时长文字留位：波形铺到右边缘
+    var n = 34, gap = 3;
+    var bw = Math.max(2, (x1 - x0 - gap * (n - 1)) / n);
+    var splitX = x0 + (x1 - x0) * prog;
+
+    for (var i = 0; i < n; i++){
+      var f = i / (n - 1);
+      var v = bandAt(Math.abs(f - 0.5) * 1.4 + 0.02);
+      var wobble = 0.58 + 0.42 * Math.abs(Math.sin(i * 1.63) * Math.cos(i * 0.41 + 0.8));
+      var bh = Math.max(3, (0.14 + v * wobble * 1.25) * h * 0.44);
+      var x = x0 + i * (bw + gap);
+      var played = x < splitX;
+      roundRect(ctx, x, cy - bh / 2, bw, bh, bw / 2);
+      if (played){
+        var pg = ctx.createLinearGradient(0, cy - bh / 2, 0, cy + bh / 2);
+        pg.addColorStop(0, '#8B6BFF');
+        pg.addColorStop(1, '#4B3BFF');
+        ctx.fillStyle = pg;
+      } else {
+        ctx.fillStyle = 'rgba(124,92,255,.20)';
+      }
+      ctx.fill();
+    }
+  }
+
+  // ============ 06 涟漪脉冲 ============
+  var ripples = [];
+  function drawRipple(ctx, w, h){
+    var cx = w / 2, cy = h / 2;
+    var maxR = Math.min(w, h) * 0.66;
+
+    // 光球
+    var coreR = Math.min(w, h) * 0.15 * (1 + data.kick * 0.16);
+    var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR * 2.2);
+    g.addColorStop(0, 'rgba(124,92,255,.75)');
+    g.addColorStop(0.35, 'rgba(91,124,250,.30)');
+    g.addColorStop(1, 'rgba(34,211,238,0)');
+    ctx.beginPath();
+    ctx.arc(cx, cy, coreR * 2.2, 0, Math.PI * 2);
+    ctx.fillStyle = g;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, coreR * 0.55, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,.86)';
+    ctx.shadowColor = 'rgba(160,140,255,.9)';
+    ctx.shadowBlur = 18;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // 涟漪
+    if (data.onBeat){
+      if (ripples.length < 6) ripples.push({ r: coreR * 1.3, a: 0.9 });
+      if (ripples.length < 6) ripples.push({ r: coreR * 0.9, a: 0.55 });
+    }
+    for (var i = ripples.length - 1; i >= 0; i--){
+      var rp = ripples[i];
+      rp.r += (maxR - rp.r) * 0.016 + 0.55;
+      rp.a *= 0.985;
+      if (rp.a < 0.02 || rp.r > maxR){ ripples.splice(i, 1); continue; }
+      ctx.beginPath();
+      ctx.arc(cx, cy, rp.r, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(34,211,238,' + rp.a.toFixed(3) + ')';
+      ctx.lineWidth = 0.8 + rp.a * 2.2;
+      ctx.shadowColor = 'rgba(34,211,238,.55)';
+      ctx.shadowBlur = 8;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+  }
+
+  // ============ 注册 ============
+  var DRAW = { bars: drawBars, wave: drawWave, ring: drawRing, dots: drawDots, voice: drawVoice, ripple: drawRipple };
+  var items = [];
+
+  (function(){
+    var q = new URLSearchParams(location.search);
+    var mode = q.get('mode') || 'bars';
+    if (!DRAW[mode]) mode = 'bars';
+    document.body.setAttribute('data-mode', mode);
+    var cv = document.getElementById('stage');
+    var item = {
+      canvas: cv,
+      ctx: cv.getContext('2d'),
+      draw: DRAW[mode],
+      w: 0, h: 0, visible: true
+    };
+    items.push(item);
+    if ('ResizeObserver' in window){
+      new ResizeObserver(function(){ fit(item); }).observe(cv);
+    }
+    fit(item);
+  })();
+
+  function fit(o){
+    var r = o.canvas.getBoundingClientRect();
+    var dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
+    if (!r.width || !r.height) return;
+    o.canvas.width = Math.round(r.width * dpr);
+    o.canvas.height = Math.round(r.height * dpr);
+    o.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    o.w = r.width;
+    o.h = r.height;
+  }
+
+  if ('IntersectionObserver' in window){
+    var io = new IntersectionObserver(function(entries){
+      entries.forEach(function(e){
+        var it = items.find(function(x){ return x.canvas === e.target; });
+        if (it) it.visible = e.isIntersecting;
+      });
+    }, { rootMargin: '120px' });
+    items.forEach(function(it){ io.observe(it.canvas); });
+  }
+
+  window.addEventListener('resize', function(){ items.forEach(fit); });
+
+  // ============ PaneDesk：系统播放音量（由宿主轮询 audio_peak 后 postMessage） ============
+  var externalLevel = 0;
+  function sampleSystem(dt){
+    var v = clamp(externalLevel, 0, 1);
+    for (var i = 0; i < BANDS; i++){
+      var f = i / (BANDS - 1);
+      var target = v * (0.35 + 0.65 * Math.pow(1 - f, 0.8));
+      var k = target > data.bands[i] ? 0.55 : 0.16;
+      data.bands[i] += (target - data.bands[i]) * Math.min(1, k * dt * 60);
+    }
+    var d = v - state.prevKick;
+    if (d > 0.08){ state.pulse = 1; data.onBeat = true; }
+    else { state.pulse *= Math.exp(-dt * 5); }
+    state.prevKick = v;
+    data.kick = v;
+    data.level = v;
+  }
+  window.addEventListener('message', function(e){
+    if (e.data && e.data.type === 'audio-level'){
+      externalLevel = clamp(Number(e.data.value) || 0, 0, 1);
+    }
+  });
+
+  // ============ 主循环 ============
+  function frame(now){
+    var dt = Math.min(0.05, (now - state.last) / 1000);
+    state.last = now;
+
+    if (state.playing && !document.hidden){
+      state.t += dt;
+      if (qs.get('sim') === '1') sampleSim(dt);
+      else if (state.analyser) sampleMic(dt);
+      else sampleSystem(dt);
+
+      for (var i = 0; i < items.length; i++){
+        var o = items[i];
+        if (!o.visible || !o.w) continue;
+        o.ctx.clearRect(0, 0, o.w, o.h);
+        o.draw(o.ctx, o.w, o.h);
+      }
+      data.onBeat = false;
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  state.playing = true;
+})();
+</script>
+</body>
+</html>

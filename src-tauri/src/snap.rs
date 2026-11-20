@@ -49,6 +49,28 @@ fn primary_scale(app: &tauri::AppHandle) -> f64 {
         .max(0.1)
 }
 
+/// 把「可见卡片」矩形钳制到主屏工作区（逻辑 px）。x/y/w/h 都是卡片坐标，
+/// 不含窗口的投影留白。用于落盘 / 启动修复，保证卡片（连同拖拽条）永远留在桌面内。
+pub fn clamp_card_to_work_area(
+    app: &tauri::AppHandle,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> (f64, f64) {
+    let Some(monitor) = app.primary_monitor().ok().flatten() else {
+        return (x, y);
+    };
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor().max(0.1);
+    let (wa_x, wa_y) = (area.position.x as f64 / scale, area.position.y as f64 / scale);
+    let (wa_w, wa_h) = (area.size.width as f64 / scale, area.size.height as f64 / scale);
+    (
+        x.clamp(wa_x, (wa_x + wa_w - w).max(wa_x)),
+        y.clamp(wa_y, (wa_y + wa_h - h).max(wa_y)),
+    )
+}
+
 /// 计算吸附后的位置（逻辑 px）。`exclude` 是正在拖动的窗口 label；
 /// `w/h` 是该窗口的逻辑尺寸。
 pub fn snapped_position(
@@ -105,6 +127,13 @@ pub fn snapped_position(
         cy.push(oy - sh - SPACING);
         cy.push(oy + oh - sh);
     }
+    // 硬约束：卡片必须完整留在工作区内。吸附候选里「贴某挂件左侧」等位置可能
+    // 把卡片顶出屏幕，先剔除；未命中吸附的自由位置也要钳住，否则拖出桌面后
+    // 拖拽条跟着出界，用户再也拿不回来。
+    cx.retain(|v| *v >= wa_x && *v <= wa_x + wa_w - sw);
+    cy.retain(|v| *v >= wa_y && *v <= wa_y + wa_h - sh);
+    let cur_x = sx.clamp(wa_x, (wa_x + wa_w - sw).max(wa_x));
+    let cur_y = sy.clamp(wa_y, (wa_y + wa_h - sh).max(wa_y));
     let snap = |v: f64, cands: &[f64]| -> f64 {
         let mut best: Option<f64> = None;
         for c in cands {
@@ -119,7 +148,7 @@ pub fn snapped_position(
         best.unwrap_or(v)
     };
     // 候选是按卡片算的，返回前换算回窗口坐标
-    (snap(sx, &cx) - sp, snap(sy, &cy) - sp)
+    (snap(cur_x, &cx) - sp, snap(cur_y, &cy) - sp)
 }
 
 /// 与 [snapped_position] 同样的计算，但额外返回这次命中的对齐线（逻辑 px）。
@@ -177,29 +206,34 @@ pub fn snapped_with_guides(
         cy.push(oy - sh - SPACING);
         cy.push(oy + oh - sh);
     }
+    // 同 snapped_position：剔除会把卡片顶出桌面的吸附候选，自由位置也钳住
+    cx.retain(|v| *v >= wa_x && *v <= wa_x + wa_w - sw);
+    cy.retain(|v| *v >= wa_y && *v <= wa_y + wa_h - sh);
+    let cur_x = sx.clamp(wa_x, (wa_x + wa_w - sw).max(wa_x));
+    let cur_y = sy.clamp(wa_y, (wa_y + wa_h - sh).max(wa_y));
 
     let best_x = cx
         .iter()
-        .filter(|c| (sx - **c).abs() <= ENGAGE)
+        .filter(|c| (cur_x - **c).abs() <= ENGAGE)
         .min_by(|a, b| {
-            (sx - **a)
+            (cur_x - **a)
                 .abs()
-                .partial_cmp(&(sx - **b).abs())
+                .partial_cmp(&(cur_x - **b).abs())
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
         .copied();
     let best_y = cy
         .iter()
-        .filter(|c| (sy - **c).abs() <= ENGAGE)
+        .filter(|c| (cur_y - **c).abs() <= ENGAGE)
         .min_by(|a, b| {
-            (sy - **a)
+            (cur_y - **a)
                 .abs()
-                .partial_cmp(&(sy - **b).abs())
+                .partial_cmp(&(cur_y - **b).abs())
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
         .copied();
 
-    let (nx, ny) = (best_x.unwrap_or(sx), best_y.unwrap_or(sy));
+    let (nx, ny) = (best_x.unwrap_or(cur_x), best_y.unwrap_or(cur_y));
     let mut guides = Vec::new();
     if let Some(at) = best_x {
         // 竖线范围：从工作区顶到底（FullWidget 的 Guide.Extent 同款）

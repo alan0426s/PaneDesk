@@ -300,7 +300,7 @@ fn weekday_of(date: &str) -> String {
     NAMES[((jdn % 7 + 7) % 7) as usize].to_string()
 }
 
-fn fetch_forecast(station: &str) -> Result<WeatherNow, String> {
+pub(crate) fn fetch_forecast(station: &str) -> Result<WeatherNow, String> {
     let c = client()?;
     let v = get_json(&c, &format!("/rest/weather?stationid={station}"))?;
     let data = v.get("data").cloned().unwrap_or(serde_json::Value::Null);
@@ -416,27 +416,38 @@ fn fetch_forecast(station: &str) -> Result<WeatherNow, String> {
     })
 }
 
-/// 某个站点的实况 + 逐日预报（最多 7 天，前端只取 3 天）
-#[tauri::command]
-pub async fn weather_forecast(station: String, fresh: Option<bool>) -> Result<WeatherNow, String> {
-    let fresh = fresh.unwrap_or(false);
+/// 同步取数 + 20 分钟缓存（供时钟等模块复用，和灵动岛走**完全相同的接口与缓存**）。
+/// 调用方必须已经在 spawn_blocking / 工作线程里，不要在同步 tauri 命令里直接调。
+pub fn forecast_cached(station: &str, fresh: bool) -> Result<WeatherNow, String> {
     if !fresh {
         if let Ok(g) = CACHE.lock() {
-            if let Some((at, hit)) = g.get(&station) {
+            if let Some((at, hit)) = g.get(station) {
                 if at.elapsed() < Duration::from_secs(1200) {
                     return Ok(hit.clone());
                 }
             }
         }
     }
-    let st = station.clone();
-    let now = tauri::async_runtime::spawn_blocking(move || fetch_forecast(&st))
-        .await
-        .map_err(|e| e.to_string())??;
+    // 老数据先留着兜底：新请求失败时至少能出上一次的结果，而不是空白
+    let stale = CACHE.lock().ok().and_then(|g| g.get(station).map(|x| x.1.clone()));
+    let now = match fetch_forecast(station) {
+        Ok(v) => v,
+        Err(e) => stale.ok_or(e)?,
+    };
     if let Ok(mut g) = CACHE.lock() {
-        g.insert(station, (Instant::now(), now.clone()));
+        g.insert(station.to_string(), (Instant::now(), now.clone()));
     }
     Ok(now)
+}
+
+/// 某个站点的实况 + 逐日预报（最多 7 天，前端只取 3 天）
+#[tauri::command]
+pub async fn weather_forecast(station: String, fresh: Option<bool>) -> Result<WeatherNow, String> {
+    let fresh = fresh.unwrap_or(false);
+    let st = station.clone();
+    tauri::async_runtime::spawn_blocking(move || forecast_cached(&st, fresh))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 前端切地区时递增，用它丢掉迟到的旧响应（网络慢时会出现后发先至）

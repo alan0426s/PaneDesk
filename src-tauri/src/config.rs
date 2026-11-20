@@ -89,6 +89,13 @@ pub struct DockSettings {
     /// Dock 总开关（默认开）。关掉后所有 dock 窗口隐藏，守护线程也不再显示它们。
     #[serde(default = "default_true")]
     pub dock_enabled: bool,
+    /// Dock 玻璃卡圆角（CSS px，默认 22）。0 = 直角。
+    #[serde(default = "default_dock_radius")]
+    pub dock_radius: f64,
+}
+
+fn default_dock_radius() -> f64 {
+    22.0
 }
 
 fn default_true() -> bool {
@@ -131,6 +138,7 @@ impl Default for DockSettings {
             hidden_fixed: Vec::new(),
             show_badges: false,
             dock_enabled: true,
+            dock_radius: default_dock_radius(),
         }
     }
 }
@@ -334,6 +342,7 @@ pub fn load(app: &tauri::AppHandle) -> Result<DockConfig, String> {
     let d = DockSettings::default();
     cfg.settings.glass_transparency =
         clamp(cfg.settings.glass_transparency, 0.0, 100.0, d.glass_transparency);
+    cfg.settings.dock_radius = clamp(cfg.settings.dock_radius, 0.0, 40.0, d.dock_radius);
     save(app, &cfg)?;
     Ok(cfg)
 }

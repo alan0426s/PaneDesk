@@ -187,6 +187,17 @@ fn run_action(action: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 系统正在渲染的音频峰值（0..1）。音浪小组件轮询它来跟随实际播放的音乐，
+/// 不走麦克风 —— 拿不到麦克风权限也能用。
+#[tauri::command]
+pub async fn audio_peak() -> f32 {
+    // 音浪每 80ms 轮询一次；同步命令里 join COM 线程会拖住命令线程，
+    // 用 spawn_blocking 保持主线程/命令线程池畅通。
+    tauri::async_runtime::spawn_blocking(|| on_media_thread(|| Ok(read_peak())).unwrap_or(0.0))
+        .await
+        .unwrap_or(0.0)
+}
+
 #[tauri::command]
 pub async fn media_snapshot() -> MediaSnapshot {
     tauri::async_runtime::spawn_blocking(|| on_media_thread(read_snapshot).unwrap_or_default())
