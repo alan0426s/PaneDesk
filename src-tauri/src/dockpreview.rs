@@ -104,8 +104,9 @@ pub fn dock_preview_show(
     top: f64,
     mode: String,
     group_key: String,
-) {
-    let dock_label = window.label().to_string();
+    side: Option<String>,
+    cy: Option<f64>,
+) {    let dock_label = window.label().to_string();
     let Some(win) = app.get_webview_window(LABEL) else {
         // 启动时建窗失败（WebView2 未就绪）→ 换线程补建
         let handle = app.clone();
@@ -141,7 +142,16 @@ pub fn dock_preview_show(
     }
     let _ = win.set_size(tauri::LogicalSize::new(PREVIEW_W, ph));
     // 窗口底边 = 面板上沿 - GAP + PAD（PAD 是透明留白，卡片底边正好在 GAP 处）
-    let y = dy + top * scale - (GAP + ph - PAD) * scale;
+    let fallback_y = dy + top * scale - (GAP + ph - PAD) * scale;
+    // 竖向 Dock：贴在屏幕内侧，纵向跟着磁贴走
+    let vertical = side
+        .as_deref()
+        .zip(cy)
+        .and_then(|(sd, cy)| crate::commands::vertical_popup_pos(&window, sd, cy, PREVIEW_W, ph, 10.0));
+    let (x, y) = match vertical {
+        Some((px, py)) => (px * scale, py * scale),
+        None => (x, fallback_y),
+    };
 
     let _ = win.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
     if let Ok(h) = win.hwnd() {

@@ -115,6 +115,8 @@ pub fn dock_menu_show(
     cx: f64,
     top: f64,
     items: Vec<MenuEntry>,
+    side: Option<String>,
+    cy: Option<f64>,
 ) {
     let dock_label = window.label().to_string();
     let Some(menu) = app.get_webview_window(LABEL) else {
@@ -141,9 +143,16 @@ pub fn dock_menu_show(
         let right = a.x as f64 + a.width as f64 - MENU_W * scale - 8.0 * scale;
         x = x.clamp(left.min(right), right.max(left));
     }
-    let y = dy + top * scale - (MENU_GAP + MENU_H) * scale;
-
     let _ = menu.set_size(tauri::LogicalSize::new(MENU_W, MENU_H));
+    // 竖向 Dock：菜单贴屏幕内侧，纵向跟着磁贴走
+    let vertical = side
+        .as_deref()
+        .zip(cy)
+        .and_then(|(sd, cy)| crate::commands::vertical_popup_pos(&window, sd, cy, MENU_W, MENU_H, 8.0));
+    let (x, y) = match vertical {
+        Some((px, py)) => (px * scale, py * scale),
+        None => (x, dy + top * scale - (MENU_GAP + MENU_H) * scale),
+    };
     let _ = menu.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
 
     if let Ok(mut o) = OWNER.lock() {

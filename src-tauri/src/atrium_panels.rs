@@ -16,10 +16,15 @@ pub const NOTICE: &str = "atrium-notice";
 
 const LABELS: [&str; 3] = [TRAY, CALENDAR, NOTICE];
 /// [宽, 高]（逻辑 px，含四周投影留白）
-const SIZES: [(f64, f64); 3] = [(420.0, 380.0), (384.0, 560.0), (432.0, 720.0)];
+/// 托盘卡片固定 296px + 左右各 24px 阴影留白 = 344：窗口必须和卡片一样宽，
+/// 否则卡片右对齐会在左侧留出一大片透明区，竖向 Dock 时按窗口边摆位就会「看着离得很远」。
+const SIZES: [(f64, f64); 3] = [(344.0, 380.0), (384.0, 560.0), (432.0, 720.0)];
 const URLS: [&str; 3] = ["tray.html", "calendar.html", "notifications.html"];
 const EVENTS: [&str; 3] = ["tray-shown", "calendar-shown", "notice-shown"];
 const CLOSED: [&str; 3] = ["tray-closed", "calendar-closed", "notice-closed"];
+/// 竖向 Dock 时的纵向偏移（负值往上）：通知面板最高、卡片又贴窗口底，
+/// 单靠居中会显得压在屏幕下方，所以比托盘/日历再多抬一截。
+const Y_SHIFT: [f64; 3] = [-32.0, -32.0, -84.0];
 
 static SHOWN: [AtomicBool; 3] = [
     AtomicBool::new(false),
@@ -157,6 +162,7 @@ pub fn panel_toggle(
     which: String,
     cx: Option<f64>,
     top: Option<f64>,
+    cy: Option<f64>,
 ) {
     let Some(i) = idx(&which) else { return };
     let dock_label = window.label().to_string();
@@ -169,7 +175,7 @@ pub fn panel_toggle(
         hide_others(&app, Some(i));
         crate::ccwindow::close(&app);
         crate::start_menu::close(&app);
-        show_impl(&app, i, cx, top, &dock_label);
+        show_impl(&app, i, cx, top, cy, &dock_label);
     }
 }
 
@@ -185,11 +191,18 @@ pub fn tray_toggle(app: AppHandle) {
         crate::start_menu::close(&app);
         // 从开始菜单进来：跟着「打开这个开始菜单的那条 Dock」定位
         let dock_label = crate::start_menu::owner_label(&app);
-        show_impl(&app, 0, None, None, &dock_label);
+        show_impl(&app, 0, None, None, None, &dock_label);
     }
 }
 
-fn show_impl(app: &AppHandle, i: usize, cx: Option<f64>, top: Option<f64>, dock_label: &str) {
+fn show_impl(
+    app: &AppHandle,
+    i: usize,
+    cx: Option<f64>,
+    top: Option<f64>,
+    cy: Option<f64>,
+    dock_label: &str,
+) {
     let Some(win) = app.get_webview_window(LABELS[i]) else {
         let handle = app.clone();
         std::thread::spawn(move || init(&handle));
@@ -211,6 +224,21 @@ fn show_impl(app: &AppHandle, i: usize, cx: Option<f64>, top: Option<f64>, dock_
         })
         .unwrap_or((0.0, 0.0, 900.0 * scale));
     let (w, h) = SIZES[i];
+
+    // 竖向 Dock（左/右侧）：面板贴屏幕内侧、纵向对齐磁贴中心（拿不到坐标就取 Dock 中心）。
+    // `PAD` 是窗口自己的透明留白 —— 按「卡片边」算，才不会看着离 Dock 很远；
+    // 再整体上移 32px，避免贴着屏幕底边。
+    let vertical_pos = dock.as_ref().and_then(|d| {
+        let side = crate::config::load(app).ok()?.settings.dock_side;
+        let cy = cy.unwrap_or_else(|| {
+            d.outer_size()
+                .ok()
+                .map(|z| z.height as f64 / scale / 2.0)
+                .unwrap_or(0.0)
+        });
+        crate::commands::vertical_popup_pos_at(d, &side, cy, w, h, 20.0, PAD, Y_SHIFT[i])
+    });
+
     // Atrium：右侧那组面板的右边缘与栏的右边缘对齐
     let anchor_x = cx.unwrap_or(dw / scale - 60.0) * scale;
     let mut x = dx + anchor_x - w * scale / 2.0;
@@ -228,22 +256,19 @@ fn show_impl(app: &AppHandle, i: usize, cx: Option<f64>, top: Option<f64>, dock_
     }
     let top_px = top.unwrap_or(0.0) * scale;
     let y = dy + top_px - h * scale;
+    let (lx, ly) = match vertical_pos {
+        Some((px, py)) => (px, py),
+        None => (x / scale, y / scale),
+    };
     let _ = win.set_size(tauri::LogicalSize::new(w, h));
-    let _ = win.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
+    let _ = win.set_position(tauri::LogicalPosition::new(lx, ly));
     SHOWN[i].store(true, Ordering::Relaxed);
     let gen = GEN[i].fetch_add(1, Ordering::Relaxed) + 1;
     let _ = win.show();
     let _ = win.set_focus();
     log(&format!(
-        "show {} at {:.0},{:.0} size {}x{} dock={} (cx={:?} top={:?})",
-        LABELS[i],
-        x / scale,
-        y / scale,
-        w,
-        h,
-        dock_label,
-        cx,
-        top
+        "show {} at {lx:.0},{ly:.0} size {}x{} dock={} (cx={:?} cy={:?} top={:?})",
+        LABELS[i], w, h, dock_label, cx, cy, top
     ));
     let _ = app.emit_to(LABELS[i], EVENTS[i], ());
     spawn_outside_watch(app.clone(), i, gen, scale, dock_label.to_string());

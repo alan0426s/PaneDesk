@@ -960,21 +960,44 @@ fn spawn_dock_keeper(app: &tauri::AppHandle, label: String, monitor_idx: usize) 
                 // 不是工作区底（那是任务栏上沿），也不是「光标所在那块屏」——
                 // 多屏时常驻两条 Dock，用光标那块屏判断会让两条一起弹。
                 let bounds = commands::monitor_bounds_at(&app, monitor_idx);
-                let (screen_bottom, on_screen) = match bounds {
-                    Some((l, t, r, b)) => (b, cx >= l && cx < r && cy >= t && cy < b),
+                // 停靠边决定「碰哪条边才滑出」：底部认物理底边，左侧认左边，右侧认右边。
+                let side = cfg.settings.dock_side.clone();
+                let (edge_pos, on_screen) = match bounds {
+                    Some((l, t, r, b)) => (
+                        match side.as_str() {
+                            "left" => l,
+                            "right" => r,
+                            _ => b,
+                        },
+                        cx >= l && cx < r && cy >= t && cy < b,
+                    ),
                     // 取不到（远程桌面 / 显示器热插拔瞬间）就退回主屏：宁可
-                    // 边界算得糙一点，也不能让整个「触底滑出」直接失效。
+                    // 边界算得糙一点，也不能让整个「滑出」直接失效。
                     None => (
-                        app.primary_monitor()
-                            .ok()
-                            .flatten()
-                            .map(|m| m.position().y + m.size().height as i32)
-                            .unwrap_or(i32::MAX),
+                        match side.as_str() {
+                            "left" => app.primary_monitor().ok().flatten().map(|m| m.position().x).unwrap_or(0),
+                            "right" => app
+                                .primary_monitor()
+                                .ok()
+                                .flatten()
+                                .map(|m| m.position().x + m.size().width as i32)
+                                .unwrap_or(i32::MAX),
+                            _ => app
+                                .primary_monitor()
+                                .ok()
+                                .flatten()
+                                .map(|m| m.position().y + m.size().height as i32)
+                                .unwrap_or(i32::MAX),
+                        },
                         true,
                     ),
                 };
-                let near_bottom =
-                    on_screen && cy >= screen_bottom.saturating_sub(EDGE_TRIGGER_PX);
+                let near_edge = on_screen
+                    && match side.as_str() {
+                        "left" => cx <= edge_pos + EDGE_TRIGGER_PX,
+                        "right" => cx >= edge_pos.saturating_sub(EDGE_TRIGGER_PX),
+                        _ => cy >= edge_pos.saturating_sub(EDGE_TRIGGER_PX),
+                    };
                 // 只有 Dock 已经显示时才认「鼠标在 Dock 上」。
                 // 隐藏状态下窗口还停在原位，不判可见性就等于「手一进到 Dock 本该
                 // 出现的那片区域就弹出来」，同样不够触底。
@@ -997,7 +1020,7 @@ fn spawn_dock_keeper(app: &tauri::AppHandle, label: String, monitor_idx: usize) 
                 let dragging = commands::edge_drag(&label);
                 // 弹窗（控制中心 / 多窗口预览）自己管显隐，Dock 不再为它们的
                 // 矩形开特例 —— 互相知道对方矩形就是「打补丁」，改一边必然牵动另一边。
-                let should_show = near_bottom || in_dock || dragging;
+                let should_show = near_edge || in_dock || dragging;
                 commands::set_edge_wanted(&label, should_show);
 
                 // ---- 收起延迟 ------------------------------------------------
@@ -1040,8 +1063,8 @@ fn spawn_dock_keeper(app: &tauri::AppHandle, label: String, monitor_idx: usize) 
                     last_should = Some(target_show);
                     // 打印的是动作之后的状态，方便现场核对「到底弹没弹、是不是置顶」
                     eprintln!(
-                        "[dock:{label}] edge show={target_show} cursor=({cx},{cy}) screen_bottom={screen_bottom} trigger<= {} topmost={} visible={} in_dock={in_dock} delay_ms={delay_ms}",
-                        screen_bottom.saturating_sub(EDGE_TRIGGER_PX),
+                        "[dock:{label}] edge side={side} show={target_show} cursor=({cx},{cy}) edge={edge_pos} trigger<= {} topmost={} visible={} in_dock={in_dock} delay_ms={delay_ms}",
+                        edge_pos.saturating_sub(EDGE_TRIGGER_PX),
                         hwnd.map(sys::is_topmost).unwrap_or(false),
                         dock.is_visible().unwrap_or(false),
                     );

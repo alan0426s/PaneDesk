@@ -277,31 +277,47 @@ tick();
 setInterval(tick, 250);
 </script>
 
-<!-- PaneDesk 宿主注入：真实城市/天气 + 由宿主控制主题 -->
 <script>
 (function(){
-  try {
-    var q = new URLSearchParams(location.search);
-    var city = q.get('city') || '';
-    var tempRaw = q.get('temp') || '';
-    var label = q.get('label') || '';
-    if (city || tempRaw || label) {
-      var pick = WEATHERS[0];
-      if (label) {
-        var hit = WEATHERS.find(function(w){ return w.label === label || label.indexOf(w.label) >= 0; });
-        if (hit) pick = hit;
-      }
-      if (tempRaw && !isNaN(parseFloat(tempRaw))) pick.temp = parseFloat(tempRaw);
-      WEATHERS[0] = pick;
-      wi = 0;
-      if (typeof paintWeather === 'function') paintWeather();
+  try{
+    var q=new URLSearchParams(location.search);
+    var city=q.get('city')||'', temp=q.get('temp')||'', label=q.get('label')||'';
+    var hi=q.get('hi')||'', lo=q.get('lo')||'', hum=q.get('hum')||'', wind=q.get('wind')||'';
+    if(city||temp||label||hi||lo||hum||wind){
+      var pick=WEATHERS[0];
+      if(label){ var hit=WEATHERS.find(function(w){return w.label===label||label.indexOf(w.label)>=0;}); if(hit)pick=hit; }
+      if(temp&&!isNaN(parseFloat(temp)))pick.temp=parseFloat(temp);
+      // 真实高低温/湿度/风力覆盖样式页写死的假数据（默认 30/20）
+      if(hi&&!isNaN(parseFloat(hi)))pick.hi=parseFloat(hi);
+      if(lo&&!isNaN(parseFloat(lo)))pick.lo=parseFloat(lo);
+      if(hum)pick.hum=hum;
+      if(wind)pick.wind=wind;
+      WEATHERS[0]=pick; wi=0; if(typeof paintWeather==='function')paintWeather();
     }
-    var place = document.getElementById('place');
-    if (place && city) place.textContent = city;
-    var tb = document.getElementById('themeBtn');
-    if (tb) tb.style.display = 'none';
-  } catch (e) { console.warn('[clock-style] inject failed', e); }
+    var pl=document.getElementById('place'); if(pl&&city)pl.textContent=city;
+    var tb=document.getElementById('themeBtn'); if(tb)tb.style.display='none';
+  }catch(e){}
 })();
 </script>
+
+<style id="pandesk-bare">
+html[data-bare] body{background:transparent!important}
+html[data-bare] .hint,html[data-bare] .theme-btn,html[data-bare] .top{display:none!important}
+html[data-bare] .stage{padding:0!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;gap:18px!important;width:100%!important}
+html[data-bare] .core{padding:30px 46px!important;border-radius:30px!important;background:rgba(10,10,12,.62)!important;box-shadow:0 14px 40px -12px rgba(0,0,0,.5)!important;backdrop-filter:blur(14px)!important;-webkit-backdrop-filter:blur(14px)!important}
+html[data-bare][data-theme="light"] .core{background:rgba(255,255,255,.7)!important;box-shadow:0 14px 40px -16px rgba(0,0,0,.28)!important}
+html[data-bare] .solar{font-size:clamp(22px,2.1vw,30px)!important}
+html[data-bare] .lunar{font-size:clamp(20px,1.9vw,27px)!important}
+html[data-bare] .wtext{font-size:22px!important}
+html[data-bare] .wtext b{font-size:38px!important}
+html[data-bare] .meta{font-size:20px!important}
+html[data-bare] .wicon{width:46px!important;height:46px!important}
+
+html[data-bare] .time{font-variant-numeric:tabular-nums!important}
+html[data-bare] .sec{display:inline-block!important;min-width:2.4ch!important;text-align:left!important;font-variant-numeric:tabular-nums!important}
+html[data-bare] body::before,html[data-bare] body::after{display:none!important}
+html[data-bare],html[data-bare] body,html[data-bare] .stage{background:transparent!important}
+</style>
+<script>if(new URLSearchParams(location.search).get("bare")==="1")document.documentElement.setAttribute("data-bare","1");</script>
 </body>
 </html>

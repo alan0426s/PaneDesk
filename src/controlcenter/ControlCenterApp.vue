@@ -59,6 +59,7 @@ let errorTimer = 0
 let unShown: (() => void) | undefined
 let unBlur: (() => void) | undefined
 let unClosed: (() => void) | undefined
+let unPad: (() => void) | undefined
 
 const volumeLabel = computed(() => (state.value.muted ? '已静音' : `${Math.round(state.value.volume)}%`))
 const wifiOn = computed(() => extra.value.wifiRadio === 'on')
@@ -321,6 +322,13 @@ onMounted(async () => {
       active.value = false
       pwFor.value = ''
     })
+    // 竖向 Dock：Rust 会把朝 Dock 那侧的窗口留白收窄，卡片宽度保持不变
+    unPad = await winListen<{ x: number; y: number }>('cc-pad', (e) => {
+      const p = e.payload
+      if (!p) return
+      document.documentElement.style.setProperty('--cc-pad-x', `${p.x}px`)
+      document.documentElement.style.setProperty('--cc-pad-y', `${p.y}px`)
+    })
   } catch {
     /* 浏览器预览 */
   }
@@ -351,6 +359,7 @@ onUnmounted(() => {
   unShown?.()
   unBlur?.()
   unClosed?.()
+  unPad?.()
 })
 </script>
 

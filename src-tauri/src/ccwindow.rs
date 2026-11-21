@@ -19,6 +19,9 @@ const CC_W: f64 = 472.0;
 // 顶部新增 Atrium 式连接模块（4 个圆形开关）后给足高度，底部列表不被裁
 const CC_H: f64 = 740.0;
 const PAD: f64 = 48.0;
+/// 竖向 Dock 时「朝 Dock 那一侧」的透明留白：收窄到 32，让卡片能贴近 Dock
+/// 又不把整块窗口压到 Dock 图标上（卡片宽度由 `CC_W - 2*PAD` 固定不变）。
+const CC_PAD_X_SIDE: f64 = 32.0;
 
 /// 与控制中心之外的 Dock 弹窗共用同一套生命周期（见 dock_popup.rs）。
 static POPUP: Popup = Popup::new(LABEL, "cc-closed");
@@ -71,23 +74,29 @@ pub fn close(app: &AppHandle) {
 
 /// Dock 控制中心按钮：开着就收起，关着就打开
 #[tauri::command]
-pub fn cc_toggle(app: AppHandle, window: tauri::WebviewWindow, cx: f64, top: f64) {
+pub fn cc_toggle(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    cx: f64,
+    top: f64,
+    cy: Option<f64>,
+) {
     if POPUP.really_shown(&app) {
         POPUP.hide(&app);
     } else {
         crate::atrium_panels::close_all(&app);
         crate::start_menu::close(&app);
-        show_impl(&app, cx, top, &window.label().to_string());
+        show_impl(&app, cx, top, cy, &window.label().to_string());
     }
 }
 
 /// 在 Dock 上方打开控制中心。`cx` 是按钮中心（Dock 窗口内 CSS px），`top` 是面板上沿。
 #[tauri::command]
-pub fn cc_show(app: AppHandle, window: tauri::WebviewWindow, cx: f64, top: f64) {
-    show_impl(&app, cx, top, &window.label().to_string());
+pub fn cc_show(app: AppHandle, window: tauri::WebviewWindow, cx: f64, top: f64, cy: Option<f64>) {
+    show_impl(&app, cx, top, cy, &window.label().to_string());
 }
 
-fn show_impl(app: &AppHandle, cx: f64, top: f64, dock_label: &str) {
+fn show_impl(app: &AppHandle, cx: f64, top: f64, cy: Option<f64>, dock_label: &str) {
     let Some(win) = app.get_webview_window(LABEL) else {
         let handle = app.clone();
         std::thread::spawn(move || init(&handle));
@@ -118,8 +127,31 @@ fn show_impl(app: &AppHandle, cx: f64, top: f64, dock_label: &str) {
     }
     // 窗口底边贴 Dock 面板上沿：留白全在窗口内，既不裁阴影也不盖住 Dock
     let y = dy + top * scale - CC_H * scale;
-    let _ = win.set_size(tauri::LogicalSize::new(CC_W, CC_H));
-    let _ = win.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
+    // 竖向 Dock（左/右侧）：控制中心贴屏幕内侧，纵向对齐按钮中心。
+    // 窗口自身的 48px 透明留白太宽，贴到 8px 会把窗口压进 Dock、挡住旁边的图标；
+    // 这里把「朝 Dock 那一侧」的留白收到 32（卡片宽度不变），再留 36px 净距，
+    // 透明区最多只压到 Dock 面板的 4px 内边距，不会盖住图标。
+    let side = crate::config::load(app)
+        .map(|c| c.settings.dock_side)
+        .unwrap_or_else(|_| "bottom".to_string());
+    let vertical = side == "left" || side == "right";
+    let pad_x = if vertical { CC_PAD_X_SIDE } else { PAD };
+    // 卡片宽度固定 = CC_W - 2*PAD；窗口宽度按当前左右留白重算
+    let win_w = CC_W - 2.0 * (PAD - pad_x);
+    let vertical_pos = dock.as_ref().zip(cy).and_then(|(d, cy)| {
+        crate::commands::vertical_popup_pos_at(d, &side, cy, win_w, CC_H, 36.0, pad_x, -32.0)
+    });
+    let (lx, ly) = match vertical_pos {
+        Some((px, py)) => (px, py),
+        None => (x / scale, y / scale),
+    };
+    let _ = app.emit_to(
+        LABEL,
+        "cc-pad",
+        serde_json::json!({ "x": pad_x, "y": PAD }),
+    );
+    let _ = win.set_size(tauri::LogicalSize::new(win_w, CC_H));
+    let _ = win.set_position(tauri::LogicalPosition::new(lx, ly));
     let gen = POPUP.open();
     let _ = win.show();
     let _ = win.set_focus();

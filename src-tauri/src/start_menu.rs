@@ -565,7 +565,13 @@ pub fn owner_label(app: &AppHandle) -> String {
 /// 点开始按钮：开着收起，关着打开。`cx` 是按钮中心（Dock 内 CSS px），`top` 是面板上沿。
 /// `window` 由 Tauri 注入 = 点的那条 Dock（位置与钳制都按它那块屏算）。
 #[tauri::command]
-pub fn start_toggle(app: AppHandle, window: tauri::WebviewWindow, cx: f64, top: f64) {
+pub fn start_toggle(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    cx: f64,
+    top: f64,
+    cy: Option<f64>,
+) {
     if really_shown(&app) {
         hide_now(&app);
     } else {
@@ -576,11 +582,11 @@ pub fn start_toggle(app: AppHandle, window: tauri::WebviewWindow, cx: f64, top: 
         if let Ok(mut o) = OWNER.lock() {
             *o = label.clone();
         }
-        show_impl(&app, cx, top, &label);
+        show_impl(&app, cx, top, cy, &label);
     }
 }
 
-fn show_impl(app: &AppHandle, cx: f64, top: f64, dock_label: &str) {
+fn show_impl(app: &AppHandle, cx: f64, top: f64, cy: Option<f64>, dock_label: &str) {
     let Some(win) = app.get_webview_window(LABEL) else {
         let handle = app.clone();
         std::thread::spawn(move || init(&handle));
@@ -616,8 +622,20 @@ fn show_impl(app: &AppHandle, cx: f64, top: f64, dock_label: &str) {
     }
     let _ = dock_w;
     let y = dy + top * scale - H * scale;
+    // 竖向 Dock（左/右侧）：开始菜单贴屏幕内侧，纵向对齐按钮中心
+    let side = crate::config::load(app)
+        .map(|c| c.settings.dock_side)
+        .unwrap_or_else(|_| "bottom".to_string());
+    let vertical_pos = dock
+        .as_ref()
+        .zip(cy)
+        .and_then(|(d, cy)| crate::commands::vertical_popup_pos(d, &side, cy, W, H, 10.0));
+    let (lx, ly) = match vertical_pos {
+        Some((px, py)) => (px, py),
+        None => (x / scale, y / scale),
+    };
     let _ = win.set_size(tauri::LogicalSize::new(W, H));
-    let _ = win.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
+    let _ = win.set_position(tauri::LogicalPosition::new(lx, ly));
     SHOWN.store(true, Ordering::Relaxed);
     let gen = GEN.fetch_add(1, Ordering::Relaxed) + 1;
     let _ = win.show();

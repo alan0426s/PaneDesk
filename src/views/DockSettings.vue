@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { winListen } from '@/shared/events'
 import { App as AntApp } from 'ant-design-vue'
@@ -24,16 +24,20 @@ const { message } = AntApp.useApp()
 /** 只是「不能删」的旧内置磁贴（不参与顺序调整 / 隐藏） */
 const UNDELETABLE_LEGACY = ['thispc', 'desktopicons']
 
-/** 样式草稿只比这几个字段：模式 / 副屏 / 隐藏列表是「立刻落盘」的，不该把确认按钮点亮 */
-const STYLE_KEYS = [
-  'iconSize',
-  'peak',
-  'spacing',
-  'glassTransparency',
-  'dockHeight',
-  'dockRadius',
-  'clockColor',
-] as const
+/** 立刻落盘、不走外观草稿的字段（模式 / 停靠边 / 副屏 / 隐藏列表…在外观区之外单独管） */
+const LIVE_KEYS = [
+  'mode',
+  'dockSide',
+  'bottomOffset',
+  'dockAlwaysOnTop',
+  'edgeHideDelayMs',
+  'dockMultiScreen',
+  'hiddenFixed',
+  'showBadges',
+  'dockEnabled',
+  'anchorX',
+  'anchorY',
+]
 
 /** 时间颜色预设：纯白（默认）/ 冷蓝 / 暖金 / 墨黑；右侧 + 可以自己取色 */
 const CLOCK_COLORS = ['#ffffff', '#3d5680', '#b7791f', '#1f2328']
@@ -52,6 +56,8 @@ const styleDraft = ref<DockSettings>({ ...DEFAULT_DOCK_CONFIG.settings })
 const bottomDraft = ref(12)
 const delayDraft = ref(500)
 const loading = ref(true)
+/** 外观草稿是否已完成首次装载（在此之前的变化不写回配置） */
+let styleReady = false
 const adding = ref(false)
 const dragActive = ref(false)
 /**
@@ -86,8 +92,26 @@ onMounted(async () => {
 
 const iconMap = useFileIcons(computed(() => config.value.tiles))
 
-const styleDirty = computed(() =>
-  STYLE_KEYS.some((k) => styleDraft.value[k] !== config.value.settings[k]),
+/**
+ * 外观滑杆**实时生效**：草稿一变就写进 config 并防抖落盘（250ms），
+ * 不再需要点「确认」。落盘会触发 `dock-config-changed`，Dock 窗口立刻重渲染。
+ */
+watch(
+  styleDraft,
+  (d) => {
+    if (loading.value || !styleReady) return
+    let changed = false
+    for (const [k, v] of Object.entries(d)) {
+      if (LIVE_KEYS.includes(k)) continue
+      const cur = (config.value.settings as Record<string, unknown>)[k]
+      if (cur !== v) {
+        ;(config.value.settings as Record<string, unknown>)[k] = v
+        changed = true
+      }
+    }
+    if (changed) laterPersist('外观已更新', true)
+  },
+  { deep: true },
 )
 
 function tileName(t: Tile): string {
@@ -198,6 +222,7 @@ async function addPaths(paths: string[]) {
 
 async function load() {
   loading.value = true
+  styleReady = false
   try {
     config.value = await invoke<DockConfig>('load_dock_config')
     styleDraft.value = { ...DEFAULT_DOCK_CONFIG.settings, ...config.value.settings }
@@ -206,12 +231,25 @@ async function load() {
   } finally {
     loading.value = false
   }
+  // 等草稿那次赋值诱发的变化刷完再放行，避免「刚打开设置就被自动保存一次」
+  await nextTick()
+  styleReady = true
 }
 
 /** Dock 模式是行为开关，改完立刻落盘生效，不走外观草稿的「确认」 */
 async function setDockMode(v: 'drag' | 'edge') {
   config.value.settings.mode = v
   await persist('已切换 Dock 模式')
+}
+
+/** 停靠边：底部（横向）/ 左侧 / 右侧（竖向，垂直居中、图标向屏幕内侧放大） */
+async function setDockSide(v: 'bottom' | 'left' | 'right') {
+  config.value.settings.dockSide = v
+  // 换边之后旧的锚点（底部模式存的「中心 + 顶边」）会把 Dock 拽回原来那条边，
+  // 直接清掉让 Rust 按新边重新居中。
+  config.value.settings.anchorX = null
+  config.value.settings.anchorY = null
+  await persist(v === 'bottom' ? 'Dock 已停靠到底部' : v === 'left' ? 'Dock 已停靠到左侧' : 'Dock 已停靠到右侧')
 }
 
 /**
@@ -222,11 +260,11 @@ async function setDockMode(v: 'drag' | 'edge') {
  */
 let persistTimer: ReturnType<typeof setTimeout> | undefined
 
-function laterPersist(tip: string) {
+function laterPersist(tip: string, silent = false) {
   if (persistTimer) clearTimeout(persistTimer)
   persistTimer = setTimeout(() => {
     persistTimer = undefined
-    void persist(tip)
+    void persist(tip, silent)
   }, 250)
 }
 
@@ -267,35 +305,9 @@ function onEdgeHideDelayChange(v: number) {
   laterPersist('收起延迟已更新')
 }
 
-/** 点「确认」才把样式草稿写入配置并实时生效 */
-async function applyStyle() {
-  // 样式草稿里也带着模式 / 隐藏列表等字段的**旧副本**：直接整体覆盖会把
-  // 用户刚在别处改过的东西（隐藏内置图标、切模式、副屏开关）写回旧值。
-  const live = config.value.settings
-  config.value.settings = {
-    ...styleDraft.value,
-    mode: live.mode,
-    bottomOffset: live.bottomOffset,
-    dockAlwaysOnTop: live.dockAlwaysOnTop,
-    edgeHideDelayMs: live.edgeHideDelayMs,
-    dockMultiScreen: live.dockMultiScreen,
-    hiddenFixed: live.hiddenFixed,
-    showBadges: live.showBadges,
-    dockEnabled: live.dockEnabled,
-    anchorX: live.anchorX,
-    anchorY: live.anchorY,
-  }
-  await persist('样式已确认并生效')
-}
-
-function resetStyle() {
-  styleDraft.value = { ...config.value.settings }
-  message.info('已还原为当前生效的样式')
-}
-
-async function persist(tip = '已保存，Dock 已实时生效') {
+async function persist(tip = '已保存，Dock 已实时生效', silent = false) {
   await invoke('save_dock_config', { config: config.value })
-  message.success(tip)
+  if (!silent) message.success(tip)
 }
 
 function addTile() {
@@ -390,6 +402,20 @@ function removeTile(i: number) {
           </a-radio-group>
         </SettingsRow>
         <SettingsRow
+          title="停靠位置"
+          subtitle="底部 = 横向排列；左侧 / 右侧 = 竖向排列，沿屏幕边缘垂直居中，图标向屏幕内侧放大（不会往上顶）"
+        >
+          <a-radio-group
+            :value="config.settings.dockSide || 'bottom'"
+            button-style="solid"
+            @change="(e: any) => setDockSide(e?.target?.value ?? 'bottom')"
+          >
+            <a-radio-button value="bottom">底部</a-radio-button>
+            <a-radio-button value="left">左侧</a-radio-button>
+            <a-radio-button value="right">右侧</a-radio-button>
+          </a-radio-group>
+        </SettingsRow>
+        <SettingsRow
           title="副屏也显示 Dock"
           subtitle="打开后每块显示器底部各放一条 Dock（各自贴底居中、触底判定按屏隔离），面板 / 预览 / 托盘都跟着被点的那条走"
         >
@@ -469,14 +495,30 @@ function removeTile(i: number) {
 
       <SettingsSection
         title="外观"
-        desc="拖动滑杆只改草稿，点「确认」后才保存并实时生效；Dock 常驻桌面层，其他窗口会盖在它上面。"
+        desc="拖动滑杆**实时生效**并自动保存，没有确认步骤；Dock 常驻桌面层，其他窗口会盖在它上面。"
       >
-        <template #extra>
-          <span v-if="styleDirty" class="badge">未确认</span>
-        </template>
 
         <SettingsRow title="玻璃卡圆角" subtitle="整条 Dock 玻璃卡的圆角，0 = 直角，默认 22px">
           <ValueSlider v-model:value="styleDraft.dockRadius" :min="0" :max="40" unit=" px" />
+        </SettingsRow>
+
+        <SettingsRow
+          title="竖向面板内边距"
+          subtitle="只在 Dock 停靠左侧 / 右侧时生效：面板边框的厚度，越小越紧凑（默认 4px）"
+        >
+          <ValueSlider v-model:value="styleDraft.verticalPad" :min="0" :max="16" unit=" px" />
+        </SettingsRow>
+        <SettingsRow
+          title="竖向图标背景"
+          subtitle="左/右侧时内置图标底下那块玻璃的大小，百分比越小图标越「裸」（默认 86%；横向固定 94%）"
+        >
+          <ValueSlider v-model:value="styleDraft.verticalGlass" :min="60" :max="100" unit=" %" />
+        </SettingsRow>
+        <SettingsRow
+          title="竖向圆角"
+          subtitle="左/右侧时的玻璃卡圆角（默认 18px；横向用上面的「玻璃卡圆角」）"
+        >
+          <ValueSlider v-model:value="styleDraft.verticalRadius" :min="0" :max="32" unit=" px" />
         </SettingsRow>
         <SettingsRow title="图标大小" subtitle="Dock 图标的基准边长">
           <ValueSlider v-model:value="styleDraft.iconSize" :min="32" :max="64" unit=" px" />
@@ -540,8 +582,7 @@ function removeTile(i: number) {
         </SettingsRow>
 
         <div class="row-actions">
-          <a-button type="primary" :disabled="!styleDirty" @click="applyStyle">确认</a-button>
-          <a-button :disabled="!styleDirty" @click="resetStyle">还原</a-button>
+          <span class="mode-off">拖动滑杆即时生效，自动保存</span>
         </div>
       </SettingsSection>
 

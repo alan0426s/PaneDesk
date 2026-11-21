@@ -60,6 +60,19 @@ pub struct DockSettings {
     /// "edge" = 触底滑出（置顶，与灵动岛同一层级，鼠标碰屏幕底部才出现）
     #[serde(default = "default_dock_mode")]
     pub mode: String,
+    /// Dock 停靠边：`bottom`（默认，横向排列）/ `left` / `right`（竖向排列，
+    /// 沿屏幕边缘垂直居中，图标向屏幕内侧等比放大）。
+    #[serde(default = "default_dock_side")]
+    pub dock_side: String,
+    /// 竖向 Dock 的面板内边距（CSS px，四周统一）。横向仍是固定口径，不受影响。
+    #[serde(default = "default_vertical_pad")]
+    pub vertical_pad: f64,
+    /// 竖向 Dock 的内置图标玻璃底大小（占磁贴的百分比，横向固定 94）
+    #[serde(default = "default_vertical_glass")]
+    pub vertical_glass: f64,
+    /// 竖向 Dock 的玻璃卡圆角（CSS px；横向用 `dockRadius`）
+    #[serde(default = "default_vertical_radius")]
+    pub vertical_radius: f64,
     /// edge 模式：Dock 距工作区底边的距离（CSS px），设置页可调
     #[serde(default = "default_bottom_offset")]
     pub bottom_offset: f64,
@@ -110,6 +123,26 @@ fn default_dock_mode() -> String {
     "drag".to_string()
 }
 
+/// Dock 停靠边："bottom"（默认，横向）/ "left" / "right"（竖向）
+fn default_dock_side() -> String {
+    "bottom".to_string()
+}
+
+/// 竖向 Dock 的面板内边距（四周统一，比横向更紧）
+fn default_vertical_pad() -> f64 {
+    4.0
+}
+
+/// 竖向 Dock 的内置图标玻璃底大小（占磁贴百分比）
+fn default_vertical_glass() -> f64 {
+    86.0
+}
+
+/// 竖向 Dock 的玻璃卡圆角（比横向 22 更小）
+fn default_vertical_radius() -> f64 {
+    18.0
+}
+
 fn default_bottom_offset() -> f64 {
     12.0
 }
@@ -131,6 +164,10 @@ impl Default for DockSettings {
             anchor_x: None,
             anchor_y: None,
             mode: default_dock_mode(),
+            dock_side: default_dock_side(),
+            vertical_pad: default_vertical_pad(),
+            vertical_glass: default_vertical_glass(),
+            vertical_radius: default_vertical_radius(),
             bottom_offset: default_bottom_offset(),
             dock_always_on_top: false,
             edge_hide_delay_ms: default_edge_hide_delay(),

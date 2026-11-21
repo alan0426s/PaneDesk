@@ -36,6 +36,18 @@ const config = ref<DockConfig>(structuredClone(DEFAULT_DOCK_CONFIG))
  * 只靠 JS 拦不住），纵向位置只由设置里的「离底部距离」滑杆控制。
  */
 const isEdgeMode = computed(() => config.value.settings.mode === 'edge')
+
+/**
+ * 停靠边：`bottom` = 横向（原样），`left` / `right` = 竖向。
+ *
+ * 竖向时整套布局把「长度轴」和「厚度轴」互换：磁贴沿 Y 排、在 X 方向居中，
+ * 放大量走 `transform-origin: center center`（居中放大，不往上顶）。
+ */
+const dockSide = computed<'bottom' | 'left' | 'right'>(() => {
+  const v = config.value.settings.dockSide
+  return v === 'left' || v === 'right' ? v : 'bottom'
+})
+const isVertical = computed(() => dockSide.value !== 'bottom')
 const geometry = ref<TileGeometry[]>([])
 
 const stripRef = ref<HTMLElement>()
@@ -101,13 +113,31 @@ const SHADOW_TOP = 24
 const SHADOW_BOTTOM = 18
 /** 面板上下 padding（6+4）+ 上下阴影留白 */
 const PAD_Y = 10 + SHADOW_TOP + SHADOW_BOTTOM
+/** 竖向（左/右侧）时的面板内边距：可在设置里调，默认 4（比横向紧一档） */
+const vPad = computed(() => {
+  const v = Number(config.value.settings.verticalPad ?? 4)
+  return Number.isFinite(v) ? Math.min(16, Math.max(0, v)) : 4
+})
+/** 竖向时内置图标玻璃底的占比（%，默认 86，横向固定 94） */
+const vGlass = computed(() => {
+  const v = Number(config.value.settings.verticalGlass ?? 86)
+  return Number.isFinite(v) ? Math.min(100, Math.max(60, v)) : 86
+})
+/** 玻璃卡圆角：竖向用 verticalRadius（默认 18），横向用 dockRadius */
+const panelRadius = computed(() =>
+  isVertical.value
+    ? Number(config.value.settings.verticalRadius ?? 18)
+    : Number(config.value.settings.dockRadius ?? 22),
+)
+/** 竖向时四周统一的阴影留白（左右/上下各 24），与 dock.css 的 margin: 24px 同步 */
+const V_SHADOW = 24
 
-/** 可用内容宽度（CSS px）= Dock 窗口宽 − 面板左右 padding − 左右阴影留白。
- *  由 Rust 的 dock_resize 回传的真实窗口宽度推导，被 clamp 时会自动变小。 */
+/** 可用内容长度（CSS px）= Dock 窗口「长度轴」尺寸 − 面板内边距 − 阴影留白。
+ *  由 Rust 的 dock_resize 回传的真实窗口尺寸推导，被 clamp 时会自动变小。 */
 const avail = ref(800 - PAD_X - SHADOW_X * 2)
 
-/** strip 的可见宽度：内容放得下就用完整内容宽（窗口会跟着长）；只有窗口被工作区限制时才收到可用宽 */
-const stripVisibleWidth = computed(() =>
+/** strip 的可见长度：内容放得下就用完整内容长（窗口会跟着长）；只有窗口被工作区限制时才收到可用长 */
+const stripVisibleLen = computed(() =>
   Math.min(stripLength.value, Math.max(60, avail.value)),
 )
 
@@ -157,6 +187,18 @@ function recompute(pointer: number | null) {
 function tileStyle(i: number) {
   const g = geometry.value[i] ?? { center: s.value.iconSize / 2, scale: 1 }
   const size = s.value.iconSize
+  if (isVertical.value) {
+    // 竖向：沿 Y 排、厚度方向居中；scale 以中心为原点向两侧长大（不往上顶）
+    return {
+      width: `${size}px`,
+      height: `${size}px`,
+      top: `${g.center - size / 2}px`,
+      left: `${(stripThickness.value - size) / 2}px`,
+      transform: `scale(${g.scale})`,
+      '--s': g.scale,
+      zIndex: zOrder.value[i] ?? 0,
+    }
+  }
   return {
     width: `${size}px`,
     height: `${size}px`,
@@ -173,7 +215,8 @@ function onPointerMove(e: PointerEvent) {
   const el = stripRef.value
   if (!el) return
   const rect = el.getBoundingClientRect()
-  recompute(e.clientX - rect.left)
+  // 竖向 Dock 的「长度轴」是 Y
+  recompute(isVertical.value ? e.clientY - rect.top : e.clientX - rect.left)
 }
 
 function onPointerLeave() {
@@ -211,15 +254,17 @@ function onTilePointerDown(i: number, e: PointerEvent) {
   window.addEventListener('pointercancel', onDragUp)
 }
 
-/** 光标 x 最近的槽位（Dock 是等距槽位，取最近中心最稳） */
-function indexAtX(clientX: number): number {
+/** 光标在长度轴上的位置最近的槽位（Dock 是等距槽位，取最近中心最稳）。
+ *  竖向 Dock 的长度轴是 Y，横向是 X。 */
+function indexAtPos(e: PointerEvent): number {
   const el = stripRef.value
   if (!el) return -1
-  const x = clientX - el.getBoundingClientRect().left
+  const r = el.getBoundingClientRect()
+  const p = isVertical.value ? e.clientY - r.top : e.clientX - r.left
   let nearest = -1
   let best = Number.POSITIVE_INFINITY
   geometry.value.forEach((g, i) => {
-    const d = Math.abs(g.center - x)
+    const d = Math.abs(g.center - p)
     if (d < best) {
       best = d
       nearest = i
@@ -241,7 +286,7 @@ function onDragMove(e: PointerEvent) {
     orderChanged = false
   }
   // 运行区图标不参与排序：拖到运行区就停在最后一个固定磁贴上
-  const raw = indexAtX(e.clientX)
+  const raw = indexAtPos(e)
   const last = tiles.value.length - 1
   const fx = fixedShownCount.value
   const draggingFixed = isFixedTile(tiles.value[p.index])
@@ -569,6 +614,7 @@ function showPreviewFor(group: RunningGroup | null, el: HTMLElement) {
       top: panelTop,
       mode: 'windows',
       groupKey: group.key,
+      ...popupAnchor(r),
     }).catch(() => {
       previewKey = ''
     })
@@ -618,6 +664,7 @@ function onRunContext(e: MouseEvent, k: number) {
     cx: r ? r.left + r.width / 2 : e.clientX,
     top,
     items,
+    ...popupAnchor(r, e.clientY),
   }).catch(() => {
     menuOpen.value = false
   })
@@ -701,12 +748,22 @@ async function openTile(i: number) {
       // 右键菜单的「打开」没有指针事件，用几何槽位反推磁贴中心
       const el = stripRef.value
       const g = geometry.value[i]
-      const left = el?.getBoundingClientRect().left ?? 0
+      const rect = el?.getBoundingClientRect()
+      const left = rect?.left ?? 0
       const cx = left + (g?.center ?? 0)
       const panel = stripRef.value?.closest('.dock-panel') as HTMLElement | null
       hideTip()
       hidePreview()
-      await invoke('start_toggle', { cx, top: panel?.getBoundingClientRect().top ?? 0 })
+      // 竖向 Dock 时按「长度轴」反推按钮中心
+      const cyv = isVertical.value
+        ? (rect?.top ?? 0) + (g?.center ?? 0)
+        : undefined
+      await invoke('start_toggle', {
+        cx,
+        top: panel?.getBoundingClientRect().top ?? 0,
+        cy: cyv,
+        side: dockSide.value,
+      })
     } else if (t.kind === 'calculator') {
       await invoke('open_calculator')
     } else if (t.kind === 'launcher') {
@@ -821,6 +878,19 @@ async function load() {
 let tipSeq = 0
 let tipWanted = false
 
+/**
+ * 弹窗（名称提示 / 预览 / 右键菜单）的竖向锚点。
+ *
+ * 横向 Dock 走原来的「贴在面板上沿」逻辑（`cy` 不给）；竖向 Dock 时把磁贴中心的
+ * 纵坐标交给 Rust，弹窗会贴到屏幕内侧那条边上，纵向跟着磁贴走。
+ */
+function popupAnchor(r?: DOMRect | null, fallbackY?: number) {
+  return {
+    side: dockSide.value,
+    cy: isVertical.value ? (r ? r.top + r.height / 2 : (fallbackY ?? 0)) : undefined,
+  }
+}
+
 function paintTipLabel(label: string, r: DOMRect) {
   const seq = ++tipSeq
   tipWanted = true
@@ -832,6 +902,7 @@ function paintTipLabel(label: string, r: DOMRect) {
     text: label,
     cx: r.left + r.width / 2,
     top: panelTop,
+    ...popupAnchor(r),
   })
     .then(() => {
       if (seq !== tipSeq && !tipWanted) {
@@ -901,6 +972,7 @@ function onTileContext(e: MouseEvent, i: number) {
     cx: r ? r.left + r.width / 2 : e.clientX,
     top: panelTop,
     items,
+    ...popupAnchor(r, e.clientY),
   }).catch(() => {
     menuOpen.value = false
   })
@@ -923,6 +995,7 @@ function onDockContext(e: MouseEvent) {
       { action: 'running', label: '运行中的程序' },
       { action: 'settings', label: 'Dock 设置' },
     ],
+    ...popupAnchor(null, e.clientY),
   }).catch(() => {
     menuOpen.value = false
   })
@@ -938,6 +1011,7 @@ async function openRunningList() {
     top: r.top,
     mode: 'list',
     groupKey: '',
+    ...popupAnchor(r),
   }).catch(() => {})
 }
 
@@ -953,6 +1027,7 @@ async function openRunningListAt(el: HTMLElement | null) {
     top: pr.top,
     mode: 'list',
     groupKey: '',
+    ...popupAnchor(r),
   }).catch(() => {})
 }
 
@@ -1031,7 +1106,11 @@ function onStartClick(el: HTMLElement | null | undefined) {
   if (!r) return
   hideTip()
   hidePreview()
-  void invoke('start_toggle', { cx: r.left + r.width / 2, top }).catch((err) =>
+  void invoke('start_toggle', {
+    cx: r.left + r.width / 2,
+    top,
+    ...popupAnchor(r),
+  }).catch((err) =>
     console.error('[dock] start_toggle failed', err),
   )
 }
@@ -1059,7 +1138,10 @@ function onSysClick(k: number, e: MouseEvent) {
   const which =
     it.id === 'tray' ? 'tray' : it.id === 'clock' ? 'calendar' : it.id === 'bell' ? 'notice' : ''
   const cmd = it.id === 'status' ? 'cc_toggle' : 'panel_toggle'
-  const args = it.id === 'status' ? { cx, top } : { which, cx, top }
+  const args =
+    it.id === 'status'
+      ? { cx, top, ...popupAnchor(r) }
+      : { which, cx, top, ...popupAnchor(r) }
   void invoke(cmd, args).catch((err) => console.error('[dock] panel failed', err))
 }
 
@@ -1200,20 +1282,27 @@ let unlistenMenuClosed: (() => void) | undefined
  *  Rust 回传**实际**应用的窗口宽度，前端据此知道内容是否溢出（`overflowing`）。 */
 async function reportSize() {
   try {
-    const [w] = await invoke<[number, number]>('dock_resize', {
-      w: stripLength.value + PAD_X + SHADOW_X * 2,
-      h: stripThickness.value + PAD_Y,
+    const [w, h] = await invoke<[number, number]>('dock_resize', {
+      // 竖向时 w/h 含义互换：w = 面板厚度，h = 沿屏幕高度方向的长度
+      w: isVertical.value
+        ? stripThickness.value + vPad.value * 2 + V_SHADOW * 2
+        : stripLength.value + PAD_X + SHADOW_X * 2,
+      h: isVertical.value
+        ? stripLength.value + vPad.value * 2 + V_SHADOW * 2
+        : stripThickness.value + PAD_Y,
     })
+    const next = isVertical.value
+      ? Math.max(120, h - vPad.value * 2 - V_SHADOW * 2)
+      : Math.max(120, w - PAD_X - SHADOW_X * 2)
     // 与当前 avail 差 <1px 就不更新：避免「缩小→上报→再缩小」的抖动
-    const next = Math.max(120, w - PAD_X - SHADOW_X * 2)
     if (Math.abs(next - avail.value) >= 1) avail.value = next
   } catch {
     /* 非 Tauri 环境（浏览器预览）：保持默认 732 */
   }
 }
 
-// 磁贴数量 / 图标大小 / 间距 / 放大系数变了， Dock 尺寸就要跟着变
-watch([stripLength, stripThickness], () => void reportSize())
+// 磁贴数量 / 图标大小 / 间距 / 放大系数 / 停靠边变了， Dock 尺寸就要跟着变
+watch([stripLength, stripThickness, dockSide, vPad], () => void reportSize())
 // 运行区图标数量变化（应用启动/退出）时重排几何，否则新出现的图标会拿到默认槽位叠在左边
 watch(dockCount, () => recompute(null))
 
@@ -1425,7 +1514,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="dock-root" @contextmenu.prevent @pointerleave="onRootLeave">
+  <div class="dock-root" :class="{ vertical: isVertical }" @contextmenu.prevent @pointerleave="onRootLeave">
     <div v-if="renaming >= 0" class="dock-rename">
       <input
         v-model="renameValue"
@@ -1441,9 +1530,15 @@ onUnmounted(() => {
          阴影由 lg-tabbar 变体给出：Dock 窗口下方仅留 18px，长投影会被裁出硬边 -->
     <LiquidGlass
       class="dock-panel shadow-short"
-      :class="{ 'drag-active': dropActive }"
-      :radius="config.settings.dockRadius ?? 22"
+      :class="{
+        'drag-active': dropActive,
+        vertical: isVertical,
+        'side-left': dockSide === 'left',
+        'side-right': dockSide === 'right',
+      }"
+      :radius="panelRadius"
       :tint="glassTint"
+      :style="{ '--dock-vpad': vPad + 'px', '--dock-glass': isVertical ? vGlass + '%' : '94%' }"
       variant="dark"
     >
       <!-- 顶部拖拽带：按住它可以把整个 Dock 拖到桌面任意位置。
@@ -1459,7 +1554,11 @@ onUnmounted(() => {
       <div
         ref="stripRef"
         class="strip"
-        :style="{ width: stripVisibleWidth + 'px', height: stripThickness + 'px' }"
+        :style="
+          isVertical
+            ? { width: stripThickness + 'px', height: stripVisibleLen + 'px' }
+            : { width: stripVisibleLen + 'px', height: stripThickness + 'px' }
+        "
         @pointermove="onPointerMove"
         @pointerleave="onPointerLeave"
         @contextmenu.prevent="onDockContext"

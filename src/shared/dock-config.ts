@@ -183,6 +183,17 @@ export interface DockSettings {
   anchorY?: number | null
   /** "drag" = 桌面层（可拖动、会被其他窗口挡住）；"edge" = 触底滑出（置顶、与灵动岛同层） */
   mode?: 'drag' | 'edge'
+  /**
+   * Dock 停靠边：`bottom`（默认，横向）/ `left` / `right`（竖向，沿屏幕边缘垂直居中，
+   * 图标向屏幕内侧等比放大）。**字段必须在类型里声明**，否则设置页保存时会被整条冲掉。
+   */
+  dockSide?: 'bottom' | 'left' | 'right'
+  /** 竖向 Dock 的面板内边距（CSS px，四周统一，默认 4；横向固定口径不变） */
+  verticalPad?: number
+  /** 竖向 Dock 的内置图标玻璃底大小（占磁贴百分比，默认 86；横向固定 94） */
+  verticalGlass?: number
+  /** 竖向 Dock 的玻璃卡圆角（CSS px，默认 18；横向用 dockRadius） */
+  verticalRadius?: number
   /** edge 模式：Dock 距工作区底边的距离（CSS px） */
   bottomOffset?: number
   /** 拖拽模式下让 Dock 置顶（盖在其他窗口上）；触底滑出模式天生置顶 */
@@ -251,7 +262,8 @@ export const DEFAULT_DOCK_CONFIG: DockConfig = {
   settings: {
     iconSize: 48, peak: 1.6, spacing: 12, glassTransparency: 84,
     showRunningApps: true, dockHeight: 0, clockColor: '#ffffff',
-    mode: 'drag', bottomOffset: 12, dockAlwaysOnTop: false, edgeHideDelayMs: 500,
+    mode: 'drag', dockSide: 'bottom', verticalPad: 4, verticalGlass: 86, verticalRadius: 18,
+    bottomOffset: 12, dockAlwaysOnTop: false, edgeHideDelayMs: 500,
     dockMultiScreen: false, hiddenFixed: [], showBadges: false, dockEnabled: true, dockRadius: 22,
   },
 }

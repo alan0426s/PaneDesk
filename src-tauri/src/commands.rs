@@ -1463,7 +1463,10 @@ pub fn dock_save_position(
     }
     let mut cfg = crate::config::load(&app)?;
     cfg.settings.anchor_x = Some(x);
-    if cfg.settings.mode == "edge" {
+    // 竖向（左/右侧）时横向位置由「停靠边」定死，只有纵向可拖；滑出模式的
+    // 「离边距离」是横向口径，竖向 Dock 不参与换算，直接存顶边。
+    let vertical = cfg.settings.dock_side == "left" || cfg.settings.dock_side == "right";
+    if cfg.settings.mode == "edge" && !vertical {
         if let (Some(area), Ok((_, base_h))) = (work_area_at(&app, 0), DOCK_BASE_SIZE.lock().map(|b| *b)) {
             let scale = area.scale;
             let bottom = area.y as f64 / scale + area.height as f64 / scale;
@@ -1494,34 +1497,62 @@ pub fn apply_dock_window(app: &tauri::AppHandle, label: &str) -> Option<(f64, f6
     if w <= 0.0 || base_h <= 0.0 {
         return None;
     }
+    let cfg = crate::config::load(app).unwrap_or_default();
+    let side = cfg.settings.dock_side.clone();
+    let vertical = side == "left" || side == "right";
+    let edge = cfg.settings.mode == "edge";
+    let off = cfg.settings.bottom_offset.clamp(0.0, 300.0);
+
     let scale = area.scale;
     let wpx = (w * scale).round() as i32;
     let hpx = (base_h * scale).round() as i32;
-    // 副屏 Dock 一律贴自己那块屏的底边居中：锚点是主屏坐标系里的绝对位置，
+    // 副屏 Dock 一律按自己那块屏居中：锚点是主屏坐标系里的绝对位置，
     // 套到副屏上就是「跑到主屏去了」。
     let saved = if idx == 0 { dock_saved_anchor(app) } else { None };
-    let (mut xpx, mut ypx) = match saved {
-        // 注意这里**不能**写 `wpx / 2`：整数除法在 wpx 为奇数时向下取整，
-        // 每次「存锚点 → 按锚点摆位」都会把中心往右推半像素，反复几次
-        // Dock 就会肉眼可见地慢慢向右爬（有的机器宽度是奇数才出现）。
-        Some((cx, ty)) => (
-            (cx * scale - wpx as f64 / 2.0).round() as i32,
-            (ty * scale).round() as i32,
-        ),
-        None => (
-            area.x + ((area.width as f64 - w * scale) / 2.0).round() as i32,
-            area.y + (area.height as f64 - base_h * scale).round() as i32,
-        ),
+
+    let (mut xpx, mut ypx) = if vertical {
+        // 竖向：贴住左/右屏幕边，沿竖向居中（拖动只影响纵向位置，横向被边定死）
+        let x = if side == "left" {
+            area.x
+        } else {
+            area.x + area.width as i32 - wpx
+        };
+        let y = match saved {
+            Some((_, ty)) => (ty * scale).round() as i32,
+            None => area.y + ((area.height as f64 - base_h * scale) / 2.0).round() as i32,
+        };
+        (x, y)
+    } else {
+        match saved {
+            // 注意这里**不能**写 `wpx / 2`：整数除法在 wpx 为奇数时向下取整，
+            // 每次「存锚点 → 按锚点摆位」都会把中心往右推半像素，反复几次
+            // Dock 就会肉眼可见地慢慢向右爬（有的机器宽度是奇数才出现）。
+            Some((cx, ty)) => (
+                (cx * scale - wpx as f64 / 2.0).round() as i32,
+                (ty * scale).round() as i32,
+            ),
+            None => (
+                area.x + ((area.width as f64 - w * scale) / 2.0).round() as i32,
+                area.y + (area.height as f64 - base_h * scale).round() as i32,
+            ),
+        }
     };
     // 分辨率变化 / 拖到边外时兜底：保证窗口完整落在工作区内
     let max_x = (area.x + area.width as i32 - wpx).max(area.x);
     let max_y = (area.y + area.height as i32 - hpx).max(area.y);
     xpx = xpx.clamp(area.x, max_x);
     ypx = ypx.clamp(area.y, max_y);
-    // 「触底滑出」模式：忽略拖出来的 anchor_y，按设置里的底部距离摆
-    if let Ok(cfg) = crate::config::load(app) {
-        if cfg.settings.mode == "edge" {
-            let off = cfg.settings.bottom_offset.clamp(0.0, 300.0);
+    // 「滑出」模式：忽略拖出来的位置，按设置里「离停靠边的距离」摆
+    if edge {
+        let offpx = (off * scale).round() as i32;
+        if vertical {
+            xpx = if side == "left" {
+                area.x + offpx
+            } else {
+                area.x + area.width as i32 - wpx - offpx
+            };
+            xpx = xpx.clamp(area.x, max_x);
+        } else {
             ypx = area.y + (area.height as f64 - (base_h + off) * scale).round() as i32;
             ypx = ypx.clamp(area.y, max_y);
         }
@@ -1546,6 +1577,68 @@ pub fn apply_dock_window(app: &tauri::AppHandle, label: &str) -> Option<(f64, f6
     Some((w, base_h))
 }
 
+/// 竖向 Dock（左侧 / 右侧）时各类弹窗（名称提示 / 窗口预览 / 右键菜单）的落点：
+/// 贴在**屏幕内侧**那条边，纵向以磁贴中心对齐，再夹到本屏范围内。
+///
+/// `cy` = 磁贴中心在 Dock 窗口内的 CSS px；`gap` = 弹窗与面板之间的间距（CSS px）。
+/// 返回逻辑坐标（左上角）。非左/右侧返回 None。
+pub fn vertical_popup_pos(
+    dock: &tauri::WebviewWindow,
+    side: &str,
+    cy: f64,
+    popup_w: f64,
+    popup_h: f64,
+    gap: f64,
+) -> Option<(f64, f64)> {
+    vertical_popup_pos_at(dock, side, cy, popup_w, popup_h, gap, 0.0, 0.0)
+}
+
+/// 同上，但按「**可见卡片**的边」而不是窗口边来算：
+/// - `inset` = 弹窗窗口自身的透明留白（含阴影），卡片实际从 `窗口边 + inset` 开始；
+/// - `y_shift` = 纵向再偏移（负值往上）。
+pub fn vertical_popup_pos_at(
+    dock: &tauri::WebviewWindow,
+    side: &str,
+    cy: f64,
+    popup_w: f64,
+    popup_h: f64,
+    gap: f64,
+    inset: f64,
+    y_shift: f64,
+) -> Option<(f64, f64)> {
+    if side != "left" && side != "right" {
+        return None;
+    }
+    let scale = dock.scale_factor().ok().unwrap_or(1.0).max(0.1);
+    let p = dock.outer_position().ok()?;
+    let s = dock.outer_size().ok()?;
+    let dx = p.x as f64 / scale;
+    let dy = p.y as f64 / scale;
+    let dw = s.width as f64 / scale;
+    // 竖向 Dock 的窗口四周各有 24px 阴影留白（与 dock.css 的 margin 一致），
+    // 弹窗要贴的是「面板可见边」，不是窗口边。
+    const V_SHADOW: f64 = 24.0;
+    // gap 是**卡片之间**的净间距：窗口边要再让出弹窗自己的透明留白
+    let x = if side == "right" {
+        dx + V_SHADOW - inset - popup_w - gap
+    } else {
+        // 卡片左边落在「面板可见边 + gap」：窗口 x = 那个位置 − 弹窗自身留白
+        dx + dw - V_SHADOW + gap - inset
+    };
+    let mut y = dy + cy - popup_h / 2.0 + y_shift;
+    if let Ok(Some(m)) = dock.current_monitor() {
+        let ms = m.scale_factor().max(0.1);
+        let mp = m.position();
+        let msz = m.size();
+        let top = mp.y as f64 / ms + 8.0;
+        let bottom = (mp.y as f64 + msz.height as f64) / ms - popup_h - 8.0;
+        if bottom > top {
+            y = y.clamp(top, bottom);
+        }
+    }
+    Some((x, y))
+}
+
 /// 重摆所有已存在的 Dock（改设置 / 开关副屏后调用）。
 pub fn apply_all_docks(app: &tauri::AppHandle) {
     for idx in 0..monitor_count(app) {
@@ -1566,12 +1659,20 @@ pub fn dock_resize(
         return (w, h);
     };
     let scale = area.scale;
-    // 全部换算成逻辑 px；两侧各留 16px 余量，高度上限取工作区的 45%
-    let max_w = (area.width as f64 / scale - 32.0).max(200.0);
-    let max_h = (area.height as f64 / scale * 0.45).max(120.0);
-    // 下限 800：窗口最小宽度（已含面板两侧的阴影留白），磁贴少时不会突然变窄
-    let nw = w.clamp(800.0, max_w);
-    let base_h = h.clamp(80.0, max_h);
+    // 竖向（左/右侧）时 w 是面板厚度、h 是沿屏幕高度方向的长度，口径完全反过来，
+    // 所以上下限必须分两套，否则「厚度」会被 800 的下限直接撑成一条横板。
+    let cfg = crate::config::load(&app).unwrap_or_default();
+    let vertical = cfg.settings.dock_side == "left" || cfg.settings.dock_side == "right";
+    let (nw, base_h) = if vertical {
+        let max_len = (area.height as f64 / scale - 32.0).max(240.0);
+        (w.clamp(64.0, 360.0), h.clamp(240.0, max_len))
+    } else {
+        // 全部换算成逻辑 px；两侧各留 16px 余量，高度上限取工作区的 45%
+        let max_w = (area.width as f64 / scale - 32.0).max(200.0);
+        let max_h = (area.height as f64 / scale * 0.45).max(120.0);
+        // 下限 800：窗口最小宽度（已含面板两侧的阴影留白），磁贴少时不会突然变窄
+        (w.clamp(800.0, max_w), h.clamp(80.0, max_h))
+    };
     if let Ok(mut b) = DOCK_BASE_SIZE.lock() {
         *b = (nw, base_h);
     }

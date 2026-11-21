@@ -5,8 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>音浪</title>
 <style>
-html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0B0C10}
-body[data-mode="voice"]{background:#F5F6FA}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
 #stage{display:block;width:100%;height:100%}
 </style>
 </head>
@@ -17,6 +16,7 @@ body[data-mode="voice"]{background:#F5F6FA}
   'use strict';
 
   var DPR_CAP = 2;
+  var qs = new URLSearchParams(location.search);
 
   // ============ 全局状态 ============
   var state = {
@@ -377,7 +377,7 @@ body[data-mode="voice"]{background:#F5F6FA}
 
     // 波形
     var x0 = bx + btnR + 18;
-    var x1 = w - 52;
+    var x1 = w - 20; // 不再给时长文字留位：波形铺到右边缘
     var n = 34, gap = 3;
     var bw = Math.max(2, (x1 - x0 - gap * (n - 1)) / n);
     var splitX = x0 + (x1 - x0) * prog;
@@ -400,13 +400,6 @@ body[data-mode="voice"]{background:#F5F6FA}
       }
       ctx.fill();
     }
-
-    // 时长
-    ctx.font = '600 12px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
-    ctx.fillStyle = 'rgba(18,20,26,.42)';
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('0:12', w - 22, cy);
   }
 
   // ============ 06 涟漪脉冲 ============
@@ -501,6 +494,44 @@ body[data-mode="voice"]{background:#F5F6FA}
 
   window.addEventListener('resize', function(){ items.forEach(fit); });
 
+  // ============ PaneDesk：系统播放 FFT 频谱 ============
+  // 宿主（CellApp）轮询 Rust 的 audio_bands（WASAPI 环回 + FFT + 对数频段），
+  // 每 80ms postMessage 一次真实 32 段频谱。这里只做前端平滑和节拍检测。
+  var externalBands = new Float32Array(BANDS);
+  var hasRealBands = false;
+  function sampleSystem(dt){
+    var sum = 0;
+    for (var i = 0; i < BANDS; i++){
+      // Rust 已做 attack/decay 包络，这里再叠一层轻平滑，视觉更稳
+      var target = clamp(externalBands[i], 0, 1);
+      var k = target > data.bands[i] ? 0.6 : 0.25;
+      data.bands[i] += (target - data.bands[i]) * Math.min(1, k * dt * 60);
+      sum += data.bands[i];
+    }
+    var v = sum / BANDS;
+    var d = v - state.prevKick;
+    if (d > 0.02){ state.pulse = 1; data.onBeat = true; }
+    else { state.pulse *= Math.exp(-dt * 5); }
+    state.prevKick = v;
+    data.kick = v;
+    data.level = v;
+  }
+  window.addEventListener('message', function(e){
+    if (e.data && e.data.type === 'audio-bands'){
+      var arr = e.data.values;
+      if (arr && arr.length === BANDS){
+        for (var i = 0; i < BANDS; i++) externalBands[i] = Number(arr[i]) || 0;
+        hasRealBands = true;
+      }
+    }
+    // 兼容旧的单标量消息（万一还从别处发来）
+    else if (e.data && e.data.type === 'audio-level'){
+      var v = clamp(Number(e.data.value) || 0, 0, 1);
+      for (var j = 0; j < BANDS; j++) externalBands[j] = v;
+      hasRealBands = true;
+    }
+  });
+
   // ============ 主循环 ============
   function frame(now){
     var dt = Math.min(0.05, (now - state.last) / 1000);
@@ -508,7 +539,9 @@ body[data-mode="voice"]{background:#F5F6FA}
 
     if (state.playing && !document.hidden){
       state.t += dt;
-      if (state.analyser) sampleMic(dt); else sampleSim(dt);
+      if (qs.get('sim') === '1') sampleSim(dt);
+      else if (state.analyser) sampleMic(dt);
+      else sampleSystem(dt);
 
       for (var i = 0; i < items.length; i++){
         var o = items[i];
@@ -522,30 +555,7 @@ body[data-mode="voice"]{background:#F5F6FA}
   }
   requestAnimationFrame(frame);
 
-  // ===== PaneDesk：默认跟真实声音走；拿不到麦克风或没声音时保持静止 =====
-  var qs = new URLSearchParams(location.search);
-  if (qs.get('sim') === '1') {
-    state.playing = true;
-  } else {
-    state.playing = false;
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream){
-        var AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return;
-        var ac = state.ac || (state.ac = new AC());
-        if (ac.state === 'suspended') ac.resume();
-        var source = ac.createMediaStreamSource(stream);
-        var an = ac.createAnalyser();
-        an.fftSize = 256;
-        an.smoothingTimeConstant = 0.72;
-        source.connect(an);
-        state.mic = stream;
-        state.analyser = an;
-        state.freq = new Uint8Array(an.frequencyBinCount);
-        state.playing = true;
-      }).catch(function(){ state.playing = false; });
-    }
-  }
+  state.playing = true;
 })();
 </script>
 </body>

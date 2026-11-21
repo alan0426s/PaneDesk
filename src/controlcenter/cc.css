@@ -18,8 +18,9 @@ body,
 
 .cc-wrap {
   height: 100%;
-  /* 窗口比卡片大一圈：四周留白给投影（与 Rust ccwindow.rs 的尺寸一致） */
-  padding: 48px;
+  /* 窗口比卡片大一圈：四周留白给投影（与 Rust ccwindow.rs 的尺寸一致）。
+     竖向 Dock 时 Rust 会把「朝 Dock 那侧」收到 32px，卡片宽度保持不变。 */
+  padding: var(--cc-pad-y, 48px) var(--cc-pad-x, 48px);
 }
 
 .cc-card {

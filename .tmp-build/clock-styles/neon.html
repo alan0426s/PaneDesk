@@ -358,31 +358,47 @@ setTheme(theme);
 tick(); setInterval(tick, 250);
 </script>
 
-<!-- PaneDesk 宿主注入：真实城市/天气 + 由宿主控制主题 -->
 <script>
 (function(){
-  try {
-    var q = new URLSearchParams(location.search);
-    var city = q.get('city') || '';
-    var tempRaw = q.get('temp') || '';
-    var label = q.get('label') || '';
-    if (city || tempRaw || label) {
-      var pick = WEATHERS[0];
-      if (label) {
-        var hit = WEATHERS.find(function(w){ return w.label === label || label.indexOf(w.label) >= 0; });
-        if (hit) pick = hit;
-      }
-      if (tempRaw && !isNaN(parseFloat(tempRaw))) pick.temp = parseFloat(tempRaw);
-      WEATHERS[0] = pick;
-      wi = 0;
-      if (typeof paintWeather === 'function') paintWeather();
+  try{
+    var q=new URLSearchParams(location.search);
+    var city=q.get('city')||'', temp=q.get('temp')||'', label=q.get('label')||'';
+    var hi=q.get('hi')||'', lo=q.get('lo')||'', hum=q.get('hum')||'', wind=q.get('wind')||'';
+    if(city||temp||label||hi||lo||hum||wind){
+      var pick=WEATHERS[0];
+      if(label){ var hit=WEATHERS.find(function(w){return w.label===label||label.indexOf(w.label)>=0;}); if(hit)pick=hit; }
+      if(temp&&!isNaN(parseFloat(temp)))pick.temp=parseFloat(temp);
+      // 真实高低温/湿度/风力覆盖样式页写死的假数据（默认 30/20）
+      if(hi&&!isNaN(parseFloat(hi)))pick.hi=parseFloat(hi);
+      if(lo&&!isNaN(parseFloat(lo)))pick.lo=parseFloat(lo);
+      if(hum)pick.hum=parseFloat(hum)||0; // neon 的 hum 是数字，paintWeather 会补 %
+      if(wind)pick.wind=wind;
+      WEATHERS[0]=pick; wi=0; if(typeof paintWeather==='function')paintWeather();
     }
-    var place = document.getElementById('place');
-    if (place && city) place.textContent = city;
-    var tb = document.getElementById('themeBtn');
-    if (tb) tb.style.display = 'none';
-  } catch (e) { console.warn('[clock-style] inject failed', e); }
+    var pl=document.getElementById('place'); if(pl&&city)pl.textContent=city;
+    var tb=document.getElementById('themeBtn'); if(tb)tb.style.display='none';
+  }catch(e){}
 })();
 </script>
+
+<style id="pandesk-bare">
+html[data-bare] body{background:transparent!important}
+html[data-bare] .bg,html[data-bare] .halo,html[data-bare] .scan,html[data-bare] .hint,html[data-bare] .theme-btn{display:none!important}
+html[data-bare] .hud{box-shadow:none!important}
+html[data-bare] .kv .k{font-size:20px!important}
+html[data-bare] .kv .v{font-size:26px!important}
+html[data-bare] .wx .lbl{font-size:24px!important}
+html[data-bare] .wx .lbl small{font-size:18px!important}
+html[data-bare] .g{font-size:18px!important}
+html[data-bare] .wx .temp .t{font-size:52px!important}
+html[data-bare] .wx .temp .r{font-size:18px!important}
+html[data-bare] .sub{font-size:22px!important}
+
+html[data-bare] .time{font-variant-numeric:tabular-nums!important}
+html[data-bare] .sec{display:inline-block!important;min-width:2.4ch!important;text-align:left!important;font-variant-numeric:tabular-nums!important}
+html[data-bare] body::before,html[data-bare] body::after{display:none!important}
+html[data-bare],html[data-bare] body,html[data-bare] .stage{background:transparent!important}
+</style>
+<script>if(new URLSearchParams(location.search).get("bare")==="1")document.documentElement.setAttribute("data-bare","1");</script>
 </body>
 </html>

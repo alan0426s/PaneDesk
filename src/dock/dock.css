@@ -308,9 +308,10 @@ body,
  * 父级 .tile 的 transform 动画只做合成层位移，不触发模糊重算。 */
 .dock-glass {
   position: relative;
-  /* 比磁贴略小，放大动画时卡片之间始终留得住缝 */
-  width: 94%;
-  height: 94%;
+  /* 比磁贴略小，放大动画时卡片之间始终留得住缝。
+     竖向可用设置里的「竖向图标背景」调小（--dock-glass，默认 86%）。 */
+  width: var(--dock-glass, 94%);
+  height: var(--dock-glass, 94%);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -429,4 +430,80 @@ body,
 @keyframes dock-sink {
   from { transform: translateY(0);    opacity: 1; }
   to   { transform: translateY(120%); opacity: 0; }
+}
+
+/* ───────────────────────────────────────────────────────────
+   竖向 Dock（左侧 / 右侧）
+   长度轴换成 Y：面板变窄变高，磁贴沿 Y 排、在厚度方向居中；
+   放大以自身中心为原点（居中放大），不再「向上顶」。
+   - margin: 24px、padding: 10px 5px 必须与 DockApp.vue 的
+     V_SHADOW(24) / V_PAD(10) 同步，否则窗口和面板会差几像素。
+   ─────────────────────────────────────────────────────────── */
+.dock-root.vertical {
+  align-items: center;
+  justify-content: center;
+}
+
+.dock-panel.vertical {
+  margin: 24px;
+  /* 内边距可在设置里调（--dock-vpad，默认 4）；横向仍是固定口径，
+     窗口尺寸由 DockApp.vue 的 reportSize 按同一个值算 */
+  padding: var(--dock-vpad, 4px);
+  transform-origin: center center;
+}
+
+/* 放大居中：不挂底边 */
+.dock-panel.vertical .tile {
+  transform-origin: center center;
+}
+
+/* 拖拽带：竖向时改成贴着「屏幕内侧」的那条竖边 */
+.dock-panel.vertical .dock-grab {
+  top: 0;
+  bottom: 0;
+  left: auto;
+  right: 0;
+  width: 8px;
+  height: auto;
+}
+.dock-panel.vertical.side-right .dock-grab {
+  right: auto;
+  left: 0;
+}
+.dock-panel.vertical .dock-grab::after {
+  top: 50%;
+  left: 2px;
+  width: 3px;
+  height: 30px;
+  margin: -15px 0 0 0;
+}
+
+/* 滑出动画：底部往上弹；左侧/右侧从对应屏幕外侧滑进来 */
+.dock-panel.side-left.edge-enter {
+  animation: dock-pop-x-left 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.dock-panel.side-left.edge-leave {
+  animation: dock-sink-x-left 0.22s cubic-bezier(0.4, 0, 1, 1) both;
+}
+.dock-panel.side-right.edge-enter {
+  animation: dock-pop-x-right 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.dock-panel.side-right.edge-leave {
+  animation: dock-sink-x-right 0.22s cubic-bezier(0.4, 0, 1, 1) both;
+}
+@keyframes dock-pop-x-left {
+  from { transform: translateX(-120%); opacity: 0; }
+  to   { transform: translateX(0);     opacity: 1; }
+}
+@keyframes dock-sink-x-left {
+  from { transform: translateX(0);     opacity: 1; }
+  to   { transform: translateX(-120%); opacity: 0; }
+}
+@keyframes dock-pop-x-right {
+  from { transform: translateX(120%); opacity: 0; }
+  to   { transform: translateX(0);    opacity: 1; }
+}
+@keyframes dock-sink-x-right {
+  from { transform: translateX(0);    opacity: 1; }
+  to   { transform: translateX(120%); opacity: 0; }
 }

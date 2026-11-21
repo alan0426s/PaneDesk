@@ -102,6 +102,8 @@ fn hide_now(app: &AppHandle) {
 /// `cx` 是磁贴中心的横坐标，`top` 是**面板上沿**在 Dock 窗口内的 CSS px。
 /// 用面板上沿而不是窗口上沿，窗口尺寸变化时提示位置也不会跑偏。
 ///
+/// `side` / `cy`：竖向 Dock（左/右侧）时改贴在屏幕内侧那条边，`cy` = 磁贴中心的纵坐标。
+///
 /// `window` 由 Tauri 注入 = **发起调用的那条 Dock**（主屏 `dock` / 副屏 `dock1`…），
 /// 多屏时提示必须跟着鼠标所在的那条 Dock 定位，写死 "dock" 会让副屏提示飞到主屏。
 #[tauri::command]
@@ -111,6 +113,8 @@ pub fn dock_tip_show(
     text: String,
     cx: f64,
     top: f64,
+    side: Option<String>,
+    cy: Option<f64>,
 ) {
     let Some(tip) = app.get_webview_window(LABEL) else {
         // 兜底：启动时那次建窗失败过（例如 WebView2 还没就绪）就再试一次。
@@ -126,11 +130,21 @@ pub fn dock_tip_show(
         .map(|p| (p.x as f64, p.y as f64))
         .unwrap_or((0.0, 0.0));
 
+    // 竖向 Dock：贴在屏幕内侧，纵向跟着磁贴走
+    let vertical_anchor = side.as_deref().zip(cy).and_then(|(sd, cy)| {
+        crate::commands::vertical_popup_pos(&window, sd, cy, TIP_W, TIP_H, 10.0)
+    });
     // 屏幕物理坐标 → 逻辑坐标再交给 set_position（Tauri 会按 scale 换算回去）
-    let x = dx + cx * scale - (TIP_W * scale) / 2.0;
-    // 纵向固定：胶囊底边 = Dock 面板上沿 - TIP_GAP
-    // 窗口底边 = 面板上沿 - TIP_GAP + PAD_BOTTOM，再往上让出窗口高度
-    let y = dy + top * scale - (TIP_GAP - TIP_PAD_BOTTOM + TIP_H) * scale;
+    let (x, y) = match vertical_anchor {
+        Some((px, py)) => (px * scale, py * scale),
+        None => {
+            let x = dx + cx * scale - (TIP_W * scale) / 2.0;
+            // 纵向固定：胶囊底边 = Dock 面板上沿 - TIP_GAP
+            // 窗口底边 = 面板上沿 - TIP_GAP + PAD_BOTTOM，再往上让出窗口高度
+            let y = dy + top * scale - (TIP_GAP - TIP_PAD_BOTTOM + TIP_H) * scale;
+            (x, y)
+        }
+    };
 
     let same = LAST.lock().map(|s| *s == text).unwrap_or(false);
     if let Ok(mut last) = LAST.lock() {
