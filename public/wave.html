@@ -494,26 +494,41 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 
   window.addEventListener('resize', function(){ items.forEach(fit); });
 
-  // ============ PaneDesk：系统播放音量（由宿主轮询 audio_peak 后 postMessage） ============
-  var externalLevel = 0;
+  // ============ PaneDesk：系统播放 FFT 频谱 ============
+  // 宿主（CellApp）轮询 Rust 的 audio_bands（WASAPI 环回 + FFT + 对数频段），
+  // 每 80ms postMessage 一次真实 32 段频谱。这里只做前端平滑和节拍检测。
+  var externalBands = new Float32Array(BANDS);
+  var hasRealBands = false;
   function sampleSystem(dt){
-    var v = clamp(externalLevel, 0, 1);
+    var sum = 0;
     for (var i = 0; i < BANDS; i++){
-      var f = i / (BANDS - 1);
-      var target = v * (0.35 + 0.65 * Math.pow(1 - f, 0.8));
-      var k = target > data.bands[i] ? 0.55 : 0.16;
+      // Rust 已做 attack/decay 包络，这里再叠一层轻平滑，视觉更稳
+      var target = clamp(externalBands[i], 0, 1);
+      var k = target > data.bands[i] ? 0.6 : 0.25;
       data.bands[i] += (target - data.bands[i]) * Math.min(1, k * dt * 60);
+      sum += data.bands[i];
     }
+    var v = sum / BANDS;
     var d = v - state.prevKick;
-    if (d > 0.08){ state.pulse = 1; data.onBeat = true; }
+    if (d > 0.02){ state.pulse = 1; data.onBeat = true; }
     else { state.pulse *= Math.exp(-dt * 5); }
     state.prevKick = v;
     data.kick = v;
     data.level = v;
   }
   window.addEventListener('message', function(e){
-    if (e.data && e.data.type === 'audio-level'){
-      externalLevel = clamp(Number(e.data.value) || 0, 0, 1);
+    if (e.data && e.data.type === 'audio-bands'){
+      var arr = e.data.values;
+      if (arr && arr.length === BANDS){
+        for (var i = 0; i < BANDS; i++) externalBands[i] = Number(arr[i]) || 0;
+        hasRealBands = true;
+      }
+    }
+    // 兼容旧的单标量消息（万一还从别处发来）
+    else if (e.data && e.data.type === 'audio-level'){
+      var v = clamp(Number(e.data.value) || 0, 0, 1);
+      for (var j = 0; j < BANDS; j++) externalBands[j] = v;
+      hasRealBands = true;
     }
   });
 

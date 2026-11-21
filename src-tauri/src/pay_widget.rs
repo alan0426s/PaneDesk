@@ -15,10 +15,20 @@ pub const LABEL: &str = "pay-widget";
 
 /// 卡片尺寸（逻辑 px）。窗口 = 卡片 + GUTTER*2 的投影留白，像素钉死：
 /// 小窗内容自适应会有 WebView2 布局滞后的毛边（见 dock/cells 的教训）。
-const W: f64 = 300.0;
+const DEFAULT_W: f64 = 300.0;
 /// 高度：拖拽条 + 页头（含右上工具）+ 金额面板 + **一页纵向滚动的目标清单** + 页脚。
 /// 单页滚动之后清单吃多少行由高度决定，336 约能同时看到 6 行。
-const H: f64 = 336.0;
+const DEFAULT_H: f64 = 336.0;
+/// 等比缩放的最小卡片尺寸
+const MIN_W: f64 = 180.0;
+const MIN_H: f64 = 110.0;
+
+/// 当前卡片尺寸（配置里存了就用，没存用默认）
+fn card_size(s: &crate::workbench::WorkbenchSettings) -> (f64, f64) {
+    s.pay_widget_size
+        .map(|z| (z.w.max(MIN_W), z.h.max(MIN_H)))
+        .unwrap_or((DEFAULT_W, DEFAULT_H))
+}
 /// 卡片外留白。**与桌面格子 cells::GUTTER 保持一致（14）才能互相吸附对齐**。
 /// 卡片已去掉外阴影（纯黑硬边），14 只为抗锯齿留余量，不会再被切边。
 /// 与 pay-widget.css 的 `--pw-gutter` 必须相等。
@@ -27,9 +37,9 @@ pub const GUTTER: f64 = 14.0;
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// 没存过位置时放屏幕右上角（回收站在左下、Dock 在底部，右上最空）
-fn default_pos(app: &AppHandle) -> (f64, f64) {
+fn default_pos(app: &AppHandle, w: f64) -> (f64, f64) {
     let (wx, wy, ww, _) = crate::cells::work_area(app);
-    (wx + ww - W - 48.0, wy + 84.0)
+    (wx + ww - w - 48.0, wy + 84.0)
 }
 
 fn spawn(app: &AppHandle) -> Result<(), String> {
@@ -40,15 +50,16 @@ fn spawn(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let s = crate::workbench::load_settings(app);
+    let (w, h) = card_size(&s);
     let (mut x, mut y) = match s.pay_widget_pos {
         Some(p) => (p.x, p.y),
-        None => default_pos(app),
+        None => default_pos(app, w),
     };
-    // 卡片尺寸变过（比如 248×176 → 300×336）之后，旧位置可能把右下角顶出工作区，
+    // 卡片尺寸变过之后，旧位置可能把右下角顶出工作区，
     // 那部分就再也拖不回来了 —— 建窗时先夹一次
     let (wx, wy, ww, wh) = crate::cells::work_area(app);
-    x = x.clamp(wx + 8.0, (wx + ww - W - 8.0).max(wx + 8.0));
-    y = y.clamp(wy + 8.0, (wy + wh - H - 8.0).max(wy + 8.0));
+    x = x.clamp(wx + 8.0, (wx + ww - w - 8.0).max(wx + 8.0));
+    y = y.clamp(wy + 8.0, (wy + wh - h - 8.0).max(wy + 8.0));
     WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("pay-widget.html".into()))
         .title("收入组件")
         .decorations(false)
@@ -56,7 +67,7 @@ fn spawn(app: &AppHandle) -> Result<(), String> {
         .shadow(false)
         .skip_taskbar(true)
         .resizable(false)
-        .inner_size(W + GUTTER * 2.0, H + GUTTER * 2.0)
+        .inner_size(w + GUTTER * 2.0, h + GUTTER * 2.0)
         // 桌面层：被普通窗口盖住，但不挡桌面图标层
         .always_on_bottom(true)
         .focused(false)
@@ -119,7 +130,8 @@ pub fn set_pay_widget_enabled(app: AppHandle, enabled: bool) -> Result<bool, Str
 /// 拖动中：实时吸附（工作区边缘 + 其它挂件/格子边缘，与时钟/格子共用 snap.rs）
 #[tauri::command]
 pub fn pay_widget_drag(app: AppHandle, x: f64, y: f64) {
-    crate::snap::move_snapped(&app, LABEL, x, y, W + GUTTER * 2.0, H + GUTTER * 2.0);
+    let (w, h) = card_size(&crate::workbench::load_settings(&app));
+    crate::snap::move_snapped(&app, LABEL, x, y, w + GUTTER * 2.0, h + GUTTER * 2.0);
 }
 
 /// 拖完落盘（前端读窗口最终位置调用）
@@ -129,6 +141,23 @@ pub fn pay_widget_save_pos(app: AppHandle, x: f64, y: f64) -> Result<(), String>
     s.pay_widget_pos = Some(crate::workbench::PayWidgetPos { x, y });
     crate::workbench::save_settings(&app, &s)?;
     crate::snap::hide_guides(&app);
+    Ok(())
+}
+
+/// 等比缩放结束：落盘尺寸并把位置钳回工作区（卡片完整可见）
+#[tauri::command]
+pub fn pay_widget_save_size(app: AppHandle, w: f64, h: f64, x: f64, y: f64) -> Result<(), String> {
+    let mut s = crate::workbench::load_settings(&app);
+    let w = w.max(MIN_W);
+    let h = h.max(MIN_H);
+    let (nx, ny) = crate::snap::clamp_card_to_work_area(&app, x, y, w, h);
+    s.pay_widget_size = Some(crate::workbench::PayWidgetSize { w, h });
+    s.pay_widget_pos = Some(crate::workbench::PayWidgetPos { x: nx, y: ny });
+    crate::workbench::save_settings(&app, &s)?;
+    if let Some(win) = app.get_webview_window(LABEL) {
+        let _ = win.set_size(tauri::LogicalSize::new(w + GUTTER * 2.0, h + GUTTER * 2.0));
+        let _ = win.set_position(tauri::LogicalPosition::new(nx - GUTTER, ny - GUTTER));
+    }
     Ok(())
 }
 

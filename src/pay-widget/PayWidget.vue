@@ -14,6 +14,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { LogicalSize } from '@tauri-apps/api/dpi'
 import { winListen } from '@/shared/events'
 import { computePay, formatCountdown } from '@/shared/pay'
 import type { WbShift } from '@/shared/pay'
@@ -196,6 +197,84 @@ function onUp(e: PointerEvent) {
     /* 已释放 */
   }
   void savePos()
+}
+
+/* ---------------- 右下角等比缩放（与桌面格子同款） ---------------- */
+const MIN_W = 180
+const MIN_H = 110
+const DEFAULT_W = 300
+const DEFAULT_H = 336
+let resizing = false
+let rsStartX = 0
+let rsStartY = 0
+let rsCardW = DEFAULT_W
+let rsCardH = DEFAULT_H
+let rsAspect = DEFAULT_W / DEFAULT_H
+let lastResizeSend = 0
+
+function onResizeDown(e: PointerEvent) {
+  if (e.button !== 0 || !win) return
+  // 必须同步捕获指针（await 后 e.currentTarget 会变 null）
+  try {
+    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  } catch {
+    /* ignore */
+  }
+  rsStartX = e.screenX
+  rsStartY = e.screenY
+  resizing = true
+  e.preventDefault()
+  e.stopPropagation()
+  const g = gutter()
+  void Promise.all([win.scaleFactor(), win.outerSize()]).then(([s, z]) => {
+    if (!resizing) return
+    const lz = z.toLogical(s)
+    rsCardW = Math.max(MIN_W, lz.width - g * 2)
+    rsCardH = Math.max(MIN_H, lz.height - g * 2)
+    rsAspect = rsCardW / rsCardH
+  })
+}
+
+function onResizeMove(e: PointerEvent) {
+  if (!resizing || !win) return
+  const t = performance.now()
+  if (t - lastResizeSend < 14) return
+  lastResizeSend = t
+  const sx = (rsCardW + (e.screenX - rsStartX)) / rsCardW
+  const sy = (rsCardH + (e.screenY - rsStartY)) / rsCardH
+  const scale = Math.max(0.1, Math.max(sx, sy))
+  const g = gutter()
+  let w = Math.max(MIN_W, rsCardW * scale)
+  let h = Math.max(MIN_H, w / rsAspect)
+  w = Math.max(MIN_W, h * rsAspect)
+  void win.setSize(new LogicalSize(w + g * 2, h + g * 2)).catch((err) => {
+    console.error('[pay-widget] setSize failed', err)
+  })
+}
+
+async function onResizeUp(e: PointerEvent) {
+  if (!resizing) return
+  resizing = false
+  try {
+    ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
+  } catch {
+    /* 已释放 */
+  }
+  // 落盘尺寸 + 位置（Rust 侧钳回工作区并 setSize）
+  try {
+    const s = await win.scaleFactor()
+    const p = (await win.outerPosition()).toLogical(s)
+    const z = (await win.outerSize()).toLogical(s)
+    const g = gutter()
+    await invoke('pay_widget_save_size', {
+      w: z.width - g * 2,
+      h: z.height - g * 2,
+      x: p.x + g,
+      y: p.y + g,
+    })
+  } catch {
+    /* ignore */
+  }
 }
 
 const unlisteners: Array<() => void> = []
@@ -397,5 +476,14 @@ onBeforeUnmount(() => {
         <i class="gitem__bar"><b :style="{ width: `${g.pct * 100}%` }" /></i>
       </div>
     </div>
+    <!-- 右下角等比缩放 -->
+    <div
+      class="pw-grip"
+      title="拖动等比缩放"
+      @pointerdown="onResizeDown"
+      @pointermove="onResizeMove"
+      @pointerup="onResizeUp"
+      @pointercancel="onResizeUp"
+    />
   </div>
 </template>

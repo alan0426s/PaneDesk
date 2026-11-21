@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { LogicalSize } from '@tauri-apps/api/dpi'
 import { winListen } from '@/shared/events'
 import { lunarText } from '@/clock/lunar'
 import { useFileIcons } from '@/shared/file-icon'
@@ -29,8 +30,8 @@ const kind = params.get('kind') ?? 'clock'
 
 /** 无外壳组件（自己画整块卡片，不留 GUTTER 与玻璃底） */
 const FRAMELESS_KINDS = ['weather', 'album']
-/** 固定尺寸组件（尺寸由组件规格决定，不给缩放热区；音浪只能在设置页改尺寸） */
-const FIXED_KINDS = ['weather', 'album', 'wave']
+/** 固定尺寸组件：只有音浪（尺寸在设置页改，不给缩放热区） */
+const FIXED_KINDS = ['wave']
 
 const KIND_LABEL: Record<string, string> = {
   clock: '时钟',
@@ -378,14 +379,12 @@ const waveSim = computed(() => {
 const waveFrame = ref<HTMLIFrameElement>()
 let audioTimer = 0
 
-/** 音浪跟随「系统正在播放的音量」，而不是麦克风；每 60ms 把峰值发给 iframe */
+/** 音浪跟随「系统正在播放的音频」：Rust 常驻线程做 WASAPI 环回 + FFT，
+ *  这里只轮询 32 段真实频谱并转发给 iframe（不碰麦克风、不碰 COM） */
 async function pushAudioLevel() {
   try {
-    const peak = await invoke<number>('audio_peak')
-    waveFrame.value?.contentWindow?.postMessage(
-      { type: 'audio-level', value: Math.max(0, Math.min(1, peak)) },
-      '*',
-    )
+    const bands = await invoke<number[]>('audio_bands')
+    waveFrame.value?.contentWindow?.postMessage({ type: 'audio-bands', values: bands }, '*')
   } catch {
     /* 非 Tauri 环境 */
   }
@@ -602,9 +601,80 @@ function onUp(e: PointerEvent) {
   void saveBounds()
 }
 
-/* ---------------- 缩放（系统原生 se 缩放，结束落盘） ---------------- */
-function startResize() {
-  void invoke('cell_begin_resize', { id: cellId })
+/* ---------------- 等比例缩放（前端拖 grip，松手落盘） ----------------
+ * 系统原生 se 缩放是自由拉伸，会破坏内容比例；改为按初始宽高比等比缩放。
+ * 窗口尺寸 = 卡片尺寸 + 2*gutter（frameless 格子 gutter=0）。
+ */
+const CELL_GUTTER = 14
+const MIN_CARD_W = 180
+const MIN_CARD_H = 110
+let resizing = false
+let rsStartX = 0
+let rsStartY = 0
+let rsCardW = 0
+let rsCardH = 0
+let rsAspect = 1
+let rsScaleFactor = 1
+
+function onResizeDown(e: PointerEvent) {
+  if (e.button !== 0 || !win) return
+  // 关键：setPointerCapture 必须在同步阶段调用。之前写成 async 且在 await 之后
+  // 才调，此时 e.currentTarget 已变 null，捕获抛异常被吞 → pointermove 到不了 grip。
+  try {
+    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  } catch {
+    /* ignore */
+  }
+  rsStartX = e.screenX
+  rsStartY = e.screenY
+  resizing = true
+  e.preventDefault()
+  e.stopPropagation()
+  // 尺寸异步读：拿到前先按视口估算，拿到后覆盖为精确值
+  const g = FRAMELESS_KINDS.includes(kind) ? 0 : CELL_GUTTER
+  rsCardW = Math.max(MIN_CARD_W, window.innerWidth - g * 2)
+  rsCardH = Math.max(MIN_CARD_H, window.innerHeight - g * 2)
+  rsAspect = rsCardW / rsCardH
+  void Promise.all([win.scaleFactor(), win.outerSize()]).then(([s, z]) => {
+    if (!resizing) return
+    rsScaleFactor = s
+    const lz = z.toLogical(s)
+    rsCardW = Math.max(MIN_CARD_W, lz.width - g * 2)
+    rsCardH = Math.max(MIN_CARD_H, lz.height - g * 2)
+    rsAspect = rsCardW / rsCardH
+  })
+}
+
+let lastResizeSend = 0
+function onResizeMove(e: PointerEvent) {
+  if (!resizing || !win) return
+  const t = performance.now()
+  if (t - lastResizeSend < 14) return
+  lastResizeSend = t
+  // 用「往右下拖的位移」相对卡片尺寸算缩放系数，X/Y 取较大的相对变化，跟手且等比
+  const sx = (rsCardW + (e.screenX - rsStartX)) / rsCardW
+  const sy = (rsCardH + (e.screenY - rsStartY)) / rsCardH
+  const scale = Math.max(0.1, Math.max(sx, sy))
+  const g = FRAMELESS_KINDS.includes(kind) ? 0 : CELL_GUTTER
+  let w = Math.max(MIN_CARD_W, rsCardW * scale)
+  let h = Math.max(MIN_CARD_H, w / rsAspect)
+  w = Math.max(MIN_CARD_W, h * rsAspect)
+  // 注意：JS 侧 setSize 需要 capabilities 里的 core:window:allow-set-size，
+  // 缺了会被直接拒绝（表现为拖了没反应），这里把拒绝打出来，别再静默
+  win.setSize(new LogicalSize(w + g * 2, h + g * 2)).catch((err) => {
+    console.error('[cell] setSize failed', err)
+  })
+}
+
+function onResizeUp(e: PointerEvent) {
+  if (!resizing) return
+  resizing = false
+  try {
+    ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
+  } catch {
+    /* 已释放 */
+  }
+  void saveBounds()
 }
 
 let resizeTimer: number | undefined
@@ -766,7 +836,6 @@ onBeforeUnmount(() => {
         </button>
         <button v-if="kind === 'launcher'" class="m-item" @click="toggleExpand">{{ expanded ? '收起' : '展开' }}</button>
         <button v-if="editable" class="m-item" @click="openSettings">编辑</button>
-        <button v-if="!isDefaultCell" class="m-item" @click="startRename">重命名</button>
         <button v-if="kind === 'launcher'" class="m-item" @click="addAnother">新增格子</button>
         <button class="m-item danger" @click="closeCell">关闭格子</button>
       </div>
@@ -881,7 +950,15 @@ onBeforeUnmount(() => {
       <div v-if="dropMsg" class="drop-msg">{{ dropMsg }}</div>
     </div>
 
-    <div v-if="!FIXED_KINDS.includes(kind)" class="grip" title="拖动缩放" @pointerdown.stop.prevent="startResize" />
+    <div
+      v-if="!FIXED_KINDS.includes(kind)"
+      class="grip"
+      title="拖动等比缩放"
+      @pointerdown="onResizeDown"
+      @pointermove="onResizeMove"
+      @pointerup="onResizeUp"
+      @pointercancel="onResizeUp"
+    />
 
     <!-- 磁贴右键菜单：Teleport 到 body，避免被格子的 overflow / 滚动容器裁掉 -->
     <Teleport to="body">

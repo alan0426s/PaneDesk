@@ -80,10 +80,8 @@ body,
   /* 纯黑不透明卡面：没有模糊、没有渐变面，只有一道细描边 + 内高光 */
   background: #000;
   border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 6px 16px rgba(0, 0, 0, 0.34),
-    0 2px 6px rgba(0, 0, 0, 0.22);
+  /* 去掉卡片外阴影（纯黑硬边），GUTTER 只为抗锯齿留余量 */
+  box-shadow: none;
   color: var(--pw-fg);
   font-family: 'Microsoft YaHei UI Light', 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
   overflow: hidden;
@@ -443,6 +441,28 @@ body,
 /* 已完成的不再画满条：一排满格金线像条形码，信息量为零 */
 .gitem.is-done .gitem__bar {
   display: none;
+}
+
+/* 右下角等比缩放热区（与桌面格子同款） */
+.pw-grip {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 18px;
+  height: 18px;
+  z-index: 40;
+  touch-action: none;
+  cursor: nwse-resize;
+  opacity: 0.35;
+  border-bottom-right-radius: calc(26px - 1px);
+  background: repeating-linear-gradient(
+    135deg,
+    var(--pw-fg-3) 0 1.4px,
+    transparent 1.4px 4px
+  );
+}
+.pw-grip:hover {
+  opacity: 0.7;
 }
 
 @media (prefers-reduced-motion: reduce) {

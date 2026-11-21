@@ -24,6 +24,7 @@ mod trashcan;
 mod island;
 mod clipboard;
 mod media;
+mod audio_capture;
 mod messenger;
 mod notify_apps;
 mod taskbar;
@@ -190,6 +191,8 @@ fn main() {
                 })
                 .build(app)?;
 
+            // 音浪频谱：常驻 WASAPI 环回分析线程（COM 只在线程内，命令只读快照）
+            audio_capture::init();
             position_dock(app.handle());
             // dock 右键菜单兜底关闭：dock 是常驻桌面层窗口，**窗口之外的点击
             // 进不了页面**（window pointerdown 收不到），只能靠窗口失焦事件。
@@ -317,6 +320,8 @@ fn main() {
             clipboard::clipboard_clear,
             clipboard::clipboard_save_settings,
             media::audio_peak,
+            audio_capture::audio_bands,
+            audio_capture::audio_snapshot,
             media::media_snapshot,
             media::media_action,
             messenger::messenger_state,
@@ -551,6 +556,7 @@ fn main() {
             pay_widget::pay_widget_open_settings,
             pay_widget::pay_widget_drag,
             pay_widget::pay_widget_save_pos,
+            pay_widget::pay_widget_save_size,
             start_menu::start_apps,
             start_menu::start_pins,
             start_menu::start_launch,

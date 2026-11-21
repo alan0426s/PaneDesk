@@ -34,12 +34,6 @@ pub fn frameless_kind(kind: &str) -> bool {
     matches!(kind, "weather" | "album" | "wave")
 }
 
-/// 固定尺寸：尺寸由组件自己决定（天气按参考稿 252×394，相册按比例预设，
-/// 音浪默认 1066×280、可在设置页改），窗口不可拖拽缩放，也不显示右下角缩放热区。
-pub fn fixed_kind(kind: &str) -> bool {
-    matches!(kind, "weather" | "album" | "wave")
-}
-
 /// 音浪尺寸：data 里存 `w`/`h`（设置页写入），没写时用当前默认 1066×280。
 /// 范围放宽到 320..2400 × 120..800，避免设置页手滑输入把窗口撑爆。
 fn wave_size(data: &str) -> (f64, f64) {
@@ -56,27 +50,9 @@ fn wave_size(data: &str) -> (f64, f64) {
     (1066.0, 280.0)
 }
 
-/// 相册的比例预设 → 可见卡片尺寸（CSS px）
-fn album_size(data: &str) -> (f64, f64) {
-    let ratio = serde_json::from_str::<serde_json::Value>(data)
-        .ok()
-        .and_then(|v| v.get("ratio").and_then(|r| r.as_str()).map(str::to_string))
-        .unwrap_or_else(|| "4:3".into());
-    match ratio.as_str() {
-        "1:1" => (300.0, 300.0),
-        "3:4" => (240.0, 320.0),
-        "16:9" => (360.0, 203.0),
-        "9:16" => (203.0, 360.0),
-        "3:2" => (330.0, 220.0),
-        _ => (320.0, 240.0),
-    }
-}
-
-/// 固定尺寸组件当前应有的尺寸
+/// 固定尺寸组件当前应有的尺寸（只有音浪；天气/相册放开等比缩放后不再强制纠正）
 fn fixed_size(c: &CellConfig) -> Option<(f64, f64)> {
     match c.kind.as_str() {
-        "weather" => Some(default_size("weather")),
-        "album" => Some(album_size(&c.data)),
         "wave" => Some(wave_size(&c.data)),
         _ => None,
     }
@@ -167,7 +143,7 @@ fn default_size(kind: &str) -> (f64, f64) {
         "countdown" => (280.0, 210.0),
         // 天气：参考稿比例加宽（252 卡宽 + 220 场景 + 4 行一周列表，其余滚动）
         "weather" => (252.0, 394.0),
-        // 相册：默认 4:3，比例可在设置里换（见 album_size）
+        // 相册：默认 4:3，比例可在设置里换（RATIO_SIZE → cell_apply_size）
         "album" => (320.0, 240.0),
         // 音浪：六种可视化共用一个固定舞台，默认 = 用户当前在用的尺寸
         "wave" => (1066.0, 280.0),
@@ -248,7 +224,9 @@ fn spawn(app: &AppHandle, c: &CellConfig) -> Result<(), String> {
         .transparent(true)
         .shadow(false)
         .skip_taskbar(true)
-        .resizable(!fixed_kind(&c.kind))
+        // 关掉系统原生边缘缩放：所有格子统一只走前端右下角 grip 等比缩放
+        // （程序化 setSize 对 resizable(false) 仍有效，见 cell_apply_size 注释）
+        .resizable(false)
         .min_inner_size(MIN_W + g * 2.0, MIN_H + g * 2.0)
         .inner_size(win_w, win_h)
         // 桌面层：被普通窗口盖住，但不挡桌面图标层

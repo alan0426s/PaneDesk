@@ -719,6 +719,9 @@ body,
   bottom: 0;
   width: 18px;
   height: 18px;
+  /* 压在内容之上：iframe / 滚动容器不能吃掉命中 */
+  z-index: 40;
+  touch-action: none;
   cursor: nwse-resize;
   opacity: 0.35;
   border-bottom-right-radius: calc(var(--cell-radius) - 1px);

@@ -100,6 +100,9 @@ pub struct WorkbenchSettings {
     /// 收入组件的摆放位置（None = 右上角默认位）
     #[serde(default)]
     pub pay_widget_pos: Option<PayWidgetPos>,
+    /// 收入组件等比缩放后的尺寸（None = 默认 300×336）
+    #[serde(default)]
+    pub pay_widget_size: Option<PayWidgetSize>,
 }
 
 fn default_pay_day() -> u32 {
@@ -120,6 +123,14 @@ fn default_true() -> bool {
 pub struct PayWidgetPos {
     pub x: f64,
     pub y: f64,
+}
+
+/// 桌面收入组件的卡片尺寸（逻辑 px，不含投影留白）
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PayWidgetSize {
+    pub w: f64,
+    pub h: f64,
 }
 
 fn default_shifts() -> Vec<WorkShift> {
@@ -153,6 +164,7 @@ impl Default for WorkbenchSettings {
             todos: Vec::new(),
             show_pay_widget: false,
             pay_widget_pos: None,
+            pay_widget_size: None,
         }
     }
 }

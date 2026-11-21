@@ -277,12 +277,8 @@ async function openConfig(kind: string, _id?: string) {
     message.info('还没有这个组件，先点「放到桌面」')
     return
   }
-  // 只有一个实例就直接进配置：多数情况（尤其时钟 / 工作激励）只有一份，
-  // 再让用户在「实例列表」里点一次纯属多余。
-  if (listCells.value.length === 1) {
-    await openEditor(kind, listCells.value[0].id)
-    return
-  }
+  // 无论几条都弹实例列表：即使只有一条，也让用户在列表里点「编辑 / 隐藏 / 删除」，
+  // 和「再放一个」保持同一处入口，不用记两套操作位置。
   listOpen.value = true
 }
 
