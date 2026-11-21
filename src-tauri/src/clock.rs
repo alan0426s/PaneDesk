@@ -277,34 +277,18 @@ fn save(app: &AppHandle, s: &ClockSettings) -> Result<(), String> {
     Ok(())
 }
 
-fn work_area(app: &AppHandle) -> (f64, f64, f64, f64) {
-    if let Ok(Some(m)) = app.primary_monitor() {
-        let s = m.scale_factor();
-        let p = m.position();
-        let size = m.size();
-        (
-            p.x as f64 / s,
-            p.y as f64 / s,
-            size.width as f64 / s,
-            size.height as f64 / s,
-        )
-    } else {
-        (0.0, 0.0, 1920.0, 1080.0)
-    }
-}
-
 pub fn spawn(app: &AppHandle, s: &ClockSettings) -> Result<(), String> {
     if app.get_webview_window("clock").is_some() {
         return Ok(());
     }
-    let (wa_x, wa_y, wa_w, _wa_h) = work_area(app);
     let (x, y) = if s.x >= 0.0 && s.y >= 0.0 {
         // 历史配置可能把时钟存到屏幕外（拖拽条跟着出界，再也拿不回来），
         // 建窗前先按大卡片尺寸保守钳回工作区；页面上报真实尺寸后再精调。
         crate::snap::clamp_card_to_work_area(app, s.x, s.y, 640.0, 300.0)
     } else {
-        // 默认右上角；新样式卡片约 640px 宽，按新宽度留位置避免跑出屏幕
-        (wa_x + wa_w - 680.0, wa_y + 60.0)
+        // 首次启用：先看桌面其它组件占了哪，找一个不重叠的空位（原来是写死右上角，
+        // 正好压在已经放在那儿的格子上）
+        crate::place_window::place_window(app, 640.0, 300.0)
     };
     WebviewWindowBuilder::new(app, "clock", WebviewUrl::App("clock.html".into()))
         .title("桌面时钟")
@@ -510,15 +494,19 @@ pub fn set_clock_enabled(app: AppHandle, enabled: bool) {
         std::thread::spawn(move || {
             if let Some(w) = app2.get_webview_window("clock") {
                 if !matches!(w.is_visible(), Ok(true)) {
-                    let (wa_x, wa_y, wa_w, _) = work_area(&app2);
-                    let (x, y) = if s2.x >= 0.0 && s2.y >= 0.0 {
-                        let (cw, ch) = w.outer_size().ok().map(|sz| {
+                    let (cw, ch) = w
+                        .outer_size()
+                        .ok()
+                        .map(|sz| {
                             let scale = w.scale_factor().unwrap_or(1.0);
                             (sz.width as f64 / scale, sz.height as f64 / scale)
-                        }).unwrap_or((360.0, 200.0));
+                        })
+                        .unwrap_or((640.0, 300.0));
+                    let (x, y) = if s2.x >= 0.0 && s2.y >= 0.0 {
                         crate::snap::clamp_card_to_work_area(&app2, s2.x, s2.y, cw, ch)
                     } else {
-                        (wa_x + wa_w - 680.0, wa_y + 60.0)
+                        // 首次亮出来：避让桌面上已经占位的组件
+                        crate::place_window::place_window(&app2, cw, ch)
                     };
                     let _ = w.set_position(tauri::LogicalPosition::new(x, y));
                     let _ = w.show();

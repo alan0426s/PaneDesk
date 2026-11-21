@@ -10,6 +10,8 @@ mod clock;
 mod weather;
 mod album;
 mod cells;
+mod place;
+mod place_window;
 mod backdrop;
 mod docktip;
 mod dockmenu;

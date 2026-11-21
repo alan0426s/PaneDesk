@@ -57,8 +57,13 @@ fn fixed_size(c: &CellConfig) -> Option<(f64, f64)> {
         _ => None,
     }
 }
-fn gutter_of(c: &CellConfig) -> f64 {
+pub(crate) fn gutter_of(c: &CellConfig) -> f64 {
     if frameless_kind(&c.kind) { 0.0 } else { GUTTER }
+}
+
+/// 按种类算窗口留白（新建格子时还没有 CellConfig）
+fn gutter_of_kind(kind: &str) -> f64 {
+    if frameless_kind(kind) { 0.0 } else { GUTTER }
 }
 
 /// 已建的 frameless 格子 label（供吸附时判断留白；窗口 label = `cell-<id>`）
@@ -151,7 +156,7 @@ fn default_size(kind: &str) -> (f64, f64) {
     }
 }
 
-fn label(id: &str) -> String {
+pub(crate) fn label(id: &str) -> String {
     format!("cell-{id}")
 }
 
@@ -256,57 +261,10 @@ pub fn load_cells(app: AppHandle) -> Vec<CellConfig> {
     load(&app).cells
 }
 
-/// 避让网格找空位（移植 FullWidget `App.cs::FindFreeSpot`）。
-///
-/// 每个已存在卡片四边外扩 GAP 当作「禁区」，从工作区右上角起、从右往左逐列、
-/// 每列从上往下按 STEP 步进，第一个不与任何禁区相交的位置就是落点；
-/// 整屏都放满则退回工作区正中。坐标域与 CellConfig 一致（可见卡片，不含 GUTTER）。
-fn find_free_spot(
-    file: &CellsFile,
-    w: f64,
-    h: f64,
-    wa_x: f64,
-    wa_y: f64,
-    wa_w: f64,
-    wa_h: f64,
-) -> (f64, f64) {
-    const GAP: f64 = 20.0; // 卡片之间的净间距
-    let taken: Vec<(f64, f64, f64, f64)> = file
-        .cells
-        .iter()
-        .filter(|c| c.visible)
-        .map(|c| (c.x - GAP * 0.5, c.y - GAP * 0.5, c.w + GAP, c.h + GAP))
-        .collect();
-
-    let left = wa_x + GAP;
-    let right = wa_x + wa_w - GAP - w;
-    let top = wa_y + GAP;
-    let bottom = wa_y + wa_h - GAP - h;
-    if right < left || bottom < top {
-        // 工作区放不下这个组件（极小屏 / 超大组件）：居中兜底
-        return (wa_x + (wa_w - w) / 2.0, wa_y + (wa_h - h) / 2.0);
-    }
-
-    // **按整块步长换列/换行**（col = w+GAP、row = h+GAP），而不是每次挪 20px：
-    // 后者会让 x 几乎不动、所有组件沿同一列往下叠 —— 用户看到的「堆一起」。
-    let col_step = w + GAP;
-    let row_step = h + GAP;
-    let mut x = right;
-    while x >= left {
-        let mut y = top;
-        while y <= bottom {
-            let hit = taken.iter().any(|(tx, ty, tw, th)| {
-                x < tx + *tw && x + w > *tx && y < ty + *th && y + h > *ty
-            });
-            if !hit {
-                return (x, y);
-            }
-            y += row_step;
-        }
-        x -= col_step;
-    }
-    // 全满：在已有卡片下面找「拥挤但不完全重叠」的折中位（仍留在工作区里）
-    (right, top)
+/// 找空位：交给 `place` 模块做真碰撞搜索（窗口级避让 + 非格子组件也参与）。
+/// 返回可见卡片左上角。
+fn free_spot(app: &AppHandle, kind: &str, w: f64, h: f64) -> (f64, f64) {
+    crate::place_window::place_card(app, w, h, gutter_of_kind(kind))
 }
 
 /// 新增一个格子。返回新配置（前端立刻能显示），窗口在独立线程里创建。
@@ -314,11 +272,9 @@ fn find_free_spot(
 pub fn add_cell(app: AppHandle, kind: String) -> Result<CellConfig, String> {
     let (w, h) = default_size(&kind);
     let mut file = load(&app);
-    let (wa_x, wa_y, wa_w, wa_h) = work_area(&app);
-    // 避让网格找空位（移植自 FullWidget App.cs::FindFreeSpot）：
-    // 按真实矩形碰撞检测，从右上角起「从右往左逐列、每列从上往下」找第一个空位。
-    // 比原来的 28px 级联强在：不重叠、组件尺寸不同也能排、间距恒定。
-    let (x, y) = find_free_spot(&file, w, h, wa_x, wa_y, wa_w, wa_h);
+    // 先看桌面上真实占了哪些矩形（格子 + 时钟/工作激励/回收站/待办卡/Dock），
+    // 再找一个不重叠的位置；窗口级避让，透明 GUTTER 也算占用。
+    let (x, y) = free_spot(&app, &kind, w, h);
 
     let c = CellConfig {
         id: new_id(),
@@ -716,8 +672,7 @@ pub fn cell_from_group(app: AppHandle, group_id: String) -> Result<String, Strin
         return Ok("shown".into());
     }
     let (w, h) = default_size("launcher");
-    let (wa_x, wa_y, wa_w, wa_h) = work_area(&app);
-    let (x, y) = find_free_spot(&file, w, h, wa_x, wa_y, wa_w, wa_h);
+    let (x, y) = free_spot(&app, "launcher", w, h);
     let cell = CellConfig {
         id: group.id.clone(),
         kind: "launcher".into(),

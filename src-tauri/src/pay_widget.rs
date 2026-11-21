@@ -36,10 +36,9 @@ pub const GUTTER: f64 = 14.0;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// 没存过位置时放屏幕右上角（回收站在左下、Dock 在底部，右上最空）
-fn default_pos(app: &AppHandle, w: f64) -> (f64, f64) {
-    let (wx, wy, ww, _) = crate::cells::work_area(app);
-    (wx + ww - w - 48.0, wy + 84.0)
+/// 没存过位置时找桌面空位（以前写死右上角，会压在已经放在那儿的格子上）
+fn default_pos(app: &AppHandle, w: f64, h: f64) -> (f64, f64) {
+    crate::place_window::place_card(app, w, h, GUTTER)
 }
 
 fn spawn(app: &AppHandle) -> Result<(), String> {
@@ -53,7 +52,7 @@ fn spawn(app: &AppHandle) -> Result<(), String> {
     let (w, h) = card_size(&s);
     let (mut x, mut y) = match s.pay_widget_pos {
         Some(p) => (p.x, p.y),
-        None => default_pos(app, w),
+        None => default_pos(app, w, h),
     };
     // 卡片尺寸变过之后，旧位置可能把右下角顶出工作区，
     // 那部分就再也拖不回来了 —— 建窗时先夹一次
