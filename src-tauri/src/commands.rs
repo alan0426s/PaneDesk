@@ -1235,6 +1235,20 @@ pub fn open_calculator() -> Result<(), String> {
     shell_open("calc.exe", None)
 }
 
+/// 打开「此电脑」（Dock 的内置磁贴，与开始 / 桌面整理 / 计算器同一套固定入口）。
+///
+/// 走 `explorer.exe shell:MyComputerFolder`：和回收站 `shell:RecycleBinFolder`
+/// 同一种做法，比 ShellExecuteW("shell:...") 更稳（后者在部分机器上会被
+/// 默认浏览器/资源管理器关联抢走）。
+#[tauri::command]
+pub fn open_this_pc() -> Result<(), String> {
+    std::process::Command::new("explorer")
+        .arg("shell:MyComputerFolder")
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("打开此电脑失败：{e}"))
+}
+
 /// 录制快捷键期间临时停用全局快捷键，避免录制时按到旧键把面板弹出来抢焦点。
 #[tauri::command]
 pub fn suspend_launcher_shortcut(app: AppHandle, suspended: bool) -> Result<(), String> {

@@ -17,6 +17,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const LABEL: &str = "trash";
@@ -414,6 +415,37 @@ pub fn trash_open_bin() -> Result<(), String> {
         .map_err(|e| format!("打开回收站失败：{e}"))
 }
 
+/// 回收站右键菜单（原生菜单，和时钟「关闭格子」同一套）：
+/// 打开回收站 / 清空回收站。清空走**系统自己的确认框**，不在这里再画一个。
+#[tauri::command]
+pub fn trash_context_menu(app: AppHandle) {
+    let Some(webview) = app.get_webview_window(LABEL) else {
+        return;
+    };
+    let Ok(open) = MenuItem::with_id(&app, "trash-open", "打开回收站", true, None::<&str>) else {
+        return;
+    };
+    let Ok(empty) = MenuItem::with_id(&app, "trash-empty", "清空回收站…", true, None::<&str>) else {
+        return;
+    };
+    let Ok(menu) = Menu::with_items(&app, &[&open, &empty]) else {
+        return;
+    };
+    if let Err(e) = webview.popup_menu(&menu) {
+        eprintln!("[trash] menu popup failed: {e}");
+    }
+}
+
+/// 真正清空回收站。**必须在后台线程里调**：`SHEmptyRecycleBinW(flags = 0)`
+/// 会弹系统确认框 + 进度条并自跑消息循环，占着主线程会把整个 UI 卡住。
+pub fn empty_bin_blocking() {
+    // S_OK(0) = 已清空；S_FALSE(1) = 用户在确认框点了「否」；负数 = 出错
+    let hr = unsafe { SHEmptyRecycleBinW(0, std::ptr::null(), 0) };
+    if hr < 0 {
+        eprintln!("[trash] SHEmptyRecycleBinW failed: 0x{hr:08X}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 移入回收站（SHFileOperationW + FOF_ALLOWUNDO）
 // ---------------------------------------------------------------------------
@@ -433,6 +465,9 @@ struct ShFileOpStructW {
 #[link(name = "shell32")]
 extern "system" {
     fn SHFileOperationW(op: *mut ShFileOpStructW) -> i32;
+    /// 清空回收站。`flags = 0` 时**由系统自己弹确认框 + 进度条**，
+    /// 用户在系统对话框点「是」才真的清空（不要加 SHERB_NOCONFIRMATION）。
+    fn SHEmptyRecycleBinW(hwnd: isize, root: *const u16, flags: u32) -> i32;
 }
 
 const FO_DELETE: u32 = 0x0003;

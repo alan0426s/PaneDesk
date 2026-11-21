@@ -14,6 +14,7 @@ import {
 } from '@/shared/dock-config'
 import { useFileIcons } from '@/shared/file-icon'
 import { winListen } from '@/shared/events'
+import { iconThemeVars } from './dock-icon-theme'
 import {
   compute,
   requiredLength,
@@ -766,6 +767,8 @@ async function openTile(i: number) {
       })
     } else if (t.kind === 'calculator') {
       await invoke('open_calculator')
+    } else if (t.kind === 'thispc') {
+      await invoke('open_this_pc')
     } else if (t.kind === 'launcher') {
       await invoke('toggle_launcher')
     } else if (t.kind === 'desktopicons') {
@@ -1538,7 +1541,11 @@ onUnmounted(() => {
       }"
       :radius="panelRadius"
       :tint="glassTint"
-      :style="{ '--dock-vpad': vPad + 'px', '--dock-glass': isVertical ? vGlass + '%' : '94%' }"
+      :style="{
+        '--dock-vpad': vPad + 'px',
+        '--dock-glass': isVertical ? vGlass + '%' : '94%',
+        ...iconThemeVars(s.iconTheme),
+      }"
       variant="dark"
     >
       <!-- 顶部拖拽带：按住它可以把整个 Dock 拖到桌面任意位置。
@@ -1614,13 +1621,14 @@ onUnmounted(() => {
               <circle cx="30" cy="30" r="3" fill="currentColor" />
             </svg>
           </div>
-          <div v-else-if="t.kind === 'thispc'" class="tile-fixed">
-            <svg viewBox="0 0 48 48">
+          <div v-else-if="t.kind === 'thispc'" class="dock-glass">
+            <svg viewBox="0 0 48 48" fill="none">
               <path
-                d="M6,6 H42 Q45,6 45,9 V29 Q45,32 42,32 H6 Q3,32 3,29 V9 Q3,6 6,6 Z M24,32 V39 M15,40 H33"
-                fill="none" stroke="currentColor" stroke-width="3.5"
-                stroke-linejoin="round" stroke-linecap="round"
+                d="M6,7 H42 Q45,7 45,10 V29 Q45,32 42,32 H6 Q3,32 3,29 V10 Q3,7 6,7 Z"
+                stroke="currentColor" stroke-width="3.2" stroke-linejoin="round"
               />
+              <path d="M24,32 V39 M15,40 H33" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" />
+              <path d="M11,14 H18 V20 H11 Z M11,24 H18 V28 H11 Z" stroke="currentColor" stroke-width="2.4" />
             </svg>
           </div>
           <div v-else-if="t.kind === 'desktopicons'" class="tile-fixed">

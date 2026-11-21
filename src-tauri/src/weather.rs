@@ -17,7 +17,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 const BASE: &str = "https://www.nmc.cn";
@@ -467,6 +467,12 @@ pub fn weather_regions(app: AppHandle) -> WeatherStore {
     s
 }
 
+/// 地区列表变化后广播一份最新 store：灵动岛 / 天气挂件开着时要立刻跟着变
+/// （配置页加删地区只写 weather.json，不发事件的话岛上得切页才刷新）。
+fn broadcast(app: &AppHandle, s: &WeatherStore) {
+    let _ = app.emit("weather-regions-changed", s.clone());
+}
+
 #[tauri::command]
 pub fn weather_add_region(app: AppHandle, region: Region) -> Result<WeatherStore, String> {
     if region.station.trim().is_empty() || region.city.trim().is_empty() {
@@ -481,6 +487,7 @@ pub fn weather_add_region(app: AppHandle, region: Region) -> Result<WeatherStore
     }
     s.regions.push(region);
     save_store(&app, &s)?;
+    broadcast(&app, &s);
     Ok(s)
 }
 
@@ -492,6 +499,7 @@ pub fn weather_remove_region(app: AppHandle, station: String) -> Result<WeatherS
         s.active = 0;
     }
     save_store(&app, &s)?;
+    broadcast(&app, &s);
     Ok(s)
 }
 

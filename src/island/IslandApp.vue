@@ -920,6 +920,16 @@ onMounted(async () => {
     )
     // 桌面随记面板 / 设置页增删改都会全局广播这条
     unlisteners.push(await winListen('memo-notes-changed', () => void loadMemos()))
+    // 设置页加/删天气地区 → 立刻同步（不用等切到天气页才刷新）
+    unlisteners.push(
+      await winListen<{ regions: WRegion[]; active: number }>('weather-regions-changed', (e) => {
+        const s = e.payload
+        if (!s) return
+        wRegions.value = s.regions ?? []
+        wActive.value = s.active ?? 0
+        if (page.value === 'weather') void loadWeather()
+      }),
+    )
     unlisteners.push(await winListen('island-mode', (e) => applyMode(String(e.payload))))
     unlisteners.push(
       await winListen('island-visibility', (e) => {

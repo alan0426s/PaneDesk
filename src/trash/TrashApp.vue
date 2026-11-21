@@ -65,6 +65,13 @@ function openBin() {
   void invoke('trash_open_bin').catch((e) => announce('err', String(e)))
 }
 
+/** 右键：弹原生菜单（打开回收站 / 清空回收站）。清空的确认框由系统自己弹。 */
+function onMenu(e: MouseEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+  void invoke('trash_context_menu').catch(() => {})
+}
+
 /** 拖动控件：第一次按住把手时才挂 onMoved，避免启动定位被当成拖动 */
 async function savePosition() {
   try {
@@ -148,7 +155,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="trash-wrap" :style="{ '--trash-size': size + 'px' }">
+  <div class="trash-wrap" :style="{ '--trash-size': size + 'px' }" @contextmenu.prevent="onMenu">
     <div class="trash-grip" data-tauri-drag-region title="拖动回收站" @pointerdown="onGripDown" />
     <button
       type="button"

@@ -11,13 +11,13 @@ export type Tile =
   | { kind: 'web'; name: string; target: string; browser?: string }
 
 /**
- * Dock 栏左侧的三个**内置图标**：开始 / 桌面整理 / 计算器。
+ * Dock 栏左侧的**内置图标**：开始 / 桌面整理 / 此电脑 / 计算器。
  *
  * 它们和其它磁贴放在同一个 `tiles` 数组里（所以可以靠拖动调顺序），
  * 但规则不同：**只能隐藏，不能删除**（删除后没有入口再加回来）。
  * 具体见 `UNDELETABLE_TILE_KINDS` / `settings.hiddenFixed`。
  */
-export const FIXED_TILE_KINDS = ['start', 'launcher', 'calculator'] as const
+export const FIXED_TILE_KINDS = ['start', 'launcher', 'thispc', 'calculator'] as const
 
 export type FixedTileKind = (typeof FIXED_TILE_KINDS)[number]
 
@@ -25,6 +25,7 @@ export type FixedTileKind = (typeof FIXED_TILE_KINDS)[number]
 export const FIXED_TILE_LABELS: Record<FixedTileKind, string> = {
   start: '开始',
   launcher: '桌面整理',
+  thispc: '此电脑',
   calculator: '计算器',
 }
 
@@ -194,6 +195,12 @@ export interface DockSettings {
   verticalGlass?: number
   /** 竖向 Dock 的玻璃卡圆角（CSS px，默认 18；横向用 dockRadius） */
   verticalRadius?: number
+  /**
+   * 内置图标（开始 / 桌面整理 / 此电脑 / 计算器）的玻璃底主题 id。
+   * 主题定义在前端 `src/dock/dock-icon-theme.ts`，目前只有 `aurora`。
+   * **字段必须在类型里声明**，否则设置页保存时会被丢掉。
+   */
+  iconTheme?: string
   /** edge 模式：Dock 距工作区底边的距离（CSS px） */
   bottomOffset?: number
   /** 拖拽模式下让 Dock 置顶（盖在其他窗口上）；触底滑出模式天生置顶 */
@@ -263,6 +270,7 @@ export const DEFAULT_DOCK_CONFIG: DockConfig = {
     iconSize: 48, peak: 1.6, spacing: 12, glassTransparency: 84,
     showRunningApps: true, dockHeight: 0, clockColor: '#ffffff',
     mode: 'drag', dockSide: 'bottom', verticalPad: 4, verticalGlass: 86, verticalRadius: 18,
+    iconTheme: 'aurora',
     bottomOffset: 12, dockAlwaysOnTop: false, edgeHideDelayMs: 500,
     dockMultiScreen: false, hiddenFixed: [], showBadges: false, dockEnabled: true, dockRadius: 22,
   },

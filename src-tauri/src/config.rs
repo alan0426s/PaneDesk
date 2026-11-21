@@ -73,6 +73,10 @@ pub struct DockSettings {
     /// 竖向 Dock 的玻璃卡圆角（CSS px；横向用 `dockRadius`）
     #[serde(default = "default_vertical_radius")]
     pub vertical_radius: f64,
+    /// 内置图标（开始 / 桌面整理 / 此电脑 / 计算器 / 托盘…）的玻璃底主题 id。
+    /// 配色、阴影、彩虹描边都在前端 `dock-icon-theme.ts` 里定义，这里只存选择。
+    #[serde(default = "default_icon_theme")]
+    pub icon_theme: String,
     /// edge 模式：Dock 距工作区底边的距离（CSS px），设置页可调
     #[serde(default = "default_bottom_offset")]
     pub bottom_offset: f64,
@@ -143,6 +147,11 @@ fn default_vertical_radius() -> f64 {
     18.0
 }
 
+/// 内置图标的玻璃底主题 id（目前只有 `aurora`，见前端 dock-icon-theme.ts）
+fn default_icon_theme() -> String {
+    "aurora".to_string()
+}
+
 fn default_bottom_offset() -> f64 {
     12.0
 }
@@ -168,6 +177,7 @@ impl Default for DockSettings {
             vertical_pad: default_vertical_pad(),
             vertical_glass: default_vertical_glass(),
             vertical_radius: default_vertical_radius(),
+            icon_theme: default_icon_theme(),
             bottom_offset: default_bottom_offset(),
             dock_always_on_top: false,
             edge_hide_delay_ms: default_edge_hide_delay(),
@@ -291,23 +301,24 @@ pub fn config_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String>
     Ok(dir.join("dock.config.json"))
 }
 
-/// 三个内置固定图标（顺序即默认顺序）。前端 `FIXED_TILE_KINDS` 必须与之同步。
-pub const FIXED_TILE_KINDS: [&str; 3] = ["start", "launcher", "calculator"];
+/// 四个内置固定图标（顺序即默认顺序）。前端 `FIXED_TILE_KINDS` 必须与之同步。
+pub const FIXED_TILE_KINDS: [&str; 4] = ["start", "launcher", "thispc", "calculator"];
 
-/// 保证「开始 / 桌面整理 / 计算器」三个内置磁贴存在且排在最前面。
+/// 保证「开始 / 桌面整理 / 此电脑 / 计算器」四个内置磁贴存在且排在最前面。
 ///
 /// 幂等：已经在位时什么都不改（用户拖出来的自定义顺序得以保留）。
 fn ensure_fixed_tiles(tiles: &mut Vec<Tile>) {
-    let has = |tiles: &Vec<Tile>, kind: &str| {
-        tiles.iter().any(|t| match (kind, t) {
-            ("start", Tile::Start) => true,
-            ("launcher", Tile::Launcher) => true,
-            ("calculator", Tile::Calculator) => true,
-            _ => false,
-        })
+    let is_kind = |t: &Tile, kind: &str| match (kind, t) {
+        ("start", Tile::Start) => true,
+        ("launcher", Tile::Launcher) => true,
+        ("thispc", Tile::ThisPc) => true,
+        ("calculator", Tile::Calculator) => true,
+        _ => false,
     };
+    let has = |tiles: &Vec<Tile>, kind: &str| tiles.iter().any(|t| is_kind(t, kind));
     let make = |kind: &str| match kind {
         "start" => Tile::Start,
+        "thispc" => Tile::ThisPc,
         "calculator" => Tile::Calculator,
         _ => Tile::Launcher,
     };
@@ -319,14 +330,7 @@ fn ensure_fixed_tiles(tiles: &mut Vec<Tile>) {
         let at = FIXED_TILE_KINDS[..i]
             .iter()
             .rev()
-            .find_map(|k| {
-                tiles.iter().position(|t| match (k, t) {
-                    (&"start", Tile::Start) => true,
-                    (&"launcher", Tile::Launcher) => true,
-                    (&"calculator", Tile::Calculator) => true,
-                    _ => false,
-                })
-            })
+            .find_map(|k| tiles.iter().position(|t| is_kind(t, k)))
             .map(|p| p + 1)
             .unwrap_or(0);
         tiles.insert(at.min(tiles.len()), make(kind));
@@ -336,7 +340,7 @@ fn ensure_fixed_tiles(tiles: &mut Vec<Tile>) {
     let mut rest: Vec<Tile> = Vec::new();
     for t in tiles.drain(..) {
         match t {
-            Tile::Start | Tile::Launcher | Tile::Calculator => fixed.push(t),
+            Tile::Start | Tile::Launcher | Tile::ThisPc | Tile::Calculator => fixed.push(t),
             other => rest.push(other),
         }
     }
@@ -357,9 +361,9 @@ pub fn load(app: &tauri::AppHandle) -> Result<DockConfig, String> {
     } else {
         DockConfig::default()
     };
-    // 迁移：固定磁贴只保留「桌面整理」入口，且置于最前
-    cfg.tiles
-        .retain(|t| !matches!(t, Tile::ThisPc | Tile::DesktopIcons));
+    // 迁移：「此电脑」现在是内置固定磁贴（由 ensure_fixed_tiles 补齐），
+    // 老的普通「切换桌面图标」磁贴不再需要，直接丢掉。
+    cfg.tiles.retain(|t| !matches!(t, Tile::DesktopIcons));
     if !cfg.tiles.iter().any(|t| matches!(t, Tile::Launcher)) {
         cfg.tiles.insert(0, Tile::Launcher);
     }

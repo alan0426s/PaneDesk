@@ -14,6 +14,7 @@ import {
   tileIdentity,
 } from '@/shared/dock-config'
 import { useFileIcons } from '@/shared/file-icon'
+import { ICON_THEME_OPTIONS } from '@/dock/dock-icon-theme'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
 import SortableTiles from '@/components/settings/SortableTiles.vue'
@@ -503,6 +504,18 @@ function removeTile(i: number) {
         </SettingsRow>
 
         <SettingsRow
+          title="图标主题"
+          subtitle="内置图标（开始 / 桌面整理 / 此电脑 / 计算器）那块玻璃底的配色、阴影与彩虹描边。目前只有一套，后续主题会出现在这里"
+        >
+          <a-select
+            :value="styleDraft.iconTheme || 'aurora'"
+            :options="ICON_THEME_OPTIONS"
+            style="width: 160px"
+            @change="(v: string) => (styleDraft.iconTheme = v)"
+          />
+        </SettingsRow>
+
+        <SettingsRow
           title="竖向面板内边距"
           subtitle="只在 Dock 停靠左侧 / 右侧时生效：面板边框的厚度，越小越紧凑（默认 4px）"
         >
@@ -588,7 +601,7 @@ function removeTile(i: number) {
 
       <SettingsSection
         title="内置图标"
-        desc="Dock 左侧的三个固定图标：开始 / 桌面整理 / 计算器。顺序可调（也能直接在 Dock 上拖动），只能隐藏不能删除。"
+        desc="Dock 左侧的四个固定图标：开始 / 桌面整理 / 此电脑 / 计算器。顺序可调（也能直接在 Dock 上拖动），只能隐藏不能删除。"
       >
         <SettingsRow
           v-for="(t, k) in fixedTiles"

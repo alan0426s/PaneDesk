@@ -150,10 +150,18 @@ fn main() {
         )
         // 原生对话框：导出配置时弹「另存为」让用户选保存位置
         .plugin(tauri_plugin_dialog::init())
-        // 时钟右键菜单只有一项：关闭格子（关掉时钟挂件）
+        // 原生菜单事件：时钟右键「关闭格子」/ 回收站右键（打开、清空）
         .on_menu_event(|app, event| {
-            if event.id().as_ref() == "clock-close" {
-                clock::set_clock_enabled(app.clone(), false);
+            match event.id().as_ref() {
+                "clock-close" => clock::set_clock_enabled(app.clone(), false),
+                "trash-open" => {
+                    let _ = trashcan::trash_open_bin();
+                }
+                // 清空回收站会弹系统确认框并自跑消息循环，必须离开主线程
+                "trash-empty" => {
+                    std::thread::spawn(trashcan::empty_bin_blocking);
+                }
+                _ => {}
             }
         })
         .setup(|app| {
@@ -305,6 +313,7 @@ fn main() {
             trashcan::trash_preview,
             trashcan::trash_set_size,
             trashcan::trash_open_bin,
+            trashcan::trash_context_menu,
             trashcan::trash_delete,
             island::load_island_settings,
             island::island_hidden,
@@ -543,6 +552,7 @@ fn main() {
             commands::load_calculator_shortcut,
             commands::calculator_shortcut_active,
             commands::open_calculator,
+            commands::open_this_pc,
             tunnel::tunnel_share_start,
             tunnel::tunnel_share_stop,
             tunnel::tunnel_allow_port,
