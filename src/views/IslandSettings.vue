@@ -48,6 +48,7 @@ interface WechatState {
 interface MessengerState {
   notifications: NotifyState
   wechat: WechatState
+  wechatShow: boolean
 }
 
 interface NotifyApp {
@@ -133,6 +134,15 @@ async function onWechatEnabled(v: boolean) {
   try {
     await invoke('set_wechat_enabled', { enabled: v })
     messenger.value.wechat.enabled = v
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
+async function onWechatShow(v: boolean) {
+  try {
+    await invoke('set_wechat_show', { enabled: v })
+    messenger.value.wechatShow = v
   } catch (e) {
     message.error(String(e))
   }
@@ -403,6 +413,7 @@ onMounted(async () => {
     /* 非 Tauri 环境 */
   }
 })
+
 onUnmounted(() => {
   window.clearTimeout(appTimer)
   window.clearTimeout(clipTimer)
@@ -605,6 +616,16 @@ onUnmounted(() => {
       />
     </SettingsRow>
 
+    <SettingsRow
+      title="展示微信消息"
+      subtitle="开启时收到提醒弹出横幅并显示应用名「微信」；关闭时不弹出，只留一行「内容已隐藏」提示（抓取仍在后台运行）"
+    >
+      <a-switch
+        :checked="messenger.wechatShow"
+        @change="(v: boolean) => onWechatShow(v as boolean)"
+      />
+    </SettingsRow>
+
     <SettingsRow title="清空通知" subtitle="只清空灵动岛里的列表，不影响系统通知中心">
       <a-button size="small" danger :disabled="!notifyCount" @click="clearQqMessages">清空</a-button>
     </SettingsRow>
@@ -727,6 +748,7 @@ onUnmounted(() => {
       subtitle="先选省份和城市，再点「添加」；不添加的话岛上天气页会显示一个「去设置里添加」的按钮"
     />
   </SettingsSection>
+
 </template>
 
 <style scoped>

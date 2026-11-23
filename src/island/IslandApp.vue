@@ -11,6 +11,11 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { winListen } from '@/shared/events'
+import qqIcon from '@/assets/brands/qq.png'
+import wechatIcon from '@/assets/brands/wechat.png'
+import notifyIcon from '@/assets/brands/notify.svg'
+import { iconThemeVars } from '@/dock/dock-icon-theme'
+import { repeatLabel } from '@/workbench/use-workbench'
 import type { WbSettings, WbTodo } from '@/workbench/use-workbench'
 
 interface IslandSettings {
@@ -43,9 +48,27 @@ interface MediaSnapshot {
   available: boolean
   title: string
   artist: string
+  album: string
   app: string
   playing: boolean
+  /** 进度（秒，已按采样时刻外推） */
+  position: number
+  duration: number
+  /** 采样时刻 Unix ms，前端据此本地推进 */
+  sampledAt: number
+  /** 封面 data URL */
+  artwork: string
+  volume: number | null
   peak: number
+}
+interface LyricLine {
+  t: number
+  text: string
+}
+interface Lyrics {
+  lines: LyricLine[]
+  synced: boolean
+  source: string
 }
 
 const cfg = ref<IslandSettings>({
@@ -62,7 +85,83 @@ const cfg = ref<IslandSettings>({
 const hidden = ref(true)
 const ready = ref(false)
 const expanded = ref(false)
-const page = ref<'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather'>('todo')
+const page = ref<'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' | 'focus' | 'water'>('todo')
+
+/**
+ * 右侧竖排两颗 40px 主题球：顶部胶囊条放不下的 tab（专注 / 喝水）。
+ * 点球 = 切页（内容仍然渲染在主岛面板里），再点一次回到上一个页。
+ */
+type RailPage = 'focus' | 'water'
+const RAIL: Array<{ id: RailPage; label: string }> = [
+  { id: 'focus', label: '专注' },
+  { id: 'water', label: '喝水' },
+]
+const railVars = iconThemeVars('aurora')
+/** 右侧球栏只在这两个页时算「激活」 */
+const railActive = computed<RailPage | null>(() =>
+  page.value === 'focus' || page.value === 'water' ? page.value : null,
+)
+/** 从普通页点进球栏时记住来路，再点同一颗球回退 */
+let railBack: 'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' = 'todo'
+function pickRail(id: RailPage) {
+  if (page.value === id) {
+    page.value = railBack
+    return
+  }
+  if (page.value !== 'focus' && page.value !== 'water') railBack = page.value
+  page.value = id
+}
+
+/** 40px 小球放不下文字，用一枚小圆点表示「这颗球有在跑 / 有数据」 */
+function railDot(id: RailPage) {
+  if (id === 'focus') return fw.value.pomo.running
+  if (id === 'water') return fw.value.water.drunk > 0
+  return false
+}
+
+/* ---------------- 专注 + 喝水 ---------------- */
+interface Pomo {
+  phase: 'focus' | 'rest'
+  remaining: number
+  running: boolean
+}
+interface Water {
+  date: string
+  drunk: number
+  goal: number
+  serving: number
+  interval: number
+  startHour: number
+  endHour: number
+  remind: boolean
+}
+interface FocusWaterState {
+  pomo: Pomo
+  water: Water
+}
+const fw = ref<FocusWaterState>({
+  pomo: { phase: 'focus', remaining: 1500, running: false },
+  water: { date: '', drunk: 0, goal: 2000, serving: 250, interval: 45, startHour: 9, endHour: 22, remind: true },
+})
+async function loadFocusWater() {
+  try { fw.value = await invoke<FocusWaterState>('focus_water_state') } catch { /* 非 Tauri */ }
+}
+async function fwCmd(cmd: string) {
+  try { fw.value = await invoke<FocusWaterState>(cmd) } catch { /* 忽略 */ }
+}
+async function togglePhase() {
+  try {
+    fw.value = await invoke<FocusWaterState>('focus_set_phase', {
+      phase: fw.value.pomo.phase === 'focus' ? 'rest' : 'focus',
+    })
+  } catch { /* 忽略 */ }
+}
+/** 专注剩余秒数（前端 1s 本地推进，和 Rust 状态对齐时以 fw 为准） */
+const focusLeft = ref(0)
+let focusTimer = 0
+watch(() => [fw.value.pomo.remaining, fw.value.pomo.running] as const, ([rem]) => { focusLeft.value = Math.ceil(rem) }, { immediate: true })
+const fmtMin = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+const waterPct = computed(() => Math.min(100, Math.round((fw.value.water.drunk / Math.max(1, fw.value.water.goal)) * 100)))
 
 /* ---------------- 待办（工作台同一份） ---------------- */
 const todos = ref<WbTodo[]>([])
@@ -73,12 +172,24 @@ const todayKey = (() => {
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 })()
+/** 周一=0 … 周日=6，和 Rust `local_time()` 的位掩码一致 */
+const todayWeekday = (() => (new Date().getDay() + 6) % 7)()
+/** 今天是否要执行（岛仔 model.rs::scheduled_on） */
+function scheduledToday(t: WbTodo): boolean {
+  const r = t.repeat ?? 0
+  return r === 0 ? !(t.date && t.date !== todayKey) : (r & (1 << todayWeekday)) !== 0
+}
+/** 今天是否算完成（岛仔 model.rs::done_for：重复待办按 doneOn==今天，次日自动重置） */
+function doneToday(t: WbTodo): boolean {
+  return (t.repeat ?? 0) === 0 ? t.done : t.doneOn === todayKey
+}
 const todayTodos = computed(() =>
   todos.value
-    .filter((t) => (t.date || todayKey) === todayKey)
-    .sort((a, b) => Number(a.done) - Number(b.done) || a.time.localeCompare(b.time)),
+    .filter(scheduledToday)
+    .sort((a, b) => Number(doneToday(a)) - Number(doneToday(b)) || a.time.localeCompare(b.time)),
 )
-const draft = ref('')
+const repeatDraft = ref(0)
+const REPEAT_CYCLE = [0, 0b1111111, 0b0011111, 0b1100000, 0b1010101, 0b0101010]
 
 async function loadTodos() {
   try {
@@ -99,29 +210,50 @@ async function applyTodos(p: Promise<WbTodo[]>) {
   }
 }
 
-function onEnter(e: KeyboardEvent) {
-  // 中文输入法确认候选词的那次 Enter 不算提交
-  if (e.isComposing) return
-  addTodo()
+function toggleTodo(t: WbTodo) {
+  void applyTodos(invoke<WbTodo[]>('todo_toggle', { id: t.id }))
 }
 
-function addTodo() {
-  const text = draft.value.trim()
-  if (!text) return
-  const d = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  draft.value = ''
+/** 点闹钟按钮：循环切换重复规则（岛仔 7 个星期 chip 的紧凑版） */
+function cycleRepeat(t: WbTodo) {
+  const cur = t.repeat ?? 0
+  const idx = REPEAT_CYCLE.indexOf(cur)
+  const next = REPEAT_CYCLE[(idx + 1) % REPEAT_CYCLE.length]
+  const hhmm = (t.due ?? '').split(' ').pop() ?? ''
   void applyTodos(
-    invoke<WbTodo[]>('todo_add', {
-      date: todayKey,
-      text,
-      time: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+    invoke<WbTodo[]>('todo_set_reminder', {
+      id: t.id,
+      due: hhmm ? (next ? hhmm : `${todayKey} ${hhmm}`) : '',
+      repeat: next,
     }),
   )
 }
 
-function toggleTodo(t: WbTodo) {
-  void applyTodos(invoke<WbTodo[]>(`todo_toggle`, { id: t.id }))
+/** 专注/喝水/待办到点：统一用岛的横幅提示（4.5s 自动收起） */
+function notifyOnce(text: string) {
+  showBanner({
+    id: `fw-${Date.now()}`,
+    aumid: '',
+    app: 'PaneDesk',
+    icon: '',
+    title: text,
+    body: '',
+    createdAt: Date.now(),
+  })
+}
+
+/** 到点提醒：弹横幅；点横幅再跳到待办页（不再强制展开打断用户） */
+function onTodoDue(payload: unknown) {
+  const text = String(payload ?? '').trim()
+  showBanner({
+    id: `todo:${Date.now()}`,
+    aumid: '',
+    app: '待办提醒',
+    icon: '',
+    title: text || '有一条待办到点了',
+    body: '点击查看今天的待办',
+    createdAt: Date.now(),
+  })
 }
 
 function removeTodo(t: WbTodo) {
@@ -181,9 +313,14 @@ function memoPreview(n: MemoNote) {
   return plainMemo(n.content) || '空白随记'
 }
 
-/** 同一时刻只有一条在编辑，优先用缓存节点（v-for 里的 template ref 会变数组） */
+/** 同一时刻只有一条在编辑。缓存节点必须在 DOM 里才有效：从 A 切到 B 时
+ *  Vue 已卸载 A 的编辑器，旧节点 isConnected=false，必须重新查询，否则会把
+ *  B 的内容写进已脱离文档的 A 节点，表现为「点开 B 是空白」。 */
 function memoEditorEl(): HTMLElement | null {
-  return memoEditorNode ?? document.querySelector<HTMLElement>('.memo-editor')
+  if (memoEditorNode?.isConnected) return memoEditorNode
+  const fresh = document.querySelector<HTMLElement>('.memo-editor')
+  memoEditorNode = fresh
+  return fresh
 }
 
 async function flushMemo() {
@@ -210,11 +347,13 @@ function onMemoInput() {
 
 async function startMemoEdit(n: MemoNote) {
   await flushMemo()
+  // 关键：换编辑对象前先丢掉旧节点缓存，否则 nextTick 后 memoEditorEl() 会拿到
+  // 已卸载的 A 节点（isConnected 保护兜底），B 的编辑器就一直是空的。
+  memoEditorNode = null
   memoEditingId.value = n.id
   await nextTick()
   const el = memoEditorEl()
   if (!el) return
-  memoEditorNode = el
   el.innerHTML = n.content
   el.focus()
   const sel = window.getSelection()
@@ -387,27 +526,177 @@ const media = ref<MediaSnapshot>({
   available: false,
   title: '',
   artist: '',
+  album: '',
   app: '',
   playing: false,
+  position: 0,
+  duration: 0,
+  sampledAt: 0,
+  artwork: '',
+  volume: null,
   peak: 0,
 })
 let mediaTimer = 0
+/** 当前曲目标识，变了就重新拉歌词 */
+let lyricKey = ''
+const lyrics = ref<Lyrics>({ lines: [], synced: false, source: '' })
+const lyricLoading = ref(false)
+/** 前端本地推进的进度（250ms tick），避免整窗 250ms 重绘 */
+const playPos = ref(0)
+let lyricTick = 0
+
+/** 取歌词（Rust 三源查询 + 本机缓存，同步歌） */
+async function loadLyrics() {
+  const key = `${media.value.title}|${media.value.artist}`
+  if (!media.value.available || !media.value.title || key === lyricKey) return
+  lyricKey = key
+  lyricLoading.value = true
+  try {
+    lyrics.value = await invoke<Lyrics>('lyric_fetch', {
+      title: media.value.title,
+      artist: media.value.artist,
+      duration: media.value.duration,
+      prefer: /qq/i.test(media.value.app) ? 'qq' : 'netease',
+    })
+  } catch {
+    lyrics.value = { lines: [], synced: false, source: '' }
+  } finally {
+    lyricLoading.value = false
+  }
+}
+
+/* ---- 跳转静默期（照岛仔 music_seek_ui / music_seek_quiet_until） ----
+ * 拖动或 ±10s 后，播放器回报新位置前（QQ 音乐 /seekto 要 1~3s），
+ * 每 2s 的 media_snapshot 会带着旧位置回来，把进度条弹回原处 → 看起来卡顿/跳回。
+ * 这里在提交后进入静默期：期间进度条只认本地目标，等播放器追上或超时才交还。 */
+let seekTarget = 0
+let seekAt = 0
+let seekTitle = ''
+/** 点完进度条到播放器真正到位之间的「加载中」状态 */
+const seeking = ref(false)
+const SEEK_HOLD_MS = 8000
+
+function startSeekHold(target: number) {
+  const dur = media.value.duration || 0
+  seekTarget = Math.min(dur > 0 ? dur : target, Math.max(0, target))
+  seekAt = Date.now()
+  seekTitle = media.value.title
+  playPos.value = seekTarget
+  seeking.value = true
+  return seekTarget
+}
+
+/** 静默期是否仍然有效。只在这里判断换歌/超时；
+ * 「播放器追上了」放到 pollMedia 里判（tick 每 250ms 会误判成追上而提前释放）。 */
+function seekHolding(): boolean {
+  if (!seekAt) return false
+  if (seekTitle !== media.value.title || Date.now() - seekAt > SEEK_HOLD_MS) {
+    seekAt = 0
+    seeking.value = false
+    return false
+  }
+  return true
+}
+
+/** 播放器真的跳到目标了才结束 loading / 交还真实位置 */
+function settleSeekHold() {
+  if (!seekAt) return
+  const m = media.value
+  if (m.duration > 0 && Math.abs(m.position - seekTarget) < 1.5) {
+    seekAt = 0
+    seeking.value = false
+  }
+}
 
 async function pollMedia() {
   try {
+    const prevKey = `${media.value.title}|${media.value.artist}`
     media.value = await invoke<MediaSnapshot>('media_snapshot')
+    settleSeekHold()
+    // 静默期内不拿旧位置覆盖目标
+    if (!seekHolding()) playPos.value = media.value.position
+    if (`${media.value.title}|${media.value.artist}` !== prevKey) {
+      seekAt = 0
+      await loadLyrics()
+    }
   } catch {
     /* 忽略 */
   }
 }
 
-async function mediaAct(action: 'prev' | 'toggle' | 'next') {
+/** 250ms 本地推进进度：用采样时刻 + playing 计算，不额外请求 */
+function tickProgress() {
+  if (seekHolding()) {
+    // 静默期从目标位置继续走，松手后不会回弹
+    const p = seekTarget + (Date.now() - seekAt) / 1000
+    const dur = media.value.duration
+    playPos.value = dur > 0 ? Math.min(dur, p) : p
+    return
+  }
+  const m = media.value
+  if (!m.available || !m.playing || !m.duration) return
+  const elapsed = (Date.now() - m.sampledAt) / 1000
+  if (elapsed < 0) return
+  let p = m.position + elapsed
+  if (p > m.duration) p = m.duration
+  playPos.value = p
+}
+
+async function mediaAct(action: 'prev' | 'toggle' | 'next' | 'seek' | 'volume', value?: number) {
   try {
-    await invoke('media_action', { action })
+    await invoke('media_action', { action, value: value ?? null })
     window.setTimeout(() => void pollMedia(), 120)
   } catch {
     /* 忽略 */
   }
+}
+
+/** ±10s：以静默期目标为基准累加（连点不会因为回弹而算错），并立刻回显 */
+function seekBy(seconds: number) {
+  const base = seekHolding() ? seekTarget + (Date.now() - seekAt) / 1000 : playPos.value
+  const dur = media.value.duration
+  const target = Math.min(dur > 0 ? dur : base + seconds, Math.max(0, base + seconds))
+  startSeekHold(target)
+  void mediaAct('seek', target)
+}
+/** 拖动中只本地回显（不提交），松手才真正 seek —— 避免 QQ 音乐 /seekto 通道被连发命令淹没 */
+function onSeekBar(e: Event) {
+  playPos.value = Number((e.target as HTMLInputElement).value)
+}
+function commitSeek(e: Event) {
+  const v = Number((e.target as HTMLInputElement).value)
+  startSeekHold(v)
+  void mediaAct('seek', v)
+}
+function onVolume(e: Event) {
+  const v = Number((e.target as HTMLInputElement).value)
+  if (media.value.volume !== null) media.value.volume = v
+  void mediaAct('volume', v)
+}
+
+/** 当前歌词行（按本地进度） */
+const lyricIndex = computed(() => {
+  const lines = lyrics.value.lines
+  if (!lines.length) return -1
+  let idx = 0
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].t <= playPos.value) idx = i
+    else break
+  }
+  return idx
+})
+const lyricCurrent = computed(() => (lyricIndex.value >= 0 ? lyricIndex.value : 0))
+const visibleLyrics = computed(() => {
+  const lines = lyrics.value.lines
+  const cur = lyricCurrent.value
+  const from = Math.max(0, cur - 2)
+  return lines.slice(from, from + 7).map((line, i) => ({ ...line, active: from + i === cur }))
+})
+const fmtDur = (s: number) => {
+  if (!Number.isFinite(s) || s < 0) return '0:00'
+  const m = Math.floor(s / 60)
+  const sec = Math.floor(s % 60)
+  return `${m}:${String(sec).padStart(2, '0')}`
 }
 
 /** 波形：固定形状 × 峰值，避免每帧随机导致抖动 */
@@ -483,21 +772,38 @@ interface WechatState {
 interface MessengerState {
   notifications: NotifyState
   wechat: WechatState
+  wechatShow: boolean
 }
 
 const messenger = ref<MessengerState>({
   notifications: { enabled: true, status: 'waiting', items: [] },
   wechat: { enabled: true, status: 'waiting', pending: false },
+  wechatShow: true,
 })
-const msgBrand = ref<'notify' | 'wechat'>('notify')
+const msgBrand = ref<'notify' | 'wechat' | 'qq'>('notify')
 const seenQq = ref<Set<string>>(new Set())
 
+const isQqItem = (m: NotifyItem) => /qq/i.test(`${m.aumid || ''} ${m.app || ''}`)
+const allNotifyItems = computed(() => messenger.value.notifications.items)
+const qqItems = computed(() => allNotifyItems.value.filter(isQqItem))
+const notifyItems = computed(() => allNotifyItems.value.filter((m) => !isQqItem(m)))
 const notifyUnread = computed(
-  () => messenger.value.notifications.items.filter((i) => !seenQq.value.has(i.id)).length,
+  () => notifyItems.value.filter((i) => !seenQq.value.has(i.id)).length,
+)
+const qqUnread = computed(
+  () => qqItems.value.filter((i) => !seenQq.value.has(i.id)).length,
 )
 const msgUnread = computed(
-  () => notifyUnread.value + (messenger.value.wechat.pending ? 1 : 0),
+  () => notifyUnread.value + qqUnread.value + (messenger.value.wechatShow && messenger.value.wechat.pending ? 1 : 0),
 )
+
+/** 弹窗左侧图标：QQ / 微信用应用默认图标，其余用通知自带图标 */
+function bannerIcon(item: NotifyItem | null): string {
+  if (!item) return ''
+  if (item.aumid === 'WeChat' || /微信|wechat/i.test(item.app)) return wechatIcon
+  if (isQqItem(item)) return qqIcon
+  return item.icon
+}
 
 const notifyStatusText = computed(() => {
   const q = messenger.value.notifications
@@ -584,11 +890,16 @@ function applyMessenger(next: MessengerState) {
 
   // 微信拿不到内容，只提示「有新提醒」；和设备通知一样在顶部弹一下
   if (next.wechat.pending && !wasPending) {
+    if (!next.wechatShow) {
+      // 用户选择不展示：灵动岛不弹横幅，只留一句占位文案（抓取仍在后台运行）
+      flash('收到一条微信消息 · 已按你的设置隐藏内容')
+      return
+    }
     showBanner({
       id: `wechat:${next.wechat.lastAttentionAt ?? Date.now()}`,
       aumid: 'WeChat',
       app: '微信',
-      icon: '',
+      icon: wechatIcon,
       title: '微信有新提醒',
       body: '点击打开微信',
       createdAt: Date.now(),
@@ -608,6 +919,15 @@ function openBanner() {
   const item = banner.value
   hideBanner(true)
   if (!item) return
+  if (item.id.startsWith('todo:')) {
+    page.value = 'todo'
+    expand()
+    window.setTimeout(() => {
+      const el = document.querySelector('.todos .txt') as HTMLElement | null
+      if (el && el.title === item.title) el.scrollIntoView({ block: 'center' })
+    }, 200)
+    return
+  }
   // 点过就算已读，折叠条的数字同步减一
   const next = new Set(seenQq.value)
   next.add(item.id)
@@ -623,7 +943,7 @@ async function openSource(m: NotifyItem, fromBanner = false) {
     if (fromBanner) {
       // 打不开应用时退回通知列表，至少能看到内容
       page.value = 'msg'
-      msgBrand.value = 'notify'
+      msgBrand.value = isQqItem(m) ? 'qq' : 'notify'
       expand()
     }
   }
@@ -726,6 +1046,12 @@ function openSettings() {
 }
 
 /** 岛内直开工作台：先收起岛（它是置顶窗，留着会盖住工作台顶部） */
+/** 岛上不再内嵌新增表单：直接切到主窗「待办」设置页 */
+function openTodoSettings() {
+  void invoke('todo_card_open_settings').catch(() => {})
+  collapse()
+}
+
 function openWorkbench() {
   collapse()
   void invoke('open_workbench').catch(() => {})
@@ -894,6 +1220,7 @@ onMounted(async () => {
     pollMedia(),
     loadSysmon(),
     loadMemos(),
+    loadFocusWater(),
     loadWeatherRegions().then(() => loadWeather()),
   ])
   try {
@@ -907,6 +1234,7 @@ onMounted(async () => {
     unlisteners.push(
       await winListen<WbTodo[]>('workbench-todos', (e) => (todos.value = e.payload ?? [])),
     )
+    unlisteners.push(await winListen('todo-due', (e) => onTodoDue(e.payload)))
     unlisteners.push(
       await winListen<ClipStore>('clipboard-changed', (e) => applyClipStore(e.payload)),
     )
@@ -947,11 +1275,32 @@ onMounted(async () => {
   mediaTimer = window.setInterval(() => {
     if (!document.hidden) void pollMedia()
   }, 2000)
+  // 音乐页 250ms 本地推进进度（不请求后端）；其它页 1s 推进即可
+  lyricTick = window.setInterval(() => {
+    if (!document.hidden && (page.value === 'music' || media.value.playing)) tickProgress()
+  }, 250)
+  focusTimer = window.setInterval(() => {
+    if (document.hidden) return
+    if (fw.value.pomo.running && focusLeft.value > 0) focusLeft.value--
+  }, 1000)
+  try {
+    unlisteners.push(await winListen<FocusWaterState>('focus-water-state', (e) => {
+      if (e.payload) { fw.value = e.payload; focusLeft.value = Math.ceil(e.payload.pomo.remaining) }
+    }))
+    unlisteners.push(await winListen<string>('water-due', (e) => {
+      notifyOnce(String(e.payload ?? '喝水时间到了'))
+    }))
+    unlisteners.push(await winListen<string>('focus-phase', (e) => {
+      notifyOnce(String(e.payload ?? '该切换阶段了'))
+    }))
+  } catch { /* 非 Tauri */ }
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
   window.clearInterval(mediaTimer)
+  window.clearInterval(lyricTick)
+  window.clearInterval(focusTimer)
   window.clearTimeout(clipToastTimer)
   window.clearTimeout(clearTimer)
   window.clearTimeout(posTimer)
@@ -986,7 +1335,7 @@ onUnmounted(() => {
         :class="{ in: bannerShown && !expanded }"
         @click="openBanner"
       >
-        <img v-if="banner.icon" class="banner-icon" :src="banner.icon" alt="" />
+        <img v-if="bannerIcon(banner)" class="banner-icon" :src="bannerIcon(banner)" alt="" />
         <span v-else class="banner-icon banner-letter">{{ (banner.app || '?').slice(0, 1) }}</span>
         <span class="banner-text">
           <span class="banner-app">{{ banner.app }}</span>
@@ -1092,24 +1441,21 @@ onUnmounted(() => {
         </header>
 
         <section class="body">
+          <div class="page-wrap" :key="page">
           <!-- 待办 -->
           <div v-if="page === 'todo'" class="page">
-            <div class="add-row">
-              <input
-                v-model="draft"
-                placeholder="添加待办，回车提交"
-                spellcheck="false"
-                @keydown.enter="onEnter"
-              />
-              <button type="button" :disabled="!draft.trim()" @click="addTodo">添加</button>
-            </div>
+            <button type="button" class="todo-goto" @click="openTodoSettings">
+              <span aria-hidden="true">＋</span> 新增待办（打开设置页，可选时间与重复）
+            </button>
             <ul class="todos">
-              <li v-for="t in todayTodos" :key="t.id" :class="{ done: t.done }">
-                <button type="button" class="check" :class="{ on: t.done }" @click="toggleTodo(t)">
+              <li v-for="t in todayTodos" :key="t.id" :class="{ done: doneToday(t) }">
+                <button type="button" class="check" :class="{ on: doneToday(t) }" @click="toggleTodo(t)">
                   ✓
                 </button>
                 <span class="txt" :title="t.text">{{ t.text }}</span>
-                <span class="time">{{ t.time }}</span>
+                <span v-if="repeatLabel(t.repeat)" class="rep">{{ repeatLabel(t.repeat) }}</span>
+                <span v-if="t.due" class="time">{{ (t.due.split(' ').pop() ?? '').slice(0, 5) }}</span>
+                <button type="button" class="alarm" title="设置提醒/重复" @click="cycleRepeat(t)">🔔</button>
                 <button type="button" class="del" title="删除" @click="removeTodo(t)">×</button>
               </li>
             </ul>
@@ -1193,25 +1539,24 @@ onUnmounted(() => {
           <!-- 消息 -->
           <div v-else-if="page === 'msg'" class="page">
             <div class="msg-bar">
-              <button
-                type="button"
-                :class="{ on: msgBrand === 'notify' }"
-                @click="msgBrand = 'notify'"
-              >
+              <button type="button" :class="{ on: msgBrand === 'notify' }" @click="msgBrand = 'notify'">
+                <img class="msg-tab-icon" :src="notifyIcon" alt="" />
                 通知
                 <em v-if="notifyUnread">{{ notifyUnread }}</em>
               </button>
-              <button
-                type="button"
-                :class="{ on: msgBrand === 'wechat' }"
-                @click="msgBrand = 'wechat'"
-              >
+              <button type="button" :class="{ on: msgBrand === 'wechat' }" @click="msgBrand = 'wechat'">
+                <img class="msg-tab-icon" :src="wechatIcon" alt="" />
                 微信
-                <i v-if="messenger.wechat.pending" class="msg-dot" />
+                <i v-if="messenger.wechatShow && messenger.wechat.pending" class="msg-dot" />
+              </button>
+              <button type="button" :class="{ on: msgBrand === 'qq' }" @click="msgBrand = 'qq'">
+                <img class="msg-tab-icon" :src="qqIcon" alt="" />
+                QQ
+                <em v-if="qqUnread">{{ qqUnread }}</em>
               </button>
               <span class="msg-spacer" />
               <button
-                v-if="msgBrand === 'notify' && messenger.notifications.items.length"
+                v-if="msgBrand !== 'wechat' && messenger.notifications.items.length"
                 type="button"
                 class="msg-clear"
                 @click="clearQq"
@@ -1220,7 +1565,8 @@ onUnmounted(() => {
               </button>
             </div>
 
-            <template v-if="msgBrand === 'notify'">
+            <!-- 通知 / QQ 共用同一张列表，靠上面的三元表达式筛不同来源；微信走独立卡片 -->
+            <template v-if="msgBrand === 'notify' || msgBrand === 'qq'">
               <div
                 v-if="messenger.notifications.status !== 'listening' || messenger.notifications.error"
                 class="msg-notice"
@@ -1244,9 +1590,9 @@ onUnmounted(() => {
                 </span>
               </div>
               <ul class="msgs">
-                <li v-for="m in messenger.notifications.items" :key="m.id">
+                <li v-for="m in (msgBrand === 'qq' ? qqItems : notifyItems)" :key="m.id">
                   <div class="msg-main" @click="openSource(m)">
-                    <img v-if="m.icon" class="msg-appicon" :src="m.icon" alt="" />
+                    <img v-if="bannerIcon(m)" class="msg-appicon" :src="bannerIcon(m)" alt="" />
                     <span v-else class="msg-icon">{{ (m.app || '?').slice(0, 1) }}</span>
                     <span class="msg-text">
                       <span class="msg-app">{{ m.app }}</span>
@@ -1257,18 +1603,22 @@ onUnmounted(() => {
                   </div>
                 </li>
               </ul>
-              <p v-if="!messenger.notifications.items.length" class="empty">
+              <p v-if="!(msgBrand === 'qq' ? qqItems : notifyItems).length" class="empty">
                 {{
-                  messenger.notifications.status === 'listening'
-                    ? '还没有新通知。任何应用发来的 Windows 通知都会出现在这里。'
-                    : notifyStatusText
+                  msgBrand === 'qq'
+                    ? (messenger.notifications.status === 'listening'
+                        ? '还没有 QQ 消息。QQ 通知会出现在这里。'
+                        : notifyStatusText)
+                    : (messenger.notifications.status === 'listening'
+                        ? '还没有新通知。Windows 通知（除 QQ）会出现在这里。'
+                        : notifyStatusText)
                 }}
               </p>
             </template>
 
-            <template v-else>
+            <template v-else-if="msgBrand === 'wechat'">
               <div class="wc-card" :class="{ pending: messenger.wechat.pending }">
-                <span class="wc-icon">微</span>
+                <img class="wc-icon" :src="wechatIcon" alt="" />
                 <span class="msg-text">
                   <span class="msg-title">
                     {{ messenger.wechat.pending ? '微信有新的任务栏提醒' : '微信提醒' }}
@@ -1277,7 +1627,11 @@ onUnmounted(() => {
                 </span>
                 <button type="button" class="wc-open" @click="openWechat">打开微信</button>
               </div>
-              <p class="hint">只检测微信是否请求了任务栏提醒，不读取聊天内容、联系人或未读数。</p>
+              <p class="hint">
+                {{ messenger.wechatShow
+                  ? '只显示应用名「微信」：微信只请求任务栏提醒，不提供联系人或消息正文。'
+                  : '已设为不展示微信消息：收到提醒时灵动岛不弹出，只留一行隐藏提示。' }}
+              </p>
             </template>
           </div>
 
@@ -1336,32 +1690,110 @@ onUnmounted(() => {
             <p v-if="!memos.length" class="empty">还没有随记。点右上角「＋ 新建」写一条。</p>
           </div>
 
-          <!-- 音乐 -->
+          <!-- 音乐：封面 + 进度 + 音量 + 三源歌词 -->
           <div v-else-if="page === 'music'" class="page music">
             <div class="now" :class="{ off: !media.available }">
-              <div class="disc" :class="{ spin: media.playing }">♪</div>
+              <div class="cover" :class="{ spin: media.playing && !media.artwork }">
+                <img v-if="media.artwork" :src="media.artwork" alt="封面" />
+                <span v-else>♪</span>
+              </div>
               <div class="meta">
                 <div class="title">{{ media.available ? media.title || '未知曲目' : '没有正在播放的媒体' }}</div>
                 <div class="sub">
-                  {{ media.available ? media.artist || media.app || '—' : '打开任意播放器后自动接入' }}
+                  {{ media.available ? [media.artist, media.album].filter(Boolean).join(' — ') || media.app || '—' : '打开任意播放器后自动接入' }}
                 </div>
               </div>
               <span class="state">{{ media.playing ? '播放中' : media.available ? '已暂停' : '待机' }}</span>
             </div>
-            <div class="levels" aria-hidden="true">
-              <i v-for="n in 28" :key="n" :style="barStyle(n)" />
+            <div class="seek-row">
+              <span class="t">{{ fmtDur(playPos) }}</span>
+              <input
+                class="seek" type="range" min="0" :max="media.duration || 1" step="1"
+                :value="playPos" :disabled="!media.available || !media.duration"
+                @input="onSeekBar"
+                @change="commitSeek"
+              />
+              <span class="t">{{ fmtDur(media.duration) }}</span>
+              <span v-if="seeking" class="seek-loading" title="正在跳转">
+                <i />跳转中
+              </span>
             </div>
             <div class="controls">
               <button type="button" title="上一首" @click="mediaAct('prev')">⏮</button>
+              <button type="button" title="后退 10 秒" @click="seekBy(-10)">↶10</button>
               <button type="button" class="play" :title="media.playing ? '暂停' : '播放'" @click="mediaAct('toggle')">
                 {{ media.playing ? '⏸' : '▶' }}
               </button>
+              <button type="button" title="前进 10 秒" @click="seekBy(10)">10↷</button>
               <button type="button" title="下一首" @click="mediaAct('next')">⏭</button>
+            </div>
+            <div v-if="media.volume !== null" class="vol-row">
+              <span>🔊</span>
+              <input class="vol" type="range" min="0" max="100" :value="media.volume" @input="onVolume" />
+              <span class="vol-num">{{ media.volume }}%</span>
+            </div>
+            <div class="lyric-box" :class="{ loading: lyricLoading }">
+              <div v-if="lyricLoading" class="lyric-hint">正在查找歌词…</div>
+              <div v-else-if="!lyrics.lines.length" class="lyric-hint">
+                {{ media.available ? '暂无歌词' : '播放后自动匹配歌词' }}
+              </div>
+              <div v-else class="lyric-scroll">
+                <div
+                  v-for="(line, i) in visibleLyrics" :key="i"
+                  class="lyric-line" :class="{ active: line.active, rtl: /[\u0600-\u06ff]/.test(line.text) }"
+                >{{ line.text || '♪' }}</div>
+              </div>
+              <span v-if="lyrics.source" class="lyric-src">歌词 · {{ lyrics.source }}</span>
+            </div>
+          </div>
+
+          <!-- 专注：番茄钟状态机 -->
+          <div v-else-if="page === 'focus'" class="page focus-page">
+            <div class="focus-ring" :class="{ rest: fw.pomo.phase === 'rest' }">
+              <svg viewBox="0 0 120 120">
+                <circle cx="60" cy="60" r="52" class="ring-bg" />
+                <circle
+                  cx="60" cy="60" r="52" class="ring-fg"
+                  :style="{ strokeDasharray: `${(1 - focusLeft / (fw.pomo.phase === 'focus' ? 1500 : 300)) * 327} 327` }"
+                />
+              </svg>
+              <div class="focus-time">{{ fmtMin(focusLeft) }}</div>
+              <div class="focus-phase">{{ fw.pomo.phase === 'focus' ? '专注中' : '休息中' }}</div>
+            </div>
+            <div class="focus-actions">
+              <button type="button" @click="fwCmd(fw.pomo.running ? 'focus_pause' : 'focus_start')">
+                {{ fw.pomo.running ? '暂停' : '开始' }}
+              </button>
+              <button type="button" @click="fwCmd('focus_reset')">重置</button>
+              <button type="button" @click="togglePhase">切阶段</button>
+            </div>
+            <div class="focus-hint">专注 25 分钟 / 休息 5 分钟，到点自动提醒切换</div>
+          </div>
+
+          <!-- 喝水：每日进度 + 撤销 -->
+          <div v-else-if="page === 'water'" class="page water-page">
+            <div class="water-head">
+              <div class="water-cup">
+                <div class="water-fill" :style="{ height: waterPct + '%' }" />
+              </div>
+              <div class="water-info">
+                <div class="water-amount">{{ fw.water.drunk }} / {{ fw.water.goal }} ml</div>
+                <div class="water-sub">已完成 {{ waterPct }}% · 每次 {{ fw.water.serving }} ml</div>
+              </div>
+            </div>
+            <div class="progress"><div class="progress-in" :style="{ width: waterPct + '%' }" /></div>
+            <div class="focus-actions">
+              <button type="button" class="primary" @click="fwCmd('drink_water')">喝了一杯 +{{ fw.water.serving }}</button>
+              <button type="button" @click="fwCmd('undo_drink')">撤销</button>
+            </div>
+            <div class="focus-hint">
+              每 {{ fw.water.interval }} 分钟提醒一次（{{ fw.water.startHour }}:00–{{ fw.water.endHour }}:00）
+              · 跨天自动清零
             </div>
           </div>
 
           <!-- 天气：地区胶囊 + 今日详情（官方图标）+ 后 3 天（可点开） -->
-          <div v-else class="page weather">
+          <div v-else-if="page === 'weather'" class="page weather">
             <div v-if="!wRegions.length" class="wx-empty">
               <p class="empty">还没有添加地区。</p>
               <button type="button" class="wx-goto" @click="openSettings">去设置里添加</button>
@@ -1446,6 +1878,7 @@ onUnmounted(() => {
               </p>
             </template>
           </div>
+            </div>
         </section>
 
         <footer class="foot">
@@ -1456,5 +1889,48 @@ onUnmounted(() => {
 
       <div v-if="clipToast && expanded" class="toast">{{ clipToast }}</div>
     </div>
+
+      <!-- 岛外右侧球栏：装不下的 tab（专注 / 喝水）。点球 = 切页，内容仍在主岛内 -->
+      <aside
+        class="side-rail"
+        :class="{ in: expanded, light: cfg.glass === 'light' }"
+        :style="railVars"
+      >
+        <button
+          v-for="t in RAIL"
+          :key="t.id"
+          type="button"
+          class="rail-ball"
+          :class="[t.id, { on: railActive === t.id }]"
+          :title="t.label"
+          @click="pickRail(t.id)"
+        >
+          <span class="rail-shell" aria-hidden="true" />
+          <span class="rail-glass">
+            <svg
+              v-if="t.id === 'focus'"
+              viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+              stroke-linecap="round" stroke-linejoin="round"
+            >
+              <circle cx="12" cy="13" r="7.6" /><path d="M12 13V8.4M12 2.6h.01M9.2 2h5.6" />
+            </svg>
+            <svg
+              v-else-if="t.id === 'water'"
+              viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+              stroke-linecap="round" stroke-linejoin="round"
+            >
+              <path d="M12 2.6c2.9 3.6 4.7 6 4.7 8.6a4.7 4.7 0 0 1-9.4 0c0-2.6 1.8-5 4.7-8.6z" />
+            </svg>
+            <svg
+              v-else
+              viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+              stroke-linecap="round" stroke-linejoin="round"
+            >
+              <rect x="2.8" y="5" width="18.4" height="14" rx="3.4" /><path d="M2.8 10.2h18.4M6.6 15h3.2" />
+            </svg>
+          </span>
+          <em v-if="railDot(t.id)" class="rail-dot" />
+        </button>
+      </aside>
   </div>
 </template>

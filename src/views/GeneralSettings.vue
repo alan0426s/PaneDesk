@@ -8,6 +8,8 @@ import SettingsRow from '@/components/settings/SettingsRow.vue'
 import ValueSlider from '@/components/settings/ValueSlider.vue'
 import { winListen } from '@/shared/events'
 import { cachedTheme, setTheme, type ThemeMode } from '@/shared/theme'
+import { ICON_THEME_OPTIONS } from '@/dock/dock-icon-theme'
+import { FONT_OPTIONS, cachedFont, setFont, type FontId } from '@/shared/font'
 
 const { message } = App.useApp()
 
@@ -15,6 +17,42 @@ const { message } = App.useApp()
 function gotoShortcuts() {
   void emit('app-open-settings', 'shortcuts').catch(() => {})
 }
+
+/* ---------------- 外观：磁贴主题 + 界面字体 ----------------
+ * 磁贴主题的实际消费方是 Dock（写 dock-config，save 后 Rust 广播
+ * dock-config-changed，Dock 会自己重载）；这里只是提供统一入口。
+ * 字体只写 localStorage + html[data-font]，所有窗口下次 applyTheme 时跟上。 */
+const iconTheme = ref('aurora')
+const fontId = ref<FontId>(cachedFont())
+
+async function loadIconTheme() {
+  try {
+    const c = await invoke<{ settings?: { iconTheme?: string } }>('load_dock_config')
+    iconTheme.value = c?.settings?.iconTheme || 'aurora'
+  } catch {
+    /* 非 Tauri */
+  }
+}
+
+async function onIconTheme(v: string) {
+  iconTheme.value = v
+  try {
+    const c = await invoke<Record<string, unknown> & { settings?: Record<string, unknown> }>('load_dock_config')
+    await invoke('save_dock_config', {
+      config: { ...c, settings: { ...(c.settings ?? {}), iconTheme: v } },
+    })
+    message.success('磁贴主题已切换')
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
+function onFont(v: FontId) {
+  fontId.value = v
+  setFont(v)
+}
+
+
 
 /* ---------------- 外观：主设置主题（亮 / 暗） ----------------
  * 单一事实来源是 Rust 的 app.settings.json；这里只负责切换主设置界面。
@@ -279,6 +317,8 @@ async function resetTrashPos() {
 }
 
 onMounted(async () => {
+  // 磁贴主题当前值跟着 Dock 配置走（Dock 那边改过也要同步）
+  void loadIconTheme()
   // 快捷键改了桌面图标的显隐，设置页的开关要跟着同步
   try {
     unlistenIcons = await winListen<boolean>('desktop-icons-changed', (e) => {
@@ -318,13 +358,8 @@ onUnmounted(() => {
       desc="只影响设置窗与主界面；Dock / 桌面整理 / 格子 / 随记 / 时钟保持各自固定样式。"
       anchor="外观"
     >
-      <SettingsRow
-        title="主题"
-        subtitle="只改设置窗与主界面的亮暗；桌面挂件保持各自固定样式。"
-      >
-        <template #lead>
-          <span class="g-lead">🎨</span>
-        </template>
+      <SettingsRow title="页面主题" subtitle="设置窗与主设置界面的亮暗；桌面挂件保持各自固定样式">
+        <template #lead><span class="g-lead">🌗</span></template>
         <a-radio-group
           :value="themeMode"
           option-type="button"
@@ -334,6 +369,26 @@ onUnmounted(() => {
           <a-radio-button value="dark">暗色</a-radio-button>
           <a-radio-button value="light">亮色</a-radio-button>
         </a-radio-group>
+      </SettingsRow>
+
+      <SettingsRow title="磁贴主题" subtitle="整套外观：玻璃材质 + 图标造型（微软磨砂 / 深灰拟物 / 暗夜霓虹 / iOS 深色磨砂）">
+        <template #lead><span class="g-lead">🧊</span></template>
+        <a-select
+          :value="iconTheme"
+          :options="ICON_THEME_OPTIONS"
+          style="width: 190px"
+          @change="(v: string) => onIconTheme(v)"
+        />
+      </SettingsRow>
+
+      <SettingsRow title="界面字体" subtitle="只打包了 Inter / JetBrains Mono 的拉丁字形，中文自动回退系统字体">
+        <template #lead><span class="g-lead">🔤</span></template>
+        <a-select
+          :value="fontId"
+          :options="FONT_OPTIONS.map((f) => ({ value: f.value, label: f.label }))"
+          style="width: 210px"
+          @change="(v: FontId) => onFont(v)"
+        />
       </SettingsRow>
 
       <SettingsRow

@@ -10,6 +10,7 @@ import type { Tile } from '@/shared/dock-config'
 import CountdownWidget from './widgets/CountdownWidget.vue'
 import WeatherWidget from './widgets/WeatherWidget.vue'
 import AlbumWidget from './widgets/AlbumWidget.vue'
+import WaveWidget from './widgets/WaveWidget.vue'
 
 /**
  * 桌面格子：一个窗口 = 一个格子，kind 决定内容。
@@ -367,7 +368,7 @@ async function removeItem(i: number) {
   }
 }
 
-/** 音浪格子：data 存 JSON {"mode":"bars"}，兼容旧的字符串写法 */
+/** 音浪格子：data 存 JSON {"sim":false}（旧数据里的 mode 已忽略） */
 const waveSim = computed(() => {
   try {
     return JSON.parse(cellData.value || '{}')?.sim === true
@@ -376,28 +377,7 @@ const waveSim = computed(() => {
   }
 })
 
-const waveFrame = ref<HTMLIFrameElement>()
-let audioTimer = 0
 
-/** 音浪跟随「系统正在播放的音频」：Rust 常驻线程做 WASAPI 环回 + FFT，
- *  这里只轮询 32 段真实频谱并转发给 iframe（不碰麦克风、不碰 COM） */
-async function pushAudioLevel() {
-  try {
-    const bands = await invoke<number[]>('audio_bands')
-    waveFrame.value?.contentWindow?.postMessage({ type: 'audio-bands', values: bands }, '*')
-  } catch {
-    /* 非 Tauri 环境 */
-  }
-}
-
-const waveMode = computed(() => {
-  try {
-    const d = JSON.parse(cellData.value || '{}')
-    return typeof d?.mode === 'string' ? d.mode : 'bars'
-  } catch {
-    return cellData.value || 'bars'
-  }
-})
 
 /* ---------------- 复制（不提供应用内粘贴） ----------------
  * 右键「复制」写的是系统剪贴板 CF_HDROP：可以粘到桌面、任意文件夹、QQ/微信聊天框。
@@ -763,9 +743,6 @@ onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
   // 注意：kind 是普通字符串（URL 参数），不是 ref。之前写 kind.value 永远为
   // undefined，音频轮询从未启动 —— 音浪看起来一动不动。
-  if (kind === 'wave' && !waveSim.value) {
-    audioTimer = window.setInterval(() => void pushAudioLevel(), 80)
-  }
 })
 
 onBeforeUnmount(() => {
@@ -774,7 +751,6 @@ onBeforeUnmount(() => {
   window.clearTimeout(dropMsgTimer)
   document.removeEventListener('pointerdown', onDocPointerDown, true)
   window.removeEventListener('keydown', onKeydown)
-  window.clearInterval(audioTimer)
   unlisteners.forEach((off) => off())
 })
 </script>
@@ -852,15 +828,9 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 音浪：六种可视化效果，样式名存在 cell.data 里 -->
+    <!-- 音浪：白色向上频谱条（88 根），内联 canvas 绘制（不再用 iframe） -->
     <div v-else-if="kind === 'wave'" class="c-wave">
-      <iframe
-        ref="waveFrame"
-        :src="'/wave.html?mode=' + waveMode + '&sim=' + (waveSim ? '1' : '0')"
-        frameborder="0"
-        scrolling="no"
-        title="音浪"
-      />
+      <WaveWidget :sim="waveSim" />
     </div>
 
     <!-- 系统监控 -->

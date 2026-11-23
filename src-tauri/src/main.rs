@@ -26,6 +26,7 @@ mod trashcan;
 mod island;
 mod clipboard;
 mod media;
+mod lyrics;
 mod audio_capture;
 mod messenger;
 mod notify_apps;
@@ -39,6 +40,8 @@ mod ccx;
 mod translate;
 mod ccwindow;
 mod workbench;
+mod focus_water;
+mod quota;
 // Atrium 式开始栏：Windows 开始菜单固定项 + 全应用搜索 + 独立玻璃面板
 mod start_menu;
 // Atrium 式右侧面板：托盘图标枚举 + 托盘/日历/通知三窗 + 状态圆环电量
@@ -218,6 +221,8 @@ fn main() {
             // 启动时先无条件把它恢复可见（显示是安全操作），再建各个挂件窗口
             sys::ensure_desktop_icon_view_visible();
             alarm::init(app.handle());
+            focus_water::init(app.handle());
+            quota::init(app.handle());
             taskbar::init(app.handle());
             // Dock 名称提示窗：启动即建好（隐藏），悬停时只做移动+show
             docktip::init(app.handle());
@@ -258,6 +263,7 @@ fn main() {
             // 工作台已停用：预热的空调用做占位（内部 WINDOW_ENABLED=false 直接 return），
             // 启动阶段不会再多出一份隐藏窗口 + WebView2 渲染进程的内存
             workbench::prewarm(app.handle());
+            workbench::start_todo_reminder(app.handle().clone());
             // 桌面收入组件（默认关；工作台设置里打开）
             pay_widget::init(app.handle());
 
@@ -335,9 +341,11 @@ fn main() {
             audio_capture::audio_snapshot,
             media::media_snapshot,
             media::media_action,
+            lyrics::lyric_fetch,
             messenger::messenger_state,
             messenger::set_notifications_enabled,
             messenger::set_wechat_enabled,
+            messenger::set_wechat_show,
             messenger::clear_notifications,
             messenger::request_notification_access,
             messenger::open_notification_settings,
@@ -501,6 +509,20 @@ fn main() {
             workbench::todo_toggle,
             workbench::todo_remove,
             workbench::todo_update,
+            workbench::todo_set_reminder,
+            focus_water::focus_water_state,
+            focus_water::focus_start,
+            focus_water::focus_pause,
+            focus_water::focus_reset,
+            focus_water::focus_set_phase,
+            focus_water::drink_water,
+            focus_water::undo_drink,
+            focus_water::focus_water_settings,
+            quota::quota_state,
+            quota::quota_connect_deepseek,
+            quota::quota_connect_workbuddy,
+            quota::quota_remove,
+            quota::quota_refresh,
             todo_card::todo_card_state,
             todo_card::todo_card_set_visible,
             todo_card::todo_card_move,

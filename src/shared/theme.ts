@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { applyFont, cachedFont } from './font'
 
 /**
  * 全局主题（亮色 / 暗色）—— 设置窗与所有桌面挂件共用。
@@ -18,6 +19,8 @@ const STORAGE_KEY = 'desk-theme'
 export function applyTheme(t: ThemeMode) {
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.theme = t
+    // 字体跟着一次性应用：所有窗口都会调 applyTheme，不必逐个入口改
+    applyFont(cachedFont())
   }
 }
 

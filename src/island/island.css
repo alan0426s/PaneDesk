@@ -8,7 +8,7 @@ body,
   padding: 0;
   background: transparent;
   overflow: hidden;
-  font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  font-family: var(--app-font, -apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif);
   user-select: none;
 }
 
@@ -17,6 +17,7 @@ body,
 }
 
 .stage {
+  position: relative;
   height: 100%;
   padding-top: 24px; /* 与 Rust island.rs 的 PAD 一致 */
   display: flex;
@@ -415,6 +416,7 @@ body,
 
 /* 主内容：装进一个大胶囊卡，与岛体分层（外岛更深、内卡略亮 + 顶部高光 + 底部内阴影） */
 .body {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -427,6 +429,164 @@ body,
     inset 0 -10px 22px rgba(0, 0, 0, 0.18);
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
+}
+
+/* 页面容器：绝对铺满内容区；切页（key 变 → 元素重建）走一次 CSS 动画，
+ * 不依赖 Transition 的 transitionend（headless / 无动画环境下也能立即换页） */
+.page-wrap {
+  position: absolute;
+  inset: 0;
+  animation: page-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---- 岛外右侧球栏：40×40 主题球 + 极光玻璃 icon（顶部胶囊条放不下的 tab）----
+ * 位置在岛体右缘之外（舞台透明区），x 跟着岛体宽度与缩放走。
+ * 命中：Rust island.rs 的鼠标看守在展开态把右缘外 52px 也算进可交互区。 */
+.side-rail {
+  position: absolute;
+  left: calc(50% + 350px * var(--island-scale, 1) + 10px);
+  top: calc(24px + 210px * var(--island-scale, 1));
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease 0.06s;
+}
+
+.side-rail.in {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.rail-ball {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* 外层：跟随主题的实心球（暗=黑、亮=白） */
+.rail-ball .rail-shell {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #101014;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.32);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease;
+}
+
+.rail-ball:hover .rail-shell {
+  transform: scale(1.1);
+}
+
+/* 选中态：外圈两道金色描边 + 球体上浮 + 内玻璃提亮，一眼能看出当前页 */
+.rail-ball.on .rail-shell {
+  transform: scale(1.08);
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 0 0 5px var(--accent-soft),
+    0 6px 18px rgba(0, 0, 0, 0.48);
+}
+
+.rail-ball.on .rail-glass {
+  transform: scale(1.06);
+  filter: brightness(1.08) saturate(1.12);
+}
+
+.side-rail.light .rail-ball.on .rail-shell {
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 0 0 5px var(--accent-soft),
+    0 6px 18px rgba(20, 20, 30, 0.24);
+}
+
+.island.light .rail-ball .rail-shell,
+.side-rail.light .rail-ball .rail-shell {
+  background: #f6f6f9;
+  border-color: rgba(20, 20, 30, 0.1);
+  box-shadow: 0 3px 8px rgba(20, 20, 30, 0.18);
+}
+
+/* 内层：极光玻璃圆角矩形（变量来自 dock-icon-theme 的 iconThemeVars('aurora')）。
+ * 40px 圆的内接正方形极限约 28px，所以 inset 7px（26px）刚好留出呼吸感，
+ * 不再像之前 inset 4px 那样四角顶到圆边。 */
+.rail-ball .rail-glass {
+  position: absolute;
+  inset: 7px;
+  display: grid;
+  place-items: center;
+  border-radius: 34%;
+  color: var(--dock-glass-glyph, #fff);
+  isolation: isolate;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rail-ball:hover .rail-glass {
+  transform: scale(1.08);
+}
+
+.rail-ball .rail-glass::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  /* 仍是极光玻璃：三处低饱和光斑 + 冷白核（变量由 iconThemeVars('aurora') 下发） */
+  background:
+    var(--dock-glass-blob-a),
+    var(--dock-glass-blob-b),
+    var(--dock-glass-blob-c),
+    var(--dock-glass-core);
+  -webkit-backdrop-filter: var(--dock-glass-blur, blur(12px) saturate(175%));
+  backdrop-filter: var(--dock-glass-blur, blur(12px) saturate(175%));
+  border: 1px solid var(--dock-glass-border, rgba(255, 255, 255, 0.72));
+  box-shadow:
+    var(--dock-glass-shadow),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.18);
+}
+
+.rail-ball .rail-glass svg {
+  position: relative;
+  z-index: 1;
+  width: 13px;
+  height: 13px;
+}
+
+/* 亮色主题：玻璃内 glyph 改深色，避免白底白字看不清 */
+.island.light .rail-ball .rail-glass,
+.side-rail.light .rail-ball .rail-glass {
+  color: #2a2f42;
+}
+
+/* 小圆点角标：表示这颗球在跑 / 有数据 */
+.rail-dot {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  z-index: 2;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px rgba(10, 10, 14, 0.55);
 }
 
 .island.light .body {
@@ -443,6 +603,29 @@ body,
   flex-direction: column;
   gap: 8px;
   padding: 12px 14px;
+}
+
+.todo-goto {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--fg-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.todo-goto:hover {
+  background: var(--accent-soft);
+  color: var(--accent-2);
+}
+
+.island.light .todo-goto {
+  background: rgba(20, 20, 30, 0.04);
 }
 
 .add-row {
@@ -470,6 +653,19 @@ body,
 
 .add-row input:focus {
   border-color: var(--accent);
+}
+
+.add-row input.due-input {
+  flex: none;
+  width: 86px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.add-row button.repeat-btn {
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--accent);
 }
 
 .add-row input::placeholder {
@@ -802,6 +998,33 @@ ul {
   font-variant-numeric: tabular-nums;
 }
 
+.rep {
+  flex: none;
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.alarm {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.6;
+  padding: 0;
+}
+
+.todos li:hover .alarm {
+  opacity: 1;
+}
+
 .del,
 .star {
   width: 22px;
@@ -922,19 +1145,27 @@ ul {
   background: rgba(255, 255, 255, 0.55);
 }
 
-.disc {
+.cover {
   width: 48px;
   height: 48px;
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: 50%;
+  overflow: hidden;
+  border-radius: 10px;
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 20px;
 }
 
-.disc.spin {
+.cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cover.spin {
+  border-radius: 50%;
   animation: spin 6s linear infinite;
 }
 
@@ -968,6 +1199,31 @@ ul {
   text-overflow: ellipsis;
 }
 
+.seek-loading {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 6px;
+  font-size: 10px;
+  color: var(--accent-2);
+}
+
+.seek-loading i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  animation: seek-spin 0.7s linear infinite;
+}
+
+@keyframes seek-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .state {
   flex: none;
   font-size: 10.5px;
@@ -978,21 +1234,132 @@ ul {
   opacity: 0.75;
 }
 
-.levels {
+/* 进度条（可拖） */
+.seek-row {
   display: flex;
-  align-items: flex-end;
-  gap: 3px;
-  height: 34px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 470px;
 }
 
-.levels i {
-  width: 3px;
-  min-height: 3px;
-  border-radius: 2px;
+.seek-row .t {
+  flex: none;
+  font-size: 10px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+  min-width: 30px;
+  text-align: center;
+}
+
+.seek,
+.vol {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  appearance: none;
+  border-radius: 3px;
+  background: rgba(128, 128, 128, 0.3);
+  cursor: pointer;
+}
+
+.seek::-webkit-slider-thumb,
+.vol::-webkit-slider-thumb {
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
   background: var(--accent);
-  transition:
-    height 0.18s ease,
-    opacity 0.18s ease;
+  border: none;
+}
+
+.seek:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.vol-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 470px;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+
+.vol-row .vol-num {
+  min-width: 30px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 歌词区：固定高度，当前行居中高亮，上下淡出 */
+.lyric-box {
+  position: relative;
+  width: 100%;
+  max-width: 470px;
+  height: 96px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+}
+
+.island.light .lyric-box {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+.lyric-box.loading {
+  opacity: 0.7;
+}
+
+.lyric-hint {
+  font-size: 11px;
+  color: var(--fg-3);
+}
+
+.lyric-scroll {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: center;
+}
+
+.lyric-line {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--fg-3);
+  opacity: 0.45;
+  transition: all 0.25s ease;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lyric-line.active {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  opacity: 1;
+}
+
+.lyric-line.rtl {
+  direction: rtl;
+  unicode-bidi: plaintext;
+}
+
+.lyric-src {
+  position: absolute;
+  right: 8px;
+  bottom: 4px;
+  font-size: 9px;
+  color: var(--fg-3);
+  opacity: 0.6;
 }
 
 .controls {
@@ -1086,6 +1453,14 @@ ul {
 .msg-bar button.on {
   background: var(--accent-soft);
   color: var(--accent-2);
+}
+
+.msg-tab-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 4px;
+  object-fit: contain;
 }
 
 .msg-bar em {
@@ -1267,13 +1642,8 @@ ul {
   width: 36px;
   height: 36px;
   flex: none;
-  display: grid;
-  place-items: center;
+  object-fit: contain;
   border-radius: 10px;
-  background: rgba(74, 222, 128, 0.16);
-  color: #4ade80;
-  font-size: 15px;
-  font-weight: 600;
 }
 
 .wc-open {
@@ -1510,8 +1880,8 @@ ul {
 }
 
 .memo-editor {
-  min-height: 72px;
-  max-height: 180px;
+  min-height: 132px;
+  max-height: 240px;
   overflow-y: auto;
   padding: 8px 10px;
   border-radius: 10px;
@@ -1818,4 +2188,144 @@ ul {
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+}
+
+/* ---- 专注 / 喝水 ---- */
+.focus-page,
+.water-page {
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+
+.focus-ring {
+  position: relative;
+  width: 168px;
+  height: 168px;
+  display: grid;
+  place-items: center;
+}
+
+.focus-ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.focus-ring .ring-bg,
+.focus-ring .ring-fg {
+  fill: none;
+  stroke-width: 8;
+}
+
+.focus-ring .ring-bg {
+  stroke: rgba(128, 128, 128, 0.2);
+}
+
+.focus-ring .ring-fg {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.9s linear;
+}
+
+.focus-ring.rest .ring-fg {
+  stroke: #5fb39f;
+}
+
+.focus-time {
+  font-size: 32px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.focus-phase {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+
+.focus-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.focus-actions button {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.island.light .focus-actions button {
+  background: rgba(255, 255, 255, 0.6);
+}
+
+.focus-actions button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #1a1306;
+}
+
+.focus-hint {
+  font-size: 10.5px;
+  color: var(--fg-3);
+  text-align: center;
+}
+
+.water-head {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+
+.water-cup {
+  position: relative;
+  width: 72px;
+  height: 108px;
+  border: 3px solid var(--line-strong);
+  border-top: none;
+  border-radius: 6px 6px 20px 20px;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+}
+
+.water-fill {
+  width: 100%;
+  background: linear-gradient(180deg, #7ec8f0, #4a90d9);
+  transition: height 0.4s ease;
+}
+
+.water-amount {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.water-sub {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+
+.progress {
+  width: 260px;
+  height: 6px;
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.2);
+  overflow: hidden;
+}
+
+.progress-in {
+  height: 100%;
+  background: #4a90d9;
+  transition: width 0.4s ease;
 }

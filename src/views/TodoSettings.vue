@@ -10,16 +10,72 @@
 import { computed, onActivated, onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { App as AntApp } from 'ant-design-vue'
+import type { Dayjs } from 'dayjs'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
 import { winListen } from '@/shared/events'
-import type { WbTodo } from '@/workbench/use-workbench'
+import { repeatLabel, type WbTodo } from '@/workbench/use-workbench'
 
 const { message } = AntApp.useApp()
 
 const todos = ref<WbTodo[]>([])
-const draft = ref('')
 const loading = ref(false)
+
+/** 新增待办弹窗：单次 / 每天 / 工作日 / 固定周几，时间用 antd 的 a-time-picker */
+const addOpen = ref(false)
+const saving = ref(false)
+const formText = ref('')
+const formDue = ref<Dayjs | null>(null)
+const formKind = ref<'once' | 'daily' | 'weekdays' | 'weekend' | 'custom'>('once')
+const formWeekdays = ref<number[]>([0])
+const WEEK_NAMES = ['一', '二', '三', '四', '五', '六', '日']
+
+function openAdd() {
+  formText.value = ''
+  formDue.value = null
+  formKind.value = 'once'
+  formWeekdays.value = [new Date().getDay() === 0 ? 6 : new Date().getDay() - 1]
+  addOpen.value = true
+}
+
+function repeatBits(): number {
+  switch (formKind.value) {
+    case 'daily': return 0b1111111
+    case 'weekdays': return 0b0011111
+    case 'weekend': return 0b1100000
+    case 'custom': return formWeekdays.value.reduce((bits, d) => bits | (1 << d), 0)
+    default: return 0
+  }
+}
+
+async function submitAdd() {
+  const text = formText.value.trim()
+  if (!text) return
+  const bits = repeatBits()
+  if (formKind.value === 'custom' && bits === 0) {
+    message.warning('请至少选择一个星期')
+    return
+  }
+  const hhmm = formDue.value ? formDue.value.format('HH:mm') : ''
+  const now = new Date()
+  saving.value = true
+  try {
+    todos.value = await invoke<WbTodo[]>('todo_add', {
+      date: selected.value,
+      text,
+      time: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
+      // 一次性带完整日期；重复只用 HH:mm（Rust reminder_due 取 rsplit(' ').next()）
+      due: hhmm ? (bits ? hhmm : `${selected.value} ${hhmm}`) : '',
+      repeat: bits,
+    })
+    addOpen.value = false
+    message.success('已添加')
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    saving.value = false
+  }
+}
 
 const pad = (n: number) => String(n).padStart(2, '0')
 function ymd(d: Date): string {
@@ -92,22 +148,6 @@ function shiftMonth(step: number) {
 function toToday() {
   cursor.value = new Date()
   selected.value = todayKey
-}
-
-async function add() {
-  const text = draft.value.trim()
-  if (!text) return
-  const now = new Date()
-  draft.value = ''
-  try {
-    todos.value = await invoke<WbTodo[]>('todo_add', {
-      date: selected.value,
-      text,
-      time: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
-    })
-  } catch (e) {
-    message.error(String(e))
-  }
 }
 
 async function toggle(t: WbTodo) {
@@ -212,13 +252,8 @@ onActivated(() => {
       </div>
 
       <div class="todo-add">
-        <a-input
-          v-model:value="draft"
-          allow-clear
-          placeholder="在这一天添加一条待办，回车提交"
-          @press-enter="add"
-        />
-        <a-button type="primary" :disabled="!draft.trim()" @click="add">添加</a-button>
+        <a-button type="primary" @click="openAdd">+ 新增待办</a-button>
+        <span class="todo-add-hint">可设置提醒时间与重复；默认单次，只在所选日期当天生效</span>
       </div>
 
       <div class="todo-list">
@@ -233,7 +268,8 @@ onActivated(() => {
             <a-checkbox :checked="t.done" @change="toggle(t)" />
           </span>
           <span class="todo-text" :title="t.text">{{ t.text }}</span>
-          <span class="todo-time">{{ t.time }}</span>
+          <span v-if="repeatLabel(t.repeat)" class="todo-rep">{{ repeatLabel(t.repeat) }}</span>
+          <span v-if="t.due" class="todo-time">{{ (t.due.split(' ').pop() || '').slice(0, 5) }}</span>
           <a-popconfirm
             title="删除这条待办？"
             ok-text="删除"
@@ -248,6 +284,43 @@ onActivated(() => {
       </div>
       <div v-if="!selItems.length && !loading" class="todo-empty">这一天还没有待办。</div>
     </a-spin>
+
+    <a-modal
+      v-model:open="addOpen"
+      title="新增待办"
+      ok-text="添加"
+      cancel-text="取消"
+      :confirm-loading="saving"
+      :destroy-on-close="true"
+      @ok="submitAdd"
+    >
+      <div class="add-form">
+        <label class="add-row"><span>内容</span><a-input v-model:value="formText" placeholder="要做什么？" allow-clear /></label>
+        <label class="add-row">
+          <span>提醒时间</span>
+          <a-time-picker v-model:value="formDue" format="HH:mm" placeholder="不提醒" allow-clear style="width: 140px" />
+        </label>
+        <label class="add-row">
+          <span>重复</span>
+          <a-radio-group v-model:value="formKind">
+            <a-radio-button value="once">单次</a-radio-button>
+            <a-radio-button value="daily">每天</a-radio-button>
+            <a-radio-button value="weekdays">工作日</a-radio-button>
+            <a-radio-button value="custom">固定周几</a-radio-button>
+          </a-radio-group>
+        </label>
+        <label v-if="formKind === 'custom'" class="add-row">
+          <span>选择星期</span>
+          <a-checkbox-group v-model:value="formWeekdays">
+            <a-checkbox v-for="(n, i) in WEEK_NAMES" :key="i" :value="i">周{{ n }}</a-checkbox>
+          </a-checkbox-group>
+        </label>
+        <p class="add-hint">
+          默认「单次」只在 {{ selected }} 当天生效；重复项到点提醒，次日自动重置完成状态。
+          「工作日」= 周一至周五，「固定周几」可多选。
+        </p>
+      </div>
+    </a-modal>
   </SettingsSection>
 </template>
 
@@ -385,8 +458,50 @@ onActivated(() => {
 
 .todo-add {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
   margin-bottom: 10px;
+}
+
+.todo-add-hint {
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+
+.todo-rep {
+  flex: none;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(232, 181, 109, 0.14);
+  color: var(--dlg-accent, #e8b56d);
+}
+
+.add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 6px 2px 2px;
+}
+
+.add-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--fg-2);
+}
+
+.add-row > span:first-child {
+  flex: none;
+  width: 68px;
+}
+
+.add-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fg-3);
 }
 
 .todo-list {

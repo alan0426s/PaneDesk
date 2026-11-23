@@ -5,7 +5,7 @@ body,
   height: 100%;
   margin: 0;
   overflow: hidden;
-  font-family: 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
+  font-family: var(--app-font, 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif);
   user-select: none;
 }
 

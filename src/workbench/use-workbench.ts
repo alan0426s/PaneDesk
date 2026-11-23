@@ -33,6 +33,25 @@ export interface WbTodo {
   time: string
   /** 归属日期 `YYYY-MM-DD`；空/缺省 = 老数据，一律当「今天」 */
   date?: string
+  /** 提醒时刻 `YYYY-MM-DD HH:mm`（重复待办只用 HH:mm） */
+  due?: string
+  /** 重复位掩码：bit0=周一…bit6=周日；0=一次性 */
+  repeat?: number
+  /** 最近完成日（重复待办跨天自动重置靠它） */
+  doneOn?: string
+  reminded?: boolean
+  remindedOn?: string
+}
+
+/** 重复标签：位掩码 → 可读短标签 */
+export function repeatLabel(bits: number | undefined): string {
+  const b = bits ?? 0
+  if (b === 0) return ''
+  if (b === 0b1111111) return '每天'
+  if (b === 0b0011111) return '工作日'
+  if (b === 0b1100000) return '周末'
+  const names = ['一', '二', '三', '四', '五', '六', '日']
+  return names.filter((_, i) => b & (1 << i)).map((n) => `周${n}`).join('')
 }
 
 export interface WbSettings {

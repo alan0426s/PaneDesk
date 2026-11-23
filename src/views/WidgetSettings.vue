@@ -151,7 +151,7 @@ const WIDGETS: WidgetDef[] = [
   { kind: 'countdown', label: '倒数日', emoji: '📆', desc: '标题 · 剩余天数 · 目标日期 · 进度条' },
   { kind: 'weather', label: '天气', emoji: '🌤️', desc: '晴 / 大风 / 暴雨 / 暴雪 四张动效卡 + 中国气象局 7 天预报' },
   { kind: 'album', label: '相册', emoji: '🖼️', desc: '选一个文件夹，照片轮流播放' },
-  { kind: 'wave', label: '音浪', emoji: '🎵', desc: '频谱 / 流体 / 环形 / 点阵 / 语音条 / 涟漪 六种可视化' },
+  { kind: 'wave', label: '音浪', emoji: '🎵', desc: '白色上下频谱条 · 88 根，跟随系统音频' },
 ]
 
 const isSingle = (kind: string) => !!WIDGETS.find((w) => w.kind === kind)?.single
@@ -310,7 +310,6 @@ async function openEditor(kind: string, id: string) {
   if (typeof d.folder === 'string') form.folder = d.folder
   if (typeof d.interval === 'number') form.interval = d.interval
   if (typeof d.ratio === 'string') form.ratio = d.ratio
-  if (typeof d.mode === 'string') form.mode = d.mode
   form.sim = d.sim === true
   // 音浪尺寸：data 里存过就用存值；没存过就带出当前窗口尺寸（默认 1066×280）
   form.waveW = typeof d.w === 'number' && d.w > 0 ? d.w : (current?.w ?? 1066)
@@ -373,7 +372,6 @@ async function pickConfigCell(id: string) {
   const d = parseData(modalData.value)
   form.title = typeof d.title === 'string' ? d.title : ''
   if (modalKind.value === 'wave') {
-    form.mode = typeof d.mode === 'string' ? d.mode : 'bars'
     form.sim = d.sim === true
     form.waveW = typeof d.w === 'number' && d.w > 0 ? d.w : (c?.w ?? 1066)
     form.waveH = typeof d.h === 'number' && d.h > 0 ? d.h : (c?.h ?? 280)
@@ -495,7 +493,6 @@ async function saveConfig() {
     data = {}
   } else if (modalKind.value === 'wave') {
     data = {
-      mode: form.mode,
       sim: !!form.sim,
       w: Math.max(320, Math.min(2400, Math.round(form.waveW) || 1066)),
       h: Math.max(120, Math.min(800, Math.round(form.waveH) || 280)),
@@ -578,7 +575,7 @@ onUnmounted(() => offWidgetEdit?.())
               <WeatherWidget preview />
             </div>
             <AlbumWidget v-else-if="w.kind === 'album'" data="" />
-            <div v-else-if="w.kind === 'wave'" class="pw-wave">🎵 6 种音浪效果</div>
+            <div v-else-if="w.kind === 'wave'" class="pw-wave">🎵 白色上下频谱条 · 88 根</div>
           </div>
 
           <footer class="wc-foot">
@@ -656,17 +653,6 @@ onUnmounted(() => offWidgetEdit?.())
         </template>
 
         <template v-else-if="modalKind === 'wave'">
-          <label class="cfg-row">
-            <span>效果</span>
-            <a-select v-model:value="form.mode" style="width: 100%">
-              <a-select-option value="bars">01 频谱柱 · 中心对称</a-select-option>
-              <a-select-option value="wave">02 流动声波 · 三重叠加</a-select-option>
-              <a-select-option value="ring">03 环形律动 · 旋转刻度</a-select-option>
-              <a-select-option value="dots">04 点阵呼吸 · 像素感</a-select-option>
-              <a-select-option value="voice">05 语音条 · 浅色形态</a-select-option>
-              <a-select-option value="ripple">06 涟漪脉冲 · 节拍扩散</a-select-option>
-            </a-select>
-          </label>
           <label class="cfg-row">
             <span>模拟节拍</span>
             <a-switch v-model:checked="form.sim" />

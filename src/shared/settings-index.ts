@@ -27,7 +27,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     pageLabel: '桌面小组件',
     section: '桌面小组件',
     title: '音浪',
-    subtitle: '六种音浪可视化：频谱 / 流体 / 环形 / 点阵 / 语音条 / 涟漪',
+    subtitle: '白色上下频谱条 · 88 根，跟随系统正在播放的音频',
     keywords: ['wave', '音浪', '频谱', '可视化', '音频', '动画', '组件'],
   },
   {
@@ -239,6 +239,23 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     subtitle: '只影响设置窗与主界面，桌面挂件保持固定样式',
     keywords: ['theme', 'dark', 'light', '暗色', '亮色', '深色', '浅色', '配色', '外观'],
   },
+  {
+    page: 'settings',
+    pageLabel: '设置',
+    section: '外观',
+    title: '磁贴主题',
+    subtitle: '整套外观：微软磨砂 / 深灰拟物 / 暗夜霓虹 / iOS 深色磨砂（玻璃 + 图标一起变）',
+    keywords: ['dock', 'magnets', 'tile', 'theme', '磁贴', '主题', '图标', '玻璃', '拟物', '材质'],
+  },
+  {
+    page: 'settings',
+    pageLabel: '设置',
+    section: '外观',
+    title: '界面字体',
+    subtitle: 'Inter / JetBrains Mono 拉丁字体 + 系统中文字体回退',
+    keywords: ['font', '字体', 'inter', 'mono', '等线', '思源', '雅黑', '排版'],
+  },
+
   {
     page: 'settings',
     pageLabel: '通用',
@@ -597,7 +614,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     pageLabel: '待办',
     section: '待办',
     title: '新增待办',
-    subtitle: '输入内容回车添加，工作台待办卡片实时同步',
+    subtitle: '弹窗添加：可选提醒时间与单次/每天/工作日/固定周几，工作台卡片实时同步',
     keywords: ['todo', 'task', '待办', '任务', '添加', '工作台', '同步'],
   },
   {
@@ -766,6 +783,15 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     subtitle: '清空灵动岛里的通知列表',
     keywords: ['clear', '清空', '通知', '消息', '删除'],
   },
+  {
+    page: 'island',
+    pageLabel: '灵动岛',
+    section: '灵动岛消息',
+    title: '展示微信消息',
+    subtitle: '开关微信提醒横幅：关闭后收到消息不弹出，只留隐藏提示',
+    keywords: ['wechat', '微信', '消息', '展示', '隐藏', '开关', '弹窗'],
+  },
+
 
   // ---------------- Dock 设置 ----------------
   {
@@ -838,7 +864,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     section: '外观',
     title: '图标主题',
     subtitle: '内置图标玻璃底的配色 / 阴影 / 彩虹描边主题',
-    keywords: ['theme', 'icon', '主题', '图标', '玻璃', '配色', '风格'],
+    keywords: ['theme', 'icon', '主题', '图标', '玻璃', '配色', '风格', '极光', '晶圆', '磨砂', 'windows', '拟物', 'ios'],
   },
   {
     page: 'dock',

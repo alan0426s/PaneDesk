@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch, type Component 
 import { listen } from '@tauri-apps/api/event'
 import { theme, App as AntApp } from 'ant-design-vue'
 import { applyTheme, cachedTheme, resolveTheme, type ThemeMode } from '@/shared/theme'
+import { cachedFont, fontStack, type FontId } from '@/shared/font'
 import { SETTINGS_INDEX, type SettingEntry } from '@/shared/settings-index'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import AppTitleBar from './components/settings/AppTitleBar.vue'
@@ -302,6 +303,12 @@ watch(selected, (v) => {
 const themeMode = ref<ThemeMode>(cachedTheme())
 applyTheme(themeMode.value)
 
+const fontId = ref<FontId>(cachedFont())
+function onFontChanged(e: Event) {
+  const v = (e as CustomEvent).detail as FontId
+  if (v) fontId.value = v
+}
+
 const antdTheme = computed(() =>
   themeMode.value === 'dark'
     ? {
@@ -317,6 +324,7 @@ const antdTheme = computed(() =>
           colorTextSecondary: 'rgba(243,243,245,.62)',
           borderRadius: 8,
           fontSize: 13,
+          fontFamily: fontStack(fontId.value),
           controlHeight: 30,
         },
       }
@@ -354,6 +362,10 @@ function onContextMenu(e: MouseEvent) {
 
 onMounted(async () => {
   document.addEventListener('contextmenu', onContextMenu)
+  // 设置页切字体 → setFont 会派发该事件，这里同步 antd token（否则只有 body 变、组件不变）
+  window.addEventListener('desk-font-changed', onFontChanged)
+  // 设置页切字体 → setFont 会派发该事件，这里同步 antd token（否则只有 body 变、组件不变）
+  window.addEventListener('desk-font-changed', onFontChanged)
   // 深链：?page=settings 落到某分类；?q=透明度 直接进搜索（托盘/验收用）
   try {
     const qs = new URLSearchParams(location.search)
@@ -390,6 +402,7 @@ onMounted(async () => {
   window.setTimeout(collectAnchors, 300)
 })
 onUnmounted(() => {
+  window.removeEventListener('desk-font-changed', onFontChanged)
   document.removeEventListener('contextmenu', onContextMenu)
   window.removeEventListener('keydown', onSearchKey)
   unlisten?.()

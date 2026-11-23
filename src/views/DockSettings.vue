@@ -505,7 +505,7 @@ function removeTile(i: number) {
 
         <SettingsRow
           title="图标主题"
-          subtitle="内置图标（开始 / 桌面整理 / 此电脑 / 计算器）那块玻璃底的配色、阴影与彩虹描边。目前只有一套，后续主题会出现在这里"
+          subtitle="整套外观：玻璃材质 + 图标造型。极光 / 微软磨砂 / 深灰拟物 / 暗夜霓虹 / iOS 深色磨砂"
         >
           <a-select
             :value="styleDraft.iconTheme || 'aurora'"

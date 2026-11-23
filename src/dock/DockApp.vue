@@ -15,6 +15,7 @@ import {
 import { useFileIcons } from '@/shared/file-icon'
 import { winListen } from '@/shared/events'
 import { iconThemeVars } from './dock-icon-theme'
+import DockGlyph from './DockGlyph.vue'
 import {
   compute,
   requiredLength,
@@ -1589,61 +1590,20 @@ onUnmounted(() => {
         >
           <!-- 开始菜单：Windows 四格徽标 -->
           <div v-if="t.kind === 'start'" class="dock-glass">
-            <svg viewBox="0 0 48 48" fill="none">
-              <rect x="7" y="7" width="15" height="15" rx="2" fill="currentColor" />
-              <rect x="26" y="7" width="15" height="15" rx="2" fill="currentColor" />
-              <rect x="7" y="26" width="15" height="15" rx="2" fill="currentColor" />
-              <rect x="26" y="26" width="15" height="15" rx="2" fill="currentColor" />
-            </svg>
+            <DockGlyph kind="start" :theme="s.iconTheme" />
           </div>
           <!-- 计算器：和开始 / 桌面整理同一套玻璃卡 + 白色线图标 -->
           <div v-else-if="t.kind === 'calculator'" class="dock-glass">
-            <svg viewBox="0 0 48 48" fill="none">
-              <rect x="11" y="6" width="26" height="36" rx="6"
-                    stroke="currentColor" stroke-width="3" />
-              <rect x="16" y="12" width="16" height="7" rx="2" fill="currentColor" />
-              <g fill="currentColor">
-                <circle cx="18" cy="26" r="2.4" />
-                <circle cx="24" cy="26" r="2.4" />
-                <circle cx="30" cy="26" r="2.4" />
-                <circle cx="18" cy="33" r="2.4" />
-                <circle cx="24" cy="33" r="2.4" />
-                <circle cx="30" cy="33" r="2.4" />
-              </g>
-            </svg>
+            <DockGlyph kind="calculator" :theme="s.iconTheme" />
           </div>
           <div v-else-if="t.kind === 'launcher'" class="dock-glass">
-            <svg viewBox="0 0 48 48">
-              <rect x="6" y="6" width="36" height="36" rx="10" fill="none" stroke="currentColor" stroke-width="3.5" />
-              <circle cx="18" cy="18" r="3" fill="currentColor" />
-              <circle cx="30" cy="18" r="3" fill="currentColor" />
-              <circle cx="18" cy="30" r="3" fill="currentColor" />
-              <circle cx="30" cy="30" r="3" fill="currentColor" />
-            </svg>
+            <DockGlyph kind="launcher" :theme="s.iconTheme" />
           </div>
           <div v-else-if="t.kind === 'thispc'" class="dock-glass">
-            <svg viewBox="0 0 48 48" fill="none">
-              <path
-                d="M6,7 H42 Q45,7 45,10 V29 Q45,32 42,32 H6 Q3,32 3,29 V10 Q3,7 6,7 Z"
-                stroke="currentColor" stroke-width="3.2" stroke-linejoin="round"
-              />
-              <path d="M24,32 V39 M15,40 H33" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" />
-              <path d="M11,14 H18 V20 H11 Z M11,24 H18 V28 H11 Z" stroke="currentColor" stroke-width="2.4" />
-            </svg>
+            <DockGlyph kind="thispc" :theme="s.iconTheme" />
           </div>
           <div v-else-if="t.kind === 'desktopicons'" class="tile-fixed">
-            <svg viewBox="0 0 48 48">
-              <path
-                d="M6,6 H42 Q45,6 45,9 V29 Q45,32 42,32 H6 Q3,32 3,29 V9 Q3,6 6,6 Z M24,32 V39 M15,40 H33"
-                fill="none" stroke="currentColor" stroke-width="3.5"
-                stroke-linejoin="round" stroke-linecap="round"
-              />
-              <path
-                d="M11,12 H15 V16 H11 Z M11,22 H15 V26 H11 Z M23,15 H37 M32,10 L37,15 L32,20 M37,24 H23 M28,19 L23,24 L28,29"
-                fill="none" stroke="currentColor" stroke-width="3.5"
-                stroke-linejoin="round" stroke-linecap="round"
-              />
-            </svg>
+            <DockGlyph kind="desktopicons" :theme="s.iconTheme" />
           </div>
           <img
             v-else-if="icons[t.target]"

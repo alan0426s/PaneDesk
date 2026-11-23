@@ -58,6 +58,120 @@ pub struct WorkbenchTodo {
     /// 空串 = 老数据（不分日期），前端一律当作「今天」。
     #[serde(default)]
     pub date: String,
+    /// 提醒时刻 `YYYY-MM-DD HH:mm`（一次性用完整日期；重复只用 HH:mm）
+    #[serde(default)]
+    pub due: String,
+    /// 重复位掩码：bit0=周一 … bit6=周日；0=一次性。
+    /// 也可用 0b1111111=每天、0b0011111=工作日、0b1100000=周末。
+    #[serde(default)]
+    pub repeat: u8,
+    /// 最近一次完成日 `YYYY-MM-DD`（重复待办靠它实现跨天自动重置）
+    #[serde(default)]
+    pub done_on: String,
+    /// 一次性待办是否已提醒过
+    #[serde(default)]
+    pub reminded: bool,
+    /// 重复待办当天是否已提醒 `YYYY-MM-DD`
+    #[serde(default)]
+    pub reminded_on: String,
+}
+
+impl WorkbenchTodo {
+    fn new(id: String, text: String, time: String, date: String, due: String, repeat: u8) -> Self {
+        Self {
+            id,
+            text,
+            done: false,
+            time,
+            date,
+            due,
+            repeat,
+            done_on: String::new(),
+            reminded: false,
+            reminded_on: String::new(),
+        }
+    }
+
+    /// 今天是否要执行（岛仔 model.rs::scheduled_on）：一次性看归属日，重复看星期位。
+    /// `weekday` 0=周一 … 6=周日。
+    pub fn scheduled_on(&self, today: &str, weekday: usize) -> bool {
+        if self.repeat == 0 {
+            self.date.is_empty() || self.date == today
+        } else {
+            self.repeat & (1 << weekday) != 0
+        }
+    }
+
+    /// 今天是否算完成（岛仔 model.rs::done_for）：一次性看 done 布尔；
+    /// 重复看 done_on 是否等于今天（次日自然变未完成 = 自动重置）。
+    pub fn done_for(&self, today: &str) -> bool {
+        if self.repeat == 0 {
+            self.done
+        } else {
+            self.done_on == today
+        }
+    }
+
+    /// 到点判定（岛仔 model.rs::reminder_due）：`now` = `YYYY-MM-DD HH:mm`。
+    pub fn reminder_due(&self, today: &str, now: &str, weekday: usize) -> bool {
+        if self.due.is_empty() {
+            return false;
+        }
+        let hhmm = self.due.rsplit(' ').next().unwrap_or(&self.due);
+        if hhmm.is_empty() || hhmm > &now[11.min(now.len())..] {
+            return false;
+        }
+        if self.repeat == 0 {
+            !self.reminded && self.scheduled_on(today, weekday)
+        } else {
+            self.scheduled_on(today, weekday)
+                && self.reminded_on != today
+                && !self.done_for(today)
+        }
+    }
+
+    fn mark_reminded(&mut self, today: &str) {
+        if self.repeat == 0 {
+            self.reminded = true;
+        } else {
+            self.reminded_on = today.to_string();
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct LocalSystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+/// 本地时间：返回 `(YYYY-MM-DD, 星期 0=周一, "YYYY-MM-DD HH:mm")`。
+/// 和 alarm.rs 一样走 Win32 GetLocalTime，不引 chrono（项目没这个依赖）。
+fn local_time() -> (String, usize, String) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(st: *mut LocalSystemTime);
+    }
+    unsafe {
+        let mut st = LocalSystemTime::default();
+        GetLocalTime(&mut st);
+        let dow = if st.day_of_week == 0 { 7 } else { st.day_of_week as usize } - 1;
+        let day = format!("{:04}-{:02}-{:02}", st.year, st.month, st.day);
+        let now = format!("{} {:02}:{:02}", day, st.hour, st.minute);
+        (day, dow, now)
+    }
+}
+
+fn local_day() -> (String, usize) {
+    let (day, dow, _) = local_time();
+    (day, dow)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -249,7 +363,21 @@ fn load(app: &AppHandle) -> WorkbenchSettings {
         return WorkbenchSettings::default();
     };
     migrate_legacy_shifts(&mut v);
-    serde_json::from_value(v).unwrap_or_default()
+    let mut s: WorkbenchSettings = serde_json::from_value(v).unwrap_or_default();
+    // 一次性迁移：待办按岛仔逻辑重写（repeat 位掩码 / due / 跨天重置），
+    // 旧格式数据（无 due/repeat）已备份到 workbench.json.todo-bak-*，这里清空一次。
+    // 标记文件保证只清一次，不会把用户后来新建的待办也删掉。
+    if let Ok(dir) = app.path().app_config_dir() {
+        let marker = dir.join("todo-schema-v2.done");
+        if !marker.exists() {
+            s.todos.clear();
+            if let Err(e) = save(app, &s) {
+                eprintln!("[workbench] todo schema migration save failed: {e}");
+            }
+            let _ = std::fs::write(marker, b"1");
+        }
+    }
+    s
 }
 
 fn save(app: &AppHandle, s: &WorkbenchSettings) -> Result<(), String> {
@@ -495,12 +623,15 @@ fn now_id() -> String {
 }
 
 /// 新增一条待办。`date` = `YYYY-MM-DD`，`time` = `HH:mm`（都从前端来）。
+/// `due` 提醒时刻 `YYYY-MM-DD HH:mm`（可空），`repeat` 重复位掩码（0=一次性）。
 #[tauri::command]
 pub fn todo_add(
     app: AppHandle,
     date: String,
     text: String,
     time: String,
+    due: Option<String>,
+    repeat: Option<u8>,
 ) -> Vec<WorkbenchTodo> {
     let mut s = load(&app);
     let text = text.trim().to_string();
@@ -509,13 +640,7 @@ pub fn todo_add(
     }
     s.todos.insert(
         0,
-        WorkbenchTodo {
-            id: now_id(),
-            text,
-            done: false,
-            time,
-            date,
-        },
+        WorkbenchTodo::new(now_id(), text, time, date, due.unwrap_or_default(), repeat.unwrap_or(0)),
     );
     save_todos_and_broadcast(&app, s)
 }
@@ -523,10 +648,71 @@ pub fn todo_add(
 #[tauri::command]
 pub fn todo_toggle(app: AppHandle, id: String) -> Vec<WorkbenchTodo> {
     let mut s = load(&app);
+    let (today, _) = local_day();
     if let Some(t) = s.todos.iter_mut().find(|t| t.id == id) {
-        t.done = !t.done;
+        if t.repeat == 0 {
+            t.done = !t.done;
+        } else {
+            // 重复待办：按 done_on==今天 判定，再勾一次=撤销今天的完成
+            t.done_on = if t.done_on == today { String::new() } else { today.clone() };
+            // 同步 done 给旧前端（桌面格子/设置页仍读 done）
+            t.done = t.done_on == today;
+        }
     }
     save_todos_and_broadcast(&app, s)
+}
+
+/// 设置待办的提醒时刻 + 重复规则（岛仔 TaskDraft 对应命令）。
+#[tauri::command]
+pub fn todo_set_reminder(
+    app: AppHandle,
+    id: String,
+    due: String,
+    repeat: u8,
+) -> Vec<WorkbenchTodo> {
+    let mut s = load(&app);
+    if let Some(t) = s.todos.iter_mut().find(|t| t.id == id) {
+        t.due = due;
+        t.repeat = repeat;
+        // 改重复规则 = 重置提醒状态（岛仔 save_task_editor 清 done_on 同理）
+        t.reminded = false;
+        t.reminded_on.clear();
+        t.done_on.clear();
+        t.done = false;
+    }
+    save_todos_and_broadcast(&app, s)
+}
+
+/// 守护线程：每 30 秒轮询到期待办，到点广播 `todo-due`（岛仔 app.rs::tick 每帧轮询）。
+pub fn start_todo_reminder(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        let (today, weekday, now) = local_time();
+        let mut s = load(&app);
+        let mut changed = false;
+        let mut due: Vec<String> = Vec::new();
+        for t in s.todos.iter_mut() {
+            // 跨天重置：重复待办昨天完成了，今天把 done 清掉（岛仔 done_for 的语义）
+            if t.repeat > 0 && t.done && t.done_on != today {
+                t.done = false;
+                changed = true;
+            }
+            if t.reminder_due(&today, &now, weekday) {
+                t.mark_reminded(&today);
+                due.push(t.text.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            if let Err(e) = save(&app, &s) {
+                eprintln!("[workbench] todo reminder save failed: {e}");
+            }
+            let _ = app.emit("workbench-todos", &s.todos);
+            for text in due {
+                let _ = app.emit("todo-due", &text);
+            }
+        }
+    });
 }
 
 #[tauri::command]

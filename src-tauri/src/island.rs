@@ -16,7 +16,8 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 pub const LABEL: &str = "island";
 
 /// 固定舞台（逻辑 px，留给阴影与展开动画）
-const STAGE_W: f64 = 880.0;
+/// 宽 940：展开面板 700×scale（scale 最大 1.15 → 805），右侧还要再挂一条 40px 球栏 + 10 间隙。
+const STAGE_W: f64 = 940.0;
 const STAGE_H: f64 = 560.0;
 /// 舞台四周的透明留白（阴影）
 const PAD: f64 = 24.0;
@@ -107,6 +108,12 @@ fn set_hidden(app: &AppHandle, hidden: bool) {
     if hidden {
         if let Some(w) = app.get_webview_window(LABEL) {
             let _ = w.set_ignore_cursor_events(true);
+        }
+    } else if let Some(w) = app.get_webview_window(LABEL) {
+        // 滑下来的瞬间重抬一次：控制中心/启动台等后弹出的 topmost 窗
+        // 可能把岛压在同一置顶带的下面（ensure_topmost 幂等，不会处理这种）。
+        if let Ok(h) = w.hwnd() {
+            crate::sys::raise_topmost(h.0 as isize);
         }
     }
 }
@@ -255,7 +262,7 @@ fn spawn(app: &AppHandle) -> Result<(), String> {
     let handle = app.clone();
     win.on_window_event(move |event| {
         if let tauri::WindowEvent::Focused(false) = event {
-            // 展开时点到别处 = 收起（和 Spotlight 一致）
+            // 展开时点到别处 = 收起（和 Spotlight 一致）。
             if mode_now() == Mode::Expanded {
                 set_mode(&handle, Mode::Collapsed);
             }
@@ -286,6 +293,12 @@ fn start_watch(app: AppHandle) {
                 if crate::sys::is_minimized(raw) {
                     crate::sys::restore_if_minimized(raw);
                 }
+                // 置顶保活：tao 的 always_on_top 只在建窗时生效一次，hide/show、
+                // explorer 重排、别的置顶窗弹出都会让岛掉出置顶带。和 dock keeper
+                // 一样每轮核对（幂等，没掉就不发 SetWindowPos，不会闪）。
+                // tool-window 位同理会被 set_ignore_cursor_events 整体重写抹掉。
+                crate::sys::ensure_tool_window(raw);
+                crate::sys::ensure_topmost(raw);
             }
             let Ok(pos) = win.outer_position() else {
                 continue;
@@ -306,6 +319,19 @@ fn start_watch(app: AppHandle) {
                 && ly >= top
                 && ly <= top + h
                 && (lx - rx).powi(2) + (ly - ry).powi(2) <= r * r;
+
+            // 展开态：岛体右缘外挂着三颗 40px 小圆球（球栏），那一条也要接收鼠标，
+            // 否则 set_ignore_cursor_events(true) 会把点击透给桌面，球就点不动了。
+            // 横向：右缘 + 8px 间隙，宽 46px；纵向：岛体中线上下各 80px（3 球 136 高）。
+            // 注意 island_size 已经乘过 scale，这里不要再乘。
+            let mid_y = top + h / 2.0;
+            let rail_l = STAGE_W / 2.0 + w / 2.0 + 8.0;
+            let in_rail = mode_now() == Mode::Expanded
+                && lx >= rail_l
+                && lx <= rail_l + 46.0
+                && ly >= mid_y - 80.0
+                && ly <= mid_y + 80.0;
+            let inside = inside || in_rail;
 
             // 顶部热区：工作区最上面 8px，横向围绕岛体中心
             let (wa_x, wa_y, _wa_w, _wa_h) = work_area(&app);

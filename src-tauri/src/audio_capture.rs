@@ -46,10 +46,14 @@ const FREQ_MIN: f64 = 30.0;
 const FREQ_MAX: f64 = 18000.0;
 /// 最多处理的声道数（和 Rainmeter 的 MAX_CHANNELS 对齐）
 pub const MAX_CHANNELS: usize = 8;
-/// 无新 buffer 超过此时长 → 全部清零（解决"停播后 Windows 留最后一帧"）
-const EMPTY_TIMEOUT: Duration = Duration::from_millis(500);
+/// 无新 buffer 超过此时长 → 全部清零（解决"停播后 Windows 留最后一帧"）。
+/// 注意必须明显大于 POLL_INTERVAL，否则高频轮询时刚拿到的数据会被看门狗立刻抹掉。
+const EMPTY_TIMEOUT: Duration = Duration::from_millis(1200);
 /// 没捕获客户端时，多久重试一次建设备
 const DEVICE_RETRY: Duration = Duration::from_millis(1500);
+/// 事件没 signal 时的主动轮询间隔：很多驱动/虚拟声卡（含 AMD Streaming）不发
+/// LOOPBACK 事件，等 1.5s 才读一次会「跳一下卡一下」。80ms 稳稳够，且远小于看门狗。
+const POLL_INTERVAL: Duration = Duration::from_millis(80);
 /// 缓冲时长 1 秒（10000000 参考时间单位/秒）
 const REFTIMES_PER_SEC: i64 = 10_000_000;
 /// 分贝映射灵敏度（越大越平缓）
@@ -76,6 +80,7 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 fn snapshot() -> &'static Arc<Mutex<AudioSnapshot>> {
     SNAPSHOT.get_or_init(|| Arc::new(Mutex::new(AudioSnapshot::default())))
 }
+
 
 /// 在 setup 里调用一次：启动常驻分析线程（幂等）
 pub fn init() {
@@ -208,10 +213,11 @@ fn analyzer_thread() -> Result<(), String> {
             }
         }
 
-        let got_event = unsafe { WaitForSingleObject(event, 100) }.0 == 0;
-        // 事件驱动 + 超时兜底（照 Rainmeter：samplesReady || pollElapsed >= DEVICE_TIMEOUT）。
-        // 有些设备/驱动不 signal 事件，或当前无播放时事件不发，超时也要主动轮询。
-        let timeout_poll = now.duration_since(last_poll) >= DEVICE_RETRY;
+        let got_event = unsafe { WaitForSingleObject(event, 20) }.0 == 0;
+        // 事件驱动 + 高频主动兜底。Rainmeter 是 UI 线程每帧（16ms）调用，
+        // 所以它的 DEVICE_TIMEOUT=1.5s 够用；我们是常驻线程，能主动 80ms 轮询一次，
+        // 不能照搬 1.5s —— 那样事件不 signal 时看门狗会先把数据清零，表现为「跳一下就卡住」。
+        let timeout_poll = now.duration_since(last_poll) >= POLL_INTERVAL;
         if timeout_poll {
             last_poll = now;
         }
@@ -270,7 +276,8 @@ fn analyzer_thread() -> Result<(), String> {
             }
 
             // 看门狗：停播后清零
-            if last_fill.elapsed() >= EMPTY_TIMEOUT {
+            let silent_for = last_fill.elapsed();
+            if silent_for >= EMPTY_TIMEOUT {
                 for c in 0..MAX_CHANNELS {
                     rms[c] = 0.0;
                     peak[c] = 0.0;
@@ -278,6 +285,13 @@ fn analyzer_thread() -> Result<(), String> {
                     fft_out[c].fill(0.0);
                     band_out[c] = [0.0; BANDS];
                 }
+            }
+            // 设备自愈：明明在放音乐却 5s 拿不到一个 buffer，多半是 WASAPI 客户端卡死
+            // （驱动切换/虚拟声卡常见）。直接丢掉重建，比一直卡在 0 强。
+            if silent_for >= Duration::from_secs(5) {
+                eprintln!("[audio-capture] 5s 无 buffer，重建音频客户端");
+                ctx = None;
+                last_try = Instant::now() - DEVICE_RETRY;
             }
         }
 
@@ -297,6 +311,7 @@ fn analyzer_thread() -> Result<(), String> {
             let p = (0..channels).map(|c| peak[c]).sum::<f32>() / channels as f32;
             s.peak = p.clamp(0.0, 1.0);
             s.active = ctx.is_some() && last_fill.elapsed() < EMPTY_TIMEOUT;
+
         }
     }
 

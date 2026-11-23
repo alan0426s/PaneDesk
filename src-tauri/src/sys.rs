@@ -601,6 +601,15 @@ pub fn hide_window(hwnd: isize) {
     }
 }
 
+/// 显示但不激活（不抢焦点）。NOACTIVATE 窗口专用：tao 的 `show()` 会带激活语义，
+/// 让刚展开的主岛收到 `Focused(false)` 而立刻收起（表现成「点开闪一下就关」）。
+/// 与 `hide_window` 成对使用，绕过 tao 的可见性缓存。
+pub fn show_window_noactivate(hwnd: isize) {
+    unsafe {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+
 /// 一次性设置窗口的屏幕物理矩形（位置 + 尺寸同一帧生效）。
 ///
 /// 分开调 set_size / set_position 会先按旧左上角把窗口变高、再整体上移，
@@ -666,6 +675,31 @@ pub fn ensure_topmost(hwnd: isize) -> bool {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
         GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0
+    }
+}
+
+/// 无条件把窗口重抬到置顶带最前（`HWND_TOPMOST`，不动位置/尺寸/焦点）。
+///
+/// 与 `ensure_topmost` 的区别：后者幂等，只在「掉出置顶带」时才动作，解决不了
+/// 「位还在、但被后弹出的另一个 topmost 窗（控制中心/启动台等）压住」的情况。
+/// 岛滑下 / 展开时调一次即可，不要在 16ms 看守循环里高频调用（会把别的置顶窗压回去）。
+pub fn raise_topmost(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        if GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != 0 {
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+        }
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
     }
 }
 

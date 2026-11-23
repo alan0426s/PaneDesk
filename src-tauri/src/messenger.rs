@@ -79,13 +79,19 @@ const HSHELL_RUDEAPPACTIVATED: u32 = HSHELL_WINDOWACTIVATED | 0x8000;
 pub struct MessengerSettings {
     pub qq_enabled: bool,
     pub wechat_enabled: bool,
+    /// 微信提醒是否在灵动岛展示；关闭时仍监听，但不弹横幅（内容按设置隐藏）
+    #[serde(default = "default_true")]
+    pub wechat_show: bool,
 }
+
+fn default_true() -> bool { true }
 
 impl Default for MessengerSettings {
     fn default() -> Self {
         Self {
             qq_enabled: true,
             wechat_enabled: true,
+            wechat_show: true,
         }
     }
 }
@@ -131,6 +137,8 @@ pub struct WechatState {
 pub struct MessengerSnapshot {
     pub notifications: NotifyState,
     pub wechat: WechatState,
+    /// 与 MessengerSettings.wechat_show 同步，前端据此决定是否弹微信横幅
+    pub wechat_show: bool,
     /// 未读条数：key = 规范化 exe 全路径（小写、`/` 统一成 `\\`），value = 条数。
     /// Dock 常驻磁贴按自己的 target 查这张表画红点。
     pub unread: HashMap<String, u32>,
@@ -206,6 +214,7 @@ fn snapshot(service: &Service) -> MessengerSnapshot {
         .map(|i| MessengerSnapshot {
             notifications: i.notifications.clone(),
             wechat: i.wechat.clone(),
+            wechat_show: i.settings.wechat_show,
             unread: i.unread.clone(),
             reminders: i.reminders.clone(),
         })
@@ -338,6 +347,10 @@ fn exe_for_aumid(aumid: &str) -> Option<String> {
             .map(|p| p.to_string_lossy().to_string())
     } else if a == "qq" || a.contains("tencent.qq") {
         qq_executable().ok().map(|p| p.to_string_lossy().to_string())
+    } else if a.contains("workbuddy") || a.contains("codebuddy") {
+        // WorkBuddy 的 AUMID 在 AppsFolder 里解析不到（且失败会被负缓存，永远拿不到图标），
+        // 直接从它的安装目录取 exe，再用系统图标渲染到通知横幅/消息列表。
+        workbuddy_executable().ok().map(|p| p.to_string_lossy().to_string())
     } else {
         // 其它应用（WorkBuddy、Telegram、各种快捷方式注册的 AUMID）走 AppsFolder 解析。
         // 通知里只有 AUMID，Dock 磁贴存的是桌面 .lnk，两边只能靠真实 exe 路径对齐。
@@ -469,13 +482,37 @@ fn mark_read_for(inner: &mut Inner, exe: &str) -> bool {
     recount_unread(inner)
 }
 
+/// WinRT GetLogo 拿不到时，退回「AUMID → exe → 系统图标」。
+/// sys::icon_data_url 内部临时 CoInitializeEx(STA)，必须在独立线程跑，
+/// 否则会把通知轮询线程钉成 STA（和 UIA 线程同一类死锁坑）。
+fn exe_icon(aumid: &str) -> String {
+    let Some(exe) = exe_for_aumid(aumid) else {
+        return String::new();
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::sys::icon_data_url(&exe, 64));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(4))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// 通知来源的应用图标。
+/// 优先「AUMID → exe → 系统图标」（用户要的真实应用图标，WinRT GetLogo 拿到的
+/// 往往是 Toast 里自带的字母 logo，比如 WorkBuddy 的蓝紫 W）；exe 取不到再退回
+/// WinRT DisplayInfo.GetLogo。sys::icon_data_url 内部临时 CoInitializeEx(STA)，
+/// 必须在独立线程跑（见 exe_icon），否则通知轮询线程会被钉成 STA。
 fn app_icon(info: &AppInfo, aumid: &str) -> String {
     if let Ok(cache) = ICONS.lock() {
         if let Some(icon) = cache.get(aumid) {
             return icon.clone();
         }
     }
-    let icon = (|| -> Option<String> {
+    let mut icon = exe_icon(aumid);
+    if icon.is_empty() {
+        icon = (|| -> Option<String> {
         let display = info.DisplayInfo().ok()?;
         let logo = display
             .GetLogo(Size {
@@ -505,10 +542,13 @@ fn app_icon(info: &AppInfo, aumid: &str) -> String {
             "data:{mime};base64,{}",
             general_purpose::STANDARD.encode(buf)
         ))
-    })()
-    .unwrap_or_default();
-    if let Ok(mut cache) = ICONS.lock() {
-        cache.insert(aumid.to_string(), icon.clone());
+        })().unwrap_or_default();
+    }
+    // 空图标不写缓存：下次轮询时应用装好/COM 可用了还能补上
+    if !icon.is_empty() {
+        if let Ok(mut cache) = ICONS.lock() {
+            cache.insert(aumid.to_string(), icon.clone());
+        }
     }
     icon
 }
@@ -897,6 +937,17 @@ impl Drop for Hook {
 
 static WECHAT_SIGNAL: LazyLock<Mutex<Option<(WechatSignal, String)>>> =
     LazyLock::new(|| Mutex::new(None));
+
+/// WorkBuddy 客户端 exe。它的 AUMID 在 shell:AppsFolder 里解析不到，
+/// 通知图标只能靠安装目录里的 exe 走系统图标回退。
+fn workbuddy_executable() -> Result<PathBuf, String> {
+    let base = std::env::var_os("LOCALAPPDATA").ok_or("未找到本机用户目录")?;
+    let exe = PathBuf::from(base).join("Programs/WorkBuddy/WorkBuddy.exe");
+    if exe.is_file() {
+        return Ok(exe);
+    }
+    Err("未找到 WorkBuddy 客户端".into())
+}
 
 fn wechat_executable() -> Result<PathBuf, String> {
     for (key, name) in [
@@ -1483,6 +1534,20 @@ pub fn set_wechat_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
         inner.wechat.pending = false;
         inner.wechat.error = None;
         inner.wechat.status = if enabled { "waiting" } else { "disabled" }.into();
+        inner.settings.clone()
+    };
+    save_settings(&app, &settings)?;
+    publish(&app, service);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_wechat_show(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let Some(service) = service() else { return Err("消息服务尚未就绪".into()); };
+    let settings = {
+        let Ok(mut inner) = service.inner.lock() else { return Err("消息状态不可用".into()); };
+        inner.settings.wechat_show = enabled;
+        if !enabled { inner.wechat.pending = false; }
         inner.settings.clone()
     };
     save_settings(&app, &settings)?;

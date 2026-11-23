@@ -52,7 +52,7 @@ body,
     0 6px 16px rgba(0, 0, 0, 0.32),
     0 2px 6px rgba(0, 0, 0, 0.22);
   color: var(--dlg-fg);
-  font-family: 'Microsoft YaHei UI Light', 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
+  font-family: var(--app-font, 'Microsoft YaHei UI Light', 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif);
   overflow: hidden;
   cursor: default;
   user-select: none;

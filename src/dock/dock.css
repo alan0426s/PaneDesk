@@ -6,7 +6,7 @@ body,
   padding: 0;
   background: transparent;
   overflow: hidden;
-  font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  font-family: var(--app-font, -apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif);
 }
 
 .dock-root {
@@ -328,6 +328,7 @@ body,
   /* 颜色 / 阴影 / 描边全部走主题变量（见 src/dock/dock-icon-theme.ts），
      var() 的兜底值就是原先写死的那套「极光玻璃」，没有主题也不会变样 */
   background:
+    var(--dock-glass-grain, none),
     var(--dock-glass-blob-a, radial-gradient(90% 70% at 10% 4%, rgba(255, 170, 205, 0.34), transparent 62%)),
     var(--dock-glass-blob-b, radial-gradient(85% 80% at 100% 100%, rgba(135, 190, 255, 0.32), transparent 62%)),
     var(--dock-glass-blob-c, radial-gradient(60% 55% at 88% 6%, rgba(255, 225, 150, 0.28), transparent 70%)),
@@ -354,7 +355,7 @@ body,
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  padding: 2px;
+  padding: var(--dock-glass-ring-w, 2px);
   background: var(
     --dock-glass-ring,
     linear-gradient(135deg,
@@ -368,7 +369,8 @@ body,
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
-  opacity: 0.9;
+  opacity: var(--dock-glass-ring-a, 0.9);
+  box-shadow: var(--dock-glass-halo, 0 0 0 rgba(0, 0, 0, 0));
   transition: opacity 0.2s ease;
   pointer-events: none;
   z-index: 3;
@@ -377,11 +379,11 @@ body,
 .dock-glass > svg {
   position: relative;
   z-index: 2;
-  width: 56%;
-  height: 56%;
+  width: var(--dock-glass-glyph-size, 56%);
+  height: var(--dock-glass-glyph-size, 56%);
   color: #fff;
-  /* 白图标靠柔和投影在浅玻璃上立起来 */
-  filter: drop-shadow(0 2px 3px rgba(30, 42, 80, 0.48));
+  /* 白图标靠柔和投影在浅玻璃上立起来；暗夜霓虹主题会换成橙色外发光 */
+  filter: var(--dock-glass-glyph-glow, drop-shadow(0 2px 3px rgba(30, 42, 80, 0.48)));
 }
 
 /* 状态圆环是细线图形，48px 下比其他图标更容易糊，单独放大一档 */

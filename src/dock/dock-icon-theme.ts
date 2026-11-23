@@ -37,8 +37,121 @@ const AURORA: DockIconTheme = {
   },
 }
 
+/**
+ * 主题 = 玻璃底（形状 / 材质 / 描边 / 发光）+ 图标造型（见 DockGlyph.vue）。
+ * 四套均参照 other/ 里的参考图：
+ *   softFrost  微软风超薄磨砂（图1/图2：白磨砂 + 四色图标 + 水彩投影）
+ *   graphite   深灰拟物 3D（图3：银灰硅胶/金属，纯黑白灰）
+ *   neonGlow   暗夜霓虹（图4：黑色圆形玻璃 + 橙色发光描边）
+ *   iosFrost   iOS 深色磨砂（图5：深绿灰磨砂 + 米白线性图标）
+ */
+
+/** 微软风超薄磨砂玻璃：乳白半透明、极细白边、柔和水彩投影 */
+const SOFT_FROST: DockIconTheme = {
+  label: '微软磨砂',
+  vars: {
+    '--dock-glass-grain': 'none',
+    '--dock-glass-blob-a': 'radial-gradient(95% 80% at 14% 0%, rgba(255,255,255,0.75), transparent 62%)',
+    '--dock-glass-blob-b': 'radial-gradient(85% 80% at 92% 100%, rgba(214,226,248,0.4), transparent 66%)',
+    '--dock-glass-blob-c': 'radial-gradient(60% 55% at 86% 6%, rgba(236,242,255,0.5), transparent 70%)',
+    '--dock-glass-core':
+      'linear-gradient(150deg, rgba(255,255,255,0.92) 0%, rgba(240,244,252,0.8) 48%, rgba(222,230,244,0.74) 100%)',
+    '--dock-glass-border': 'rgba(255,255,255,0.98)',
+    '--dock-glass-shadow':
+      '0 8px 20px rgba(150,164,196,0.22), 0 2px 6px rgba(150,164,196,0.14), inset 0 1px 0 rgba(255,255,255,1), inset 0 -2px 8px rgba(120,140,180,0.12)',
+    '--dock-glass-ring': 'linear-gradient(135deg, rgba(255,255,255,1), rgba(228,238,255,0.4) 55%, rgba(255,246,240,0.85))',
+    '--dock-glass-ring-w': '1px',
+    '--dock-glass-ring-a': '0.7',
+    '--dock-glass-halo': '0 0 0 rgba(0,0,0,0)',
+    '--dock-glass-glyph': '#2f6db5',
+    '--dock-glass-glyph-size': '64%',
+    '--dock-glass-glyph-glow': 'drop-shadow(0 2px 3px rgba(40,60,100,0.22))',
+    '--dock-glass-radius': '26%',
+    '--dock-glass-blur': 'blur(10px) saturate(120%)',
+  },
+}
+
+/** 深灰拟物 3D：银灰渐变、厚实内凹、无模糊、弱描边 */
+const GRAPHITE: DockIconTheme = {
+  label: '深灰拟物',
+  vars: {
+    '--dock-glass-grain':
+      'repeating-linear-gradient(118deg, rgba(255,255,255,0.09) 0 1px, rgba(255,255,255,0) 1px 4px, rgba(0,0,0,0.16) 4px 5px, rgba(255,255,255,0) 5px 9px)',
+    '--dock-glass-blob-a': 'linear-gradient(rgba(0,0,0,0), rgba(0,0,0,0))',
+    '--dock-glass-blob-b': 'linear-gradient(rgba(0,0,0,0), rgba(0,0,0,0))',
+    '--dock-glass-blob-c': 'linear-gradient(rgba(0,0,0,0), rgba(0,0,0,0))',
+    '--dock-glass-core': 'linear-gradient(160deg, #9a9fa9 0%, #6a6f7a 34%, #42464f 72%, #2b2e35 100%)',
+    '--dock-glass-border': 'rgba(255,255,255,0.18)',
+    '--dock-glass-shadow':
+      '0 10px 20px rgba(0,0,0,0.45), inset 0 2px 1px rgba(255,255,255,0.45), inset 0 -5px 10px rgba(0,0,0,0.55), inset 0 0 0 1px rgba(0,0,0,0.25)',
+    '--dock-glass-ring': 'linear-gradient(135deg, rgba(255,255,255,0.38), rgba(255,255,255,0.02) 60%, rgba(255,255,255,0.14))',
+    '--dock-glass-ring-w': '1px',
+    '--dock-glass-ring-a': '0.18',
+    '--dock-glass-halo': '0 0 0 rgba(0,0,0,0)',
+    '--dock-glass-glyph': '#e6e9ee',
+    '--dock-glass-glyph-size': '56%',
+    '--dock-glass-glyph-glow': 'drop-shadow(0 2px 2px rgba(0,0,0,0.55))',
+    '--dock-glass-radius': '28%',
+    '--dock-glass-blur': 'blur(0px) saturate(105%)',
+  },
+}
+
+/** 暗夜霓虹：黑色圆形玻璃球 + 橙色发光描边（图标也发光） */
+const NEON_GLOW: DockIconTheme = {
+  label: '暗夜霓虹',
+  vars: {
+    '--dock-glass-grain': 'none',
+    '--dock-glass-blob-a': 'radial-gradient(80% 70% at 34% 24%, rgba(255,255,255,0.16), transparent 58%)',
+    '--dock-glass-blob-b': 'radial-gradient(70% 70% at 78% 88%, rgba(255,120,50,0.2), transparent 62%)',
+    '--dock-glass-blob-c': 'radial-gradient(55% 50% at 82% 10%, rgba(255,150,90,0.14), transparent 70%)',
+    '--dock-glass-core': 'radial-gradient(circle at 38% 30%, rgba(74,76,84,0.92) 0%, rgba(26,26,30,0.95) 62%, rgba(12,12,14,0.98) 100%)',
+    '--dock-glass-border': 'rgba(255,255,255,0.12)',
+    '--dock-glass-shadow':
+      '0 10px 26px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.18), inset 0 -6px 14px rgba(0,0,0,0.7)',
+    '--dock-glass-ring': 'linear-gradient(140deg, rgba(255,196,150,0.75), rgba(255,120,40,0.35) 45%, rgba(255,255,255,0.12) 70%, rgba(255,150,80,0.5))',
+    '--dock-glass-ring-w': '1px',
+    '--dock-glass-ring-a': '0.55',
+    '--dock-glass-halo': '0 0 20px rgba(255,120,45,0.35)',
+    '--dock-glass-glyph': '#ff8a3d',
+    '--dock-glass-glyph-size': '42%',
+    '--dock-glass-glyph-glow': 'drop-shadow(0 0 5px rgba(255,140,60,0.9))',
+    '--dock-glass-radius': '50%',
+    '--dock-glass-blur': 'blur(8px) saturate(115%)',
+  },
+}
+
+/** iOS 深色磨砂：深绿灰磨砂 + 细磨砂颗粒 + 米白线性图标 */
+const IOS_FROST: DockIconTheme = {
+  label: 'iOS 深色磨砂',
+  vars: {
+    '--dock-glass-grain':
+      'repeating-linear-gradient(135deg, rgba(255,255,255,0.04) 0 1px, rgba(0,0,0,0.05) 1px 2px, rgba(255,255,255,0) 2px 5px)',
+    '--dock-glass-blob-a': 'radial-gradient(95% 80% at 18% 0%, rgba(150,196,172,0.3), transparent 66%)',
+    '--dock-glass-blob-b': 'radial-gradient(85% 80% at 100% 100%, rgba(110,150,170,0.28), transparent 68%)',
+    '--dock-glass-blob-c': 'radial-gradient(65% 60% at 86% 8%, rgba(190,205,200,0.16), transparent 72%)',
+    '--dock-glass-core':
+      'linear-gradient(160deg, rgba(104,120,116,0.74) 0%, rgba(52,64,64,0.84) 52%, rgba(30,38,40,0.88) 100%)',
+    '--dock-glass-border': 'rgba(255,255,255,0.2)',
+    '--dock-glass-shadow':
+      '0 12px 26px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.16), inset 0 -4px 12px rgba(0,0,0,0.5)',
+    '--dock-glass-ring': 'linear-gradient(140deg, rgba(255,255,255,0.42), rgba(200,220,210,0.12) 55%, rgba(255,255,255,0.2))',
+    '--dock-glass-ring-w': '1px',
+    '--dock-glass-ring-a': '0.38',
+    '--dock-glass-halo': '0 0 0 rgba(0,0,0,0)',
+    '--dock-glass-glyph': '#eef2ee',
+    '--dock-glass-glyph-size': '54%',
+    '--dock-glass-glyph-glow': 'drop-shadow(0 2px 4px rgba(0,0,0,0.45))',
+    '--dock-glass-radius': '26%',
+    '--dock-glass-blur': 'blur(18px) saturate(130%)',
+  },
+}
+
 export const DOCK_ICON_THEMES: Record<string, DockIconTheme> = {
   aurora: AURORA,
+  softFrost: SOFT_FROST,
+  graphite: GRAPHITE,
+  neonGlow: NEON_GLOW,
+  iosFrost: IOS_FROST,
 }
 
 export const DEFAULT_ICON_THEME = 'aurora'
