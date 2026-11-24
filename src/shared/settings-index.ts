@@ -973,6 +973,22 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     keywords: ['focus', '专注', '番茄钟', '时长', '分钟'],
   },
   {
+    page: 'diskclean',
+    pageLabel: 'C 盘清理',
+    section: 'C 盘清理',
+    title: '重新扫描',
+    subtitle: '只读扫描临时文件 / 浏览器与应用缓存 / 旧下载等 13 类',
+    keywords: ['disk', 'clean', '清理', 'c盘', '垃圾', '缓存', '扫描', '空间'],
+  },
+  {
+    page: 'diskclean',
+    pageLabel: 'C 盘清理',
+    section: 'C 盘清理',
+    title: '清理选中项',
+    subtitle: '勾选的项目全部移入回收站，可还原；系统目录与占用文件跳过',
+    keywords: ['clean', '清理', '删除', '回收站', '安全'],
+  },
+  {
     page: 'alarm',
     pageLabel: '闹钟',
     section: '新增闹钟',

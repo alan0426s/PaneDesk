@@ -3,6 +3,7 @@
 mod commands;
 mod tidy;
 mod alarm;
+mod disk_clean;
 mod account;
 mod todo_card;
 mod config;
@@ -516,6 +517,10 @@ fn main() {
             workbench::todo_remove,
             workbench::todo_update,
             workbench::todo_set_reminder,
+            disk_clean::clean_scan,
+            disk_clean::clean_run,
+            disk_clean::clean_disable_hibernation,
+            disk_clean::clean_empty_recycle_bin,
             focus_water::focus_water_state,
             focus_water::focus_start,
             focus_water::focus_pause,

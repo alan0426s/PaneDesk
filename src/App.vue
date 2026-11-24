@@ -7,6 +7,7 @@ import { cachedFont, fontStack, type FontId } from '@/shared/font'
 import { SETTINGS_INDEX, type SettingEntry } from '@/shared/settings-index'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import AppTitleBar from './components/settings/AppTitleBar.vue'
+import NavGlyph from './components/settings/NavGlyph.vue'
 import DockSettings from './views/DockSettings.vue'
 import CellSettings from './views/CellSettings.vue'
 import LauncherSettings from './views/LauncherSettings.vue'
@@ -21,6 +22,7 @@ import ShortcutSettings from './views/ShortcutSettings.vue'
 import TidySettings from './views/TidySettings.vue'
 import AlarmSettings from './views/AlarmSettings.vue'
 import ReminderSettings from './views/ReminderSettings.vue'
+import DiskCleanSettings from './views/DiskCleanSettings.vue'
 import DownloadCenter from './views/DownloadCenter.vue'
 import NetworkSettings from './views/NetworkSettings.vue'
 
@@ -28,29 +30,30 @@ const selected = ref(['dock'])
 const query = ref('')
 
 /**
- * 左侧分类。图标用 emoji —— 参考的 DeskBox 设置中心就是「彩色小图标 + 文字」，
+ * 左侧分类。图标是 17 枚互不重复的晶圆玻璃切片（NavGlyph），
  * 选中项左侧有一条强调色竖条。
  */
 const navItems = [
   // 工作台先整体停用（用户要求：不渲染任何工作台相关入口）。
   // 恢复时把这一行和 pageMap 里的 workbench 一起放开即可。
   // { key: 'workbench', label: '工作台', icon: '🌌' },
-  { key: 'widgets', label: '桌面小组件', icon: '🪟' },
-  { key: 'island', label: '灵动岛', icon: '🏝️' },
-  { key: 'dock', label: 'Dock 设置', icon: '🧩' },
-  { key: 'launcher', label: '桌面整理', icon: '🗂️' },
-  { key: 'tidy', label: '一键整理', icon: '🧹' },
-  { key: 'alarm', label: '闹钟', icon: '⏰' },
-  { key: 'reminder', label: '提醒', icon: '⏳' },
-  { key: 'cells', label: '桌面格子', icon: '🧱' },
-  { key: 'memo', label: '随记', icon: '📝' },
-  { key: 'download', label: '下载中心', icon: '📥' },
-  { key: 'network', label: '异地联机', icon: '🌐' },
-  { key: 'toolbox', label: '工具箱', icon: '🧰' },
-  { key: 'shortcuts', label: '快捷键管理', icon: '⌨️' },
-  { key: 'todo', label: '待办', icon: '✅' },
-  { key: 'capture', label: '快速捕获', icon: '⚡' },
-  { key: 'settings', label: '设置', icon: '⚙️' },
+  { key: 'widgets', label: '桌面小组件', icon: 'widgets' },
+  { key: 'island', label: '灵动岛', icon: 'island' },
+  { key: 'dock', label: 'Dock 设置', icon: 'dock' },
+  { key: 'launcher', label: '桌面整理', icon: 'launcher' },
+  { key: 'tidy', label: '一键整理', icon: 'tidy' },
+  { key: 'alarm', label: '闹钟', icon: 'alarm' },
+  { key: 'reminder', label: '提醒', icon: 'reminder' },
+  { key: 'diskclean', label: 'C 盘清理', icon: 'diskclean' },
+  { key: 'cells', label: '桌面格子', icon: 'cells' },
+  { key: 'memo', label: '随记', icon: 'memo' },
+  { key: 'download', label: '下载中心', icon: 'download' },
+  { key: 'network', label: '异地联机', icon: 'network' },
+  { key: 'toolbox', label: '工具箱', icon: 'toolbox' },
+  { key: 'shortcuts', label: '快捷键管理', icon: 'shortcuts' },
+  { key: 'todo', label: '待办', icon: 'todo' },
+  { key: 'capture', label: '快速捕获', icon: 'capture' },
+  { key: 'settings', label: '设置', icon: 'settings' },
 ]
 
 /* ---------------- 设置搜索 ----------------
@@ -117,6 +120,7 @@ const pageMap: Record<string, Component> = {
   tidy: TidySettings,
   alarm: AlarmSettings,
   reminder: ReminderSettings,
+  diskclean: DiskCleanSettings,
   cells: CellSettings,
   memo: MemoSettings,
   download: DownloadCenter,
@@ -434,7 +438,7 @@ onUnmounted(() => {
                 :data-key="it.key"
                 @click="onNavClick(it)"
               >
-                <span class="nav-icon">{{ it.icon }}</span>
+                <span class="nav-icon"><NavGlyph :kind="it.icon" /></span>
                 <span class="nav-label">{{ it.label }}</span>
                 <!-- 展开箭头：点菜单本身展开/收起它的小菜单列表 -->
                 <span class="nav-arrow">{{ expanded === it.key ? '▾' : '▸' }}</span>
@@ -754,10 +758,14 @@ onUnmounted(() => {
 }
 
 .nav-icon {
-  width: 18px;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 15px;
   line-height: 1;
-  text-align: center;
 }
 
 .nav-empty {
