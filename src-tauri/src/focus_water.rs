@@ -36,7 +36,15 @@ pub struct Pomo {
     pub running: bool,
     /// 上次 tick 的 Unix 毫秒（用于按真实 elapsed 扣减，避免线程卡顿导致计时偏慢）
     pub last_tick_ms: i64,
+    /// 专注 / 休息时长（分钟），可在「提醒」设置页改；旧 json 缺字段时按 25/5 兜底
+    #[serde(default = "default_focus_minutes")]
+    pub focus_minutes: u64,
+    #[serde(default = "default_rest_minutes")]
+    pub rest_minutes: u64,
 }
+
+fn default_focus_minutes() -> u64 { 25 }
+fn default_rest_minutes() -> u64 { 5 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,7 +80,10 @@ pub struct FocusWaterStore {
 impl Default for FocusWaterStore {
     fn default() -> Self {
         Self {
-            pomo: Pomo { phase: Phase::Focus, remaining: 25.0 * 60.0, running: false, last_tick_ms: now_ms() },
+            pomo: Pomo {
+                phase: Phase::Focus, remaining: 25.0 * 60.0, running: false,
+                last_tick_ms: now_ms(), focus_minutes: 25, rest_minutes: 5,
+            },
             water: Water {
                 date: String::new(),
                 drunk: 0,
@@ -218,10 +229,11 @@ fn tick(app: &AppHandle) {
                     Phase::Focus => Phase::Rest,
                     Phase::Rest => Phase::Focus,
                 };
-                s.pomo.remaining = match s.pomo.phase {
-                    Phase::Focus => 25.0 * 60.0,
-                    Phase::Rest => 5.0 * 60.0,
+                let mins = match s.pomo.phase {
+                    Phase::Focus => s.pomo.focus_minutes,
+                    Phase::Rest => s.pomo.rest_minutes,
                 };
+                s.pomo.remaining = mins as f64 * 60.0;
                 s.pomo.running = false;
                 events.push(("focus-phase", format!("该{}了", s.pomo.phase.label())));
             }
@@ -319,8 +331,13 @@ pub fn focus_set_phase(app: AppHandle, phase: String) -> FocusWaterStore {
 pub fn drink_water(app: AppHandle) -> FocusWaterStore {
     with_store(|s| {
         let (_, hour, _) = local_time();
-        s.water.drunk = (s.water.drunk + s.water.serving).min(s.water.goal * 4);
-        s.water.last_drink = Some((s.water.serving, hour));
+        // 不再允许超过每日目标；last_drink 记「实际加了多少」，撤销才能精确回滚
+        let before = s.water.drunk;
+        s.water.drunk = (s.water.drunk + s.water.serving).min(s.water.goal);
+        let added = s.water.drunk - before;
+        if added > 0 {
+            s.water.last_drink = Some((added, hour));
+        }
         s.water.last_reminder_min = now_ms() / 60_000;
         s.clone()
     });
@@ -356,13 +373,15 @@ pub fn focus_water_settings(
 ) -> FocusWaterStore {
     with_store(|s| {
         if let Some(v) = focus_minutes {
+            s.pomo.focus_minutes = v.clamp(1, 180);
             if s.pomo.phase == Phase::Focus && !s.pomo.running {
-                s.pomo.remaining = (v * 60) as f64;
+                s.pomo.remaining = s.pomo.focus_minutes as f64 * 60.0;
             }
         }
         if let Some(v) = rest_minutes {
+            s.pomo.rest_minutes = v.clamp(1, 60);
             if s.pomo.phase == Phase::Rest && !s.pomo.running {
-                s.pomo.remaining = (v * 60) as f64;
+                s.pomo.remaining = s.pomo.rest_minutes as f64 * 60.0;
             }
         }
         if let Some(v) = water_goal { s.water.goal = v.max(100); }

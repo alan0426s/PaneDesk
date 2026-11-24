@@ -31,6 +31,13 @@ struct AlarmsFile {
     /// 「再等一会儿」延时分钟数（1–30，默认 5）
     #[serde(default = "default_snooze")]
     pub snooze_minutes: u32,
+    /// 到点提示方式：popup=独立弹窗（默认），island=灵动岛横幅
+    #[serde(default = "default_notify_mode")]
+    pub notify_mode: String,
+}
+
+fn default_notify_mode() -> String {
+    "popup".into()
 }
 
 fn default_snooze() -> u32 {
@@ -62,7 +69,11 @@ fn save(app: &AppHandle, f: &mut AlarmsFile) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     std::fs::write(&p, serde_json::to_string_pretty(f).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // 配置一变就广播：设置页加/删/开关闹钟时，灵动岛的闹钟页实时跟上
+    let _ = app.emit("alarms-changed", f.alarms.clone());
+    let _ = app.emit("alarm-notify-mode-changed", f.notify_mode.clone());
+    Ok(())
 }
 
 #[repr(C)]
@@ -176,7 +187,16 @@ fn tick(app: &AppHandle) {
 }
 
 fn fire(app: &AppHandle, a: &Alarm) {
-    show_alarm(app, &a.title);
+    let mode = load(app).notify_mode;
+    if mode == "island" {
+        // 灵动提示：只广播事件，灵动岛自己弹横幅；不抢焦点、不弹独立窗。
+        let _ = app.emit(
+            "alarm-fire",
+            serde_json::json!({ "title": a.title, "id": a.id }),
+        );
+    } else {
+        show_alarm(app, &a.title);
+    }
     if let Ok(mut cur) = CURRENT.lock() {
         *cur = a.id.clone();
     }
@@ -264,6 +284,19 @@ pub fn alarm_set_theme(app: AppHandle, theme: String) -> Result<(), String> {
 }
 
 /// 设置页「立即测试」：不写配置，直接弹一次窗
+/// 到点提示方式：popup / island
+#[tauri::command]
+pub fn alarm_notify_mode(app: AppHandle) -> String {
+    load(&app).notify_mode
+}
+
+#[tauri::command]
+pub fn alarm_set_notify_mode(app: AppHandle, mode: String) -> Result<(), String> {
+    let mut f = load(&app);
+    f.notify_mode = if mode == "island" { "island" } else { "popup" }.into();
+    save(&app, &mut f)
+}
+
 #[tauri::command]
 pub fn alarm_test(app: AppHandle, title: String) -> Result<(), String> {
     show_alarm(&app, &title);
@@ -303,8 +336,11 @@ pub fn alarm_set_enabled(app: AppHandle, id: String, enabled: bool) -> Result<Ve
 
 /// 再等一会儿：按配置分钟数重响（只作用于当前这一条）
 #[tauri::command]
-pub fn alarm_snooze(app: AppHandle) -> Result<(), String> {
-    let id = CURRENT.lock().map(|s| s.clone()).unwrap_or_default();
+pub fn alarm_snooze(app: AppHandle, id: Option<String>) -> Result<(), String> {
+    let id = id
+        .filter(|s| !s.is_empty())
+        .or_else(|| CURRENT.lock().ok().and_then(|s| if s.is_empty() { None } else { Some(s.clone()) }))
+        .unwrap_or_default();
     if !id.is_empty() {
         let minutes = load(&app).snooze_minutes.clamp(1, 30) as u128;
         if let Ok(mut s) = SNOOZE.lock() {

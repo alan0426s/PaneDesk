@@ -1,185 +1,31 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>音浪 · 白色向上频谱条</title>
-<style>
-html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
-#stage{display:block;width:100%;height:100%}
-</style>
-</head>
-<body>
-<canvas id="stage"></canvas>
-<script>
-(function () {
-  'use strict'
-
-  // 白色向上频谱条（88 根），只从底部往上跳，不做上下对称。
-  // 真数据来自 Rust 的 32 段 WASAPI 环回 FFT（postMessage audio-bands）。
-  // 没播放声音时频谱全 0 → 用低幅度待机呼吸，避免看起来「死了一样」。
-  var BARS = 88
-  var BANDS = 32
-  var cv = document.getElementById('stage')
-  var ctx = cv.getContext('2d')
-  var dpr = Math.min(window.devicePixelRatio || 1, 2)
-  var w = 0
-  var h = 0
-  var qs = new URLSearchParams(location.search)
-  var forceSim = qs.get('sim') === '1'
-
-  var bands = new Float32Array(BANDS)
-  var peaks = new Float32Array(BARS)
-  var smooth = new Float32Array(BARS)
-  var last = performance.now()
-  var t = 0
-  var pulse = 0
-
-  // 待机状态：连续 1.2s 没有任何真实能量就进入，收到真数据立刻退出。
-  // 待机时直接跑模拟节拍（不是静态低幅呼吸），保证音浪一直在跳。
-  var idle = true
-  var silentSince = performance.now()
-
-  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v) }
-
-  function fit() {
-    var r = cv.getBoundingClientRect()
-    if (!r.width || !r.height) return
-    cv.width = Math.round(r.width * dpr)
-    cv.height = Math.round(r.height * dpr)
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    w = r.width
-    h = r.height
-  }
-  fit()
-  if ('ResizeObserver' in window) new ResizeObserver(fit).observe(cv)
-  window.addEventListener('resize', fit)
-
-  // 32 段 → 88 根：线性插值 + 轻微错位，看不出只有 32 路
-  function valueAt(i) {
-    var f = (i / (BARS - 1)) * (BANDS - 1)
-    var a = Math.floor(f)
-    var b = Math.min(BANDS - 1, a + 1)
-    var k = f - a
-    return bands[a] * (1 - k) + bands[b] * k
-  }
-
-  function draw() {
-    ctx.clearRect(0, 0, w, h)
-    if (!w || !h) return
-
-    var padX = Math.max(2, w * 0.012)
-    var usable = Math.max(1, w - padX * 2)
-    var gap = Math.max(1, usable / BARS * 0.28)
-    var barW = Math.max(1, usable / BARS - gap)
-    var base = h - Math.max(2, h * 0.04)
-    var maxH = h * 0.88
-
-    ctx.save()
-    ctx.lineCap = 'round'
-
-    for (var i = 0; i < BARS; i++) {
-      var v = valueAt(i)
-      // 低频略高、高频略低，像常见频谱仪；小信号用 pow 抬起来
-      var tilt = 1 - (i / BARS) * 0.3
-      var target = clamp(Math.pow(clamp(v, 0, 1), 0.78) * tilt, 0, 1)
-      var k = target > smooth[i] ? 0.62 : 0.2
-      smooth[i] += (target - smooth[i]) * k
-      var peak = Math.max(smooth[i], peaks[i] - 0.012)
-      peaks[i] = peak
-
-      var len = Math.max(1, smooth[i] * maxH)
-      var x = padX + i * (barW + gap) + barW / 2
-      var top = base - len
-
-      var g = ctx.createLinearGradient(0, top, 0, base)
-      g.addColorStop(0, 'rgba(255,255,255,0.98)')
-      g.addColorStop(1, 'rgba(255,255,255,0.55)')
-      ctx.strokeStyle = g
-      ctx.lineWidth = barW
-      ctx.shadowColor = 'rgba(255,255,255,0.3)'
-      ctx.shadowBlur = 4 + pulse * 3
-
-      ctx.beginPath()
-      ctx.moveTo(x, base)
-      ctx.lineTo(x, top)
-      ctx.stroke()
-
-      // 峰值小帽
-      var ph = Math.max(1, peak * maxH)
-      ctx.shadowBlur = 0
-      ctx.strokeStyle = 'rgba(255,255,255,0.6)'
-      ctx.lineWidth = Math.max(1, barW * 0.45)
-      ctx.beginPath()
-      ctx.moveTo(x, base - ph)
-      ctx.lineTo(x, base - ph - 1.5)
-      ctx.stroke()
-    }
-    ctx.restore()
-  }
-
-  // ---- 模拟节拍（sim=1）----
-  function sampleSim(dt) {
-    var period = 0.48
-    var ph = (t % period) / period
-    var kick = Math.exp(-ph * 7)
-    for (var i = 0; i < BANDS; i++) {
-      var f = i / (BANDS - 1)
-      var tilt = Math.pow(1 - f, 0.85)
-      var nz = 0.5 + 0.5 * Math.sin(i * 2.7 + t * 9.0)
-      var v = clamp((0.16 + 0.56 * tilt) * (0.32 + 0.68 * kick) + nz * tilt * 0.18, 0, 1)
-      bands[i] += (v - bands[i]) * Math.min(1, (v > bands[i] ? 0.55 : 0.18) * dt * 60)
-    }
-    pulse *= Math.exp(-dt * 5)
-    if (kick > 0.85) pulse = 1
-  }
-
-  // ---- 宿主真实频谱 ----
-  window.addEventListener('message', function (e) {
-    if (!e.data) return
-    var arr = null
-    if (e.data.type === 'audio-bands' && e.data.values && e.data.values.length === BANDS) {
-      arr = e.data.values
-    } else if (e.data.type === 'audio-level') {
-      var lv = clamp(Number(e.data.value) || 0, 0, 1)
-      arr = new Array(BANDS).fill(lv)
-    }
-    if (!arr) return
-    var sum = 0
-    for (var i = 0; i < BANDS; i++) {
-      var v = clamp(Number(arr[i]) || 0, 0, 1)
-      bands[i] = v
-      sum += v
-    }
-    var energy = sum / BANDS
-    if (energy > 0.012) {
-      idle = false
-      silentSince = performance.now()
-      var d = energy - pulse
-      if (d > 0.02) pulse = 1
-      else pulse *= 0.94
-    } else if (performance.now() - silentSince > 1200) {
-      idle = true
-    }
-    // 桌面工具窗的 WebView 常把 document 判为 hidden → rAF 被暂停，首帧后不再画。
-    // 这里在每次收到频谱时主动补画一帧（父窗 80ms 推一次，足够 12fps 以上）。
-    draw()
-  })
-
-  function frame(now) {
-    var dt = Math.min(0.05, (now - last) / 1000)
-    last = now
-    // 注意：不能用 document.hidden 做门控 —— 桌面层工具窗（挂 WorkerW / 始终置底）
-    // 的 WebView2 会一直报 hidden=true，导致只画第一帧就「卡住」。
-    // 用 visibilitychange 只记录状态，不跳过绘制；不可见时浏览器自会节流 rAF。
-    t += dt
-    // 有真实音频走真实频谱；没播放 / 手动 sim 时用模拟节拍，绝不静止
-    if (forceSim || idle) sampleSim(dt)
-    draw()
-    requestAnimationFrame(frame)
-  }
-  requestAnimationFrame(frame)
-})()
-</script>
-</body>
-</html>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>音浪 · Rainmeter 风格</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}#stage{display:block;width:100%;height:100%}</style>
+</head><body><canvas id="stage"></canvas><script>
+// 与 WaveWidget.vue 同步：Rainmeter Simple Clean/Vizualiser 样式（121 方条 + 镜像 + 毫秒包络）
+(function(){
+  'use strict';
+  var BARS=121,BANDS=32,cv=document.getElementById('stage'),ctx=cv.getContext('2d'),w=0,h=0,dpr=Math.min(devicePixelRatio||1,2);
+  var bands=new Float32Array(BANDS),smooth=new Float32Array(BARS),t=0,last=performance.now(),idle=true,silentSince=performance.now();
+  var K_A=Math.pow(10,Math.log10(.01)/.15),K_D=Math.pow(10,Math.log10(.01)/.1);
+  function clamp(v,a,b){return v<a?a:v>b?b:v}
+  function fit(){var r=cv.getBoundingClientRect();if(!r.width||!r.height)return;cv.width=Math.round(r.width*dpr);cv.height=Math.round(r.height*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);w=r.width;h=r.height}
+  fit(); if(ResizeObserver) new ResizeObserver(fit).observe(cv); addEventListener('resize',fit);
+  function valueAt(i){var f=i/(BARS-1)*(BANDS-1),a=Math.floor(f),b=Math.min(BANDS-1,a+1),k=f-a;return bands[a]*(1-k)+bands[b]*k}
+  function simValue(i){var f=i/(BARS-1),tilt=Math.pow(1-f,.85),kick=Math.exp(-((t%.48)/.48)*7),nz=.5+.5*Math.sin(i*.6+t*9);return clamp((.2+.55*tilt)*(.3+.7*kick)+nz*tilt*.16,0,1)}
+  function draw(){if(!w||!h)return;ctx.clearRect(0,0,w,h);
+    var padX=Math.max(2,w*.008),usable=Math.max(1,w-padX*2),step=usable/BARS,barW=Math.max(1,step*5/6),base=h-Math.max(2,h*.02),maxH=h*.96;
+    ctx.save();ctx.lineCap='butt';
+    for(var i=0;i<BARS;i++){var v=idle?simValue(i):valueAt(i);var k=v>smooth[i]?K_A:K_D;smooth[i]=v+k*(smooth[i]-v);
+      var len=Math.max(0,smooth[i]*maxH),x=padX+i*step;
+      ctx.fillStyle='rgba(255,255,255,0.96)';ctx.fillRect(x,base-len,barW,len);
+      ctx.fillStyle='rgba(255,255,255,0.28)';ctx.fillRect(x,base+2,barW,len*.55);
+    }ctx.restore()}
+  addEventListener('message',function(e){if(!e.data||e.data.type!=='audio-bands'||!e.data.values)return;var sum=0;
+    for(var i=0;i<BANDS;i++){var v=clamp(Number(e.data.values[i])||0,0,1);bands[i]=v;sum+=v}
+    if(sum/BANDS>.012){idle=false;silentSince=performance.now()}else if(performance.now()-silentSince>1200)idle=true;
+    draw()});
+  function frame(now){var dt=Math.min(.05,(now-last)/1000);last=now;t+=dt;draw();requestAnimationFrame(frame)}
+  requestAnimationFrame(frame);
+})();
+</script></body></html>

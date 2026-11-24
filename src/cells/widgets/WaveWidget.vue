@@ -12,7 +12,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 const props = defineProps<{ sim?: boolean }>()
 
-const BARS = 88
+const BARS = 121 // 照抄 Rainmeter Simple Clean/Vizualiser：Bands=121
 const BANDS = 32
 
 const host = ref<HTMLDivElement>()
@@ -64,60 +64,62 @@ function valueAt(i: number) {
   return bands[a] * (1 - k) + bands[b] * k
 }
 
+/** Rainmeter AudioLevel 包络系数：exp(log10(0.01) / (ms/1000))，毫秒级 Attack/Decay */
+const K_ATTACK = Math.pow(10, Math.log10(0.01) / (150 / 1000)) // FFTAttack=150
+const K_DECAY = Math.pow(10, Math.log10(0.01) / (100 / 1000))  // FFTDecay=100
+
+/** Rainmeter AudioLevel 包络系数：exp(log10(0.01) / (ms/1000))，毫秒级 Attack/Decay */
+
 function draw() {
   if (!ctx) return
   ctx.clearRect(0, 0, w, h)
   if (!w || !h) return
 
-  const padX = Math.max(2, w * 0.012)
+  const padX = Math.max(2, w * 0.008)
   const usable = Math.max(1, w - padX * 2)
-  const gap = Math.max(1, (usable / BARS) * 0.28)
-  const barW = Math.max(1, usable / BARS - gap)
-  const base = h - Math.max(2, h * 0.04)
-  const maxH = h * 0.88
+  // 皮肤里 W=5、X=6r（1px 留白）→ 条宽约为步长的 5/6
+  const step = usable / BARS
+  const barW = Math.max(1, step * (5 / 6))
+  const base = h - Math.max(2, h * 0.02)
+  const maxH = h * 0.96
 
   ctx.save()
-  ctx.lineCap = 'round'
+  // Rainmeter Meter=Bar 是方头条，不用圆头/渐变/发光
+  ctx.lineCap = 'butt'
 
   for (let i = 0; i < BARS; i++) {
-    const v = valueAt(i)
-    const tilt = 1 - (i / BARS) * 0.3
-    const target = clamp(Math.pow(clamp(v, 0, 1), 0.78) * tilt, 0, 1)
-    const k = target > smooth[i] ? 0.62 : 0.2
-    smooth[i] += (target - smooth[i]) * k
-    const peak = Math.max(smooth[i], peaks[i] - 0.012)
-    peaks[i] = peak
+    let v = valueAt(i)
+    if (idle) v = sampleSimValue(i)
 
-    const len = Math.max(1, smooth[i] * maxH)
-    const x = padX + i * (barW + gap) + barW / 2
+    // Rainmeter 的 dB 映射已在 Rust 端做完（Sensitivity=35 的 10/35*log10+1）；
+    // 这里只做毫秒包络，不再额外 pow / tilt。
+    const k = v > smooth[i] ? K_ATTACK : K_DECAY
+    smooth[i] = v + k * (smooth[i] - v)
+
+    const len = Math.max(0, smooth[i] * maxH)
+    const x = padX + i * step
     const top = base - len
 
-    const g = ctx.createLinearGradient(0, top, 0, base)
-    g.addColorStop(0, 'rgba(255,255,255,0.98)')
-    g.addColorStop(1, 'rgba(255,255,255,0.55)')
-    ctx.strokeStyle = g
-    ctx.lineWidth = barW
-    ctx.shadowColor = 'rgba(255,255,255,0.3)'
-    ctx.shadowBlur = 4 + pulse * 3
+    ctx.fillStyle = 'rgba(255,255,255,0.96)'
+    ctx.fillRect(x, top, barW, len)
 
-    ctx.beginPath()
-    ctx.moveTo(x, base)
-    ctx.lineTo(x, top)
-    ctx.stroke()
-
-    const ph = Math.max(1, peak * maxH)
-    ctx.shadowBlur = 0
-    ctx.strokeStyle = 'rgba(255,255,255,0.6)'
-    ctx.lineWidth = Math.max(1, barW * 0.45)
-    ctx.beginPath()
-    ctx.moveTo(x, base - ph)
-    ctx.lineTo(x, base - ph - 1.5)
-    ctx.stroke()
+    // 半透明下行镜像条：对应皮肤 MeterStyleR（Flip=1, BarColor=#FontColor#,50）
+    ctx.fillStyle = 'rgba(255,255,255,0.28)'
+    ctx.fillRect(x, base + 2, barW, len * 0.55)
   }
   ctx.restore()
 }
 
 /** 模拟节拍（无音频 / 手动开启时） */
+function sampleSimValue(i: number): number {
+  const f = i / (BARS - 1)
+  const tilt = Math.pow(1 - f, 0.85)
+  const kick = Math.exp(-((t % 0.48) / 0.48) * 7)
+  const nz = 0.5 + 0.5 * Math.sin(i * 0.6 + t * 9.0)
+  return clamp((0.2 + 0.55 * tilt) * (0.3 + 0.7 * kick) + nz * tilt * 0.16, 0, 1)
+}
+
+
 function sampleSim(dt: number) {
   const period = 0.48
   const ph = (t % period) / period

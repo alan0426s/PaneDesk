@@ -34,6 +34,7 @@ export default defineConfig({
         notifications: 'notifications.html',
         todoCard: 'todo-card.html',
         alarm: 'alarm.html',
+        imageViewer: 'image-viewer.html',
       },
     },
   },

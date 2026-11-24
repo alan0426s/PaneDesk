@@ -265,21 +265,32 @@ fn icon_data(client: &reqwest::blocking::Client, code: &str, night: bool) -> Str
 /// 递增序号：前端切地区时用它丢弃过期响应
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// 数值文本归一。中国气象局（nmc）用 9999 / 99999 / -9999 表示「缺测」，
+/// 以前只在图标链路过滤（icon_data），温度链路原样透出 → 灵动岛显示 9999°。
+/// 这里统一过滤哨兵值 + 物理范围校验（-80~60℃），超范围一律当缺测。
 fn num_text(v: Option<&serde_json::Value>) -> String {
-    match v {
+    let raw = match v {
         Some(serde_json::Value::Number(n)) => {
-            let f = n.as_f64().unwrap_or(0.0);
+            let f = n.as_f64().unwrap_or(f64::NAN);
+            if !f.is_finite() { return String::new(); }
             format!("{}", f.round() as i64)
         }
-        Some(serde_json::Value::String(s)) => {
-            let t: String = s
-                .chars()
-                .filter(|c| !matches!(c, '℃' | '°' | 'C' | ' '))
-                .collect();
-            t
-        }
-        _ => String::new(),
+        Some(serde_json::Value::String(s)) => s
+            .chars()
+            .filter(|c| !matches!(c, '℃' | '°' | 'C' | ' '))
+            .collect::<String>(),
+        _ => return String::new(),
+    };
+    let t = raw.trim();
+    if t.is_empty() || matches!(t, "9999" | "99999" | "-9999" | "999999") {
+        return String::new();
     }
+    if let Ok(n) = t.parse::<f64>() {
+        if !(-80.0..=60.0).contains(&n) {
+            return String::new();
+        }
+    }
+    t.to_string()
 }
 
 fn weekday_of(date: &str) -> String {

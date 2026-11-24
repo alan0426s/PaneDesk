@@ -11,12 +11,27 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 defineProps<{ query: string }>()
 const emit = defineEmits<{ (e: 'update:query', v: string): void }>()
 
-/** 非 Tauri 环境（浏览器预览 / 无头截图）调用会抛错，静默忽略 */
+/** 非 Tauri 环境（浏览器预览 / 无头截图）静默忽略；
+ *  Tauri 下必须 catch，否则 close/minimize 的异步拒绝会被吞掉，表现为「点了没反应」。 */
 function run(action: (w: ReturnType<typeof getCurrentWindow>) => Promise<unknown>) {
   try {
-    void action(getCurrentWindow())
+    void action(getCurrentWindow()).catch((e) => {
+      console.error('[titlebar] window action failed', e)
+    })
   } catch {
-    /* ignore */
+    /* 非 Tauri 环境 */
+  }
+}
+
+/** Windows 前台锁下，无焦点窗口的第一次 mousedown 只用于激活，Tauri 拖拽会丢。
+ *  按下标题栏空白处时主动补一次 setFocus，让同一次拖拽就能生效。 */
+function onHeaderPointerDown(e: PointerEvent) {
+  const t = e.target as HTMLElement | null
+  if (t?.closest('button, input, a, [data-no-drag]')) return
+  try {
+    void getCurrentWindow().setFocus().catch(() => {})
+  } catch {
+    /* 非 Tauri 环境 */
   }
 }
 
@@ -26,7 +41,7 @@ const onInput = (e: Event) => emit('update:query', (e.target as HTMLInputElement
 <template>
   <!-- deep：整条标题栏（含各元素之间的空隙）都可拖动；
        INPUT / BUTTON 由 Tauri 自动排除，搜索框与窗口按钮不会被拖走 -->
-  <header class="tb" data-tauri-drag-region="deep">
+  <header class="tb" data-tauri-drag-region="deep" @pointerdown="onHeaderPointerDown">
     <div class="tb-brand">
       <!-- 品牌标：D = 窗口，内部香槟金胶囊 = Dock（与 logo/ 下矢量源文件同一几何） -->
       <span class="tb-logo" aria-hidden="true">

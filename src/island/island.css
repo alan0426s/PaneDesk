@@ -357,7 +357,7 @@ body,
   background: rgba(20, 20, 30, 0.06);
 }
 
-.head-actions {
+.foot-actions {
   flex: none;
   margin-left: auto;
   display: flex;
@@ -366,9 +366,9 @@ body,
 }
 
 /* 右上角每个按钮独享一个圆形底盘，给出「可点」的立体感 */
-.head-actions button {
-  width: 30px;
-  height: 30px;
+.foot-actions button {
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 50%;
@@ -390,27 +390,27 @@ body,
     transform 0.14s var(--atm-out);
 }
 
-.head-actions button svg { width: 15px; height: 15px; }
+.foot-actions button svg { width: 13px; height: 13px; }
 
-.head-actions button:hover {
+.foot-actions button:hover {
   background: rgba(255, 255, 255, 0.18);
   border-color: var(--line-strong);
   color: var(--fg);
   transform: translateY(-1px);
 }
 
-.head-actions button:active {
+.foot-actions button:active {
   transform: scale(0.92);
 }
 
-.island.light .head-actions button {
+.island.light .foot-actions button {
   background: rgba(20, 20, 30, 0.05);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.7),
     inset 0 -1px 2px rgba(20, 20, 30, 0.06);
 }
 
-.island.light .head-actions button:hover {
+.island.light .foot-actions button:hover {
   background: rgba(20, 20, 30, 0.11);
 }
 
@@ -450,143 +450,83 @@ body,
   }
 }
 
-/* ---- 岛外右侧球栏：40×40 主题球 + 极光玻璃 icon（顶部胶囊条放不下的 tab）----
- * 位置在岛体右缘之外（舞台透明区），x 跟着岛体宽度与缩放走。
- * 命中：Rust island.rs 的鼠标看守在展开态把右缘外 52px 也算进可交互区。 */
-.side-rail {
-  position: absolute;
-  left: calc(50% + 350px * var(--island-scale, 1) + 10px);
-  top: calc(24px + 210px * var(--island-scale, 1));
-  z-index: 4;
+/* ---- 更多二级面板：左侧菜单 + 右侧内容 ---- */
+.body.more-mode {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.more-nav {
+  flex: 0 0 92px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  transform: translateY(-50%);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.18s ease 0.06s;
+  gap: 4px;
+  padding: 6px 5px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.035);
 }
 
-.side-rail.in {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.rail-ball {
+.more-nav button {
   position: relative;
-  width: 40px;
-  height: 40px;
-  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 8px;
   border: 0;
+  border-radius: 9px;
   background: transparent;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: 11.5px;
   cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
 }
 
-/* 外层：跟随主题的实心球（暗=黑、亮=白） */
-.rail-ball .rail-shell {
+.more-nav button svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.more-nav button i {
   position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: #101014;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.32);
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease;
-}
-
-.rail-ball:hover .rail-shell {
-  transform: scale(1.1);
-}
-
-/* 选中态：外圈两道金色描边 + 球体上浮 + 内玻璃提亮，一眼能看出当前页 */
-.rail-ball.on .rail-shell {
-  transform: scale(1.08);
-  border-color: var(--accent);
-  box-shadow:
-    0 0 0 2px var(--accent),
-    0 0 0 5px var(--accent-soft),
-    0 6px 18px rgba(0, 0, 0, 0.48);
-}
-
-.rail-ball.on .rail-glass {
-  transform: scale(1.06);
-  filter: brightness(1.08) saturate(1.12);
-}
-
-.side-rail.light .rail-ball.on .rail-shell {
-  box-shadow:
-    0 0 0 2px var(--accent),
-    0 0 0 5px var(--accent-soft),
-    0 6px 18px rgba(20, 20, 30, 0.24);
-}
-
-.island.light .rail-ball .rail-shell,
-.side-rail.light .rail-ball .rail-shell {
-  background: #f6f6f9;
-  border-color: rgba(20, 20, 30, 0.1);
-  box-shadow: 0 3px 8px rgba(20, 20, 30, 0.18);
-}
-
-/* 内层：极光玻璃圆角矩形（变量来自 dock-icon-theme 的 iconThemeVars('aurora')）。
- * 40px 圆的内接正方形极限约 28px，所以 inset 7px（26px）刚好留出呼吸感，
- * 不再像之前 inset 4px 那样四角顶到圆边。 */
-.rail-ball .rail-glass {
-  position: absolute;
-  inset: 7px;
-  display: grid;
-  place-items: center;
-  border-radius: 34%;
-  color: var(--dock-glass-glyph, #fff);
-  isolation: isolate;
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.rail-ball:hover .rail-glass {
-  transform: scale(1.08);
-}
-
-.rail-ball .rail-glass::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  /* 仍是极光玻璃：三处低饱和光斑 + 冷白核（变量由 iconThemeVars('aurora') 下发） */
-  background:
-    var(--dock-glass-blob-a),
-    var(--dock-glass-blob-b),
-    var(--dock-glass-blob-c),
-    var(--dock-glass-core);
-  -webkit-backdrop-filter: var(--dock-glass-blur, blur(12px) saturate(175%));
-  backdrop-filter: var(--dock-glass-blur, blur(12px) saturate(175%));
-  border: 1px solid var(--dock-glass-border, rgba(255, 255, 255, 0.72));
-  box-shadow:
-    var(--dock-glass-shadow),
-    inset 0 -2px 5px rgba(0, 0, 0, 0.18);
-}
-
-.rail-ball .rail-glass svg {
-  position: relative;
-  z-index: 1;
-  width: 13px;
-  height: 13px;
-}
-
-/* 亮色主题：玻璃内 glyph 改深色，避免白底白字看不清 */
-.island.light .rail-ball .rail-glass,
-.side-rail.light .rail-ball .rail-glass {
-  color: #2a2f42;
-}
-
-/* 小圆点角标：表示这颗球在跑 / 有数据 */
-.rail-dot {
-  position: absolute;
-  top: 1px;
-  right: 1px;
-  z-index: 2;
-  width: 6px;
-  height: 6px;
+  right: 6px;
+  top: 5px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 0 1.5px rgba(10, 10, 14, 0.55);
+}
+
+.more-nav button:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--fg-1);
+}
+
+.more-nav button.on {
+  background: var(--accent-soft);
+  color: var(--accent-2);
+}
+
+.page-wrap.more-content {
+  position: relative;
+  inset: auto;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px 8px 2px;
+}
+
+.island.light .more-nav {
+  background: rgba(20, 20, 30, 0.035);
+}
+
+.island.light .more-nav button:hover {
+  background: rgba(20, 20, 30, 0.06);
 }
 
 .island.light .body {
@@ -1114,6 +1054,7 @@ ul {
 .foot {
   flex: none;
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 8px 14px 10px;
@@ -1696,7 +1637,7 @@ ul {
   color: inherit;
   font: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   opacity: 0;
   transform: translateY(8px) scale(0.98);
   pointer-events: none;
@@ -1784,7 +1725,7 @@ ul {
 /* ---- 随记页（灵动岛）---------------------------------------------------
  * 复用 .clips 滚动容器 / .clip-row 行 / .clip-act 操作胶囊，
  * 只补正文预览与 contenteditable 编辑器。
- * 五个 tab 时略收紧胶囊，避免 700px 岛体里把右侧 head-actions 挤出。 */
+ * 五个 tab 时略收紧胶囊，避免 700px 岛体里把右侧空间挤出。 */
 .tabs {
   gap: 3px;
 }
@@ -2328,4 +2269,464 @@ ul {
   height: 100%;
   background: #4a90d9;
   transition: width 0.4s ease;
+}
+
+/* ---- 更多面板 · 闹钟 ---- */
+.alarm-page {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.alarm-mode {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+
+.alarm-mode button,
+.alarm-days button {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-2);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.alarm-mode button {
+  padding: 4px 9px;
+}
+
+.alarm-mode button.on,
+.alarm-days button.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-2);
+}
+
+.alarm-add {
+  display: flex;
+  gap: 6px;
+}
+
+.alarm-add input {
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--fg-1);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.alarm-add input:first-child {
+  flex: 1;
+}
+
+.alarm-add input:last-child {
+  width: 92px;
+  flex: none;
+}
+
+.island.light .alarm-add input {
+  background: rgba(20, 20, 30, 0.04);
+}
+
+.alarm-days {
+  display: flex;
+  gap: 4px;
+}
+
+.alarm-days button {
+  flex: 1;
+  padding: 3px 0;
+}
+
+.alarm-submit {
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.alarm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.alarm-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  font-size: 11.5px;
+}
+
+.alarm-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.alarm-row.off {
+  opacity: 0.5;
+}
+
+.alarm-toggle,
+.alarm-del {
+  border: 0;
+  background: transparent;
+  color: var(--accent-2);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.alarm-del {
+  color: var(--fg-3);
+}
+
+.alarm-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--fg-1);
+}
+
+.alarm-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-2);
+}
+
+.alarm-repeat {
+  flex: none;
+  font-size: 10px;
+  color: var(--fg-3);
+}
+
+/* ---- 更多面板 · 闹钟 ---- */
+.alarm-page {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.alarm-mode {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+
+.alarm-mode button,
+.alarm-days button {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-2);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.alarm-mode button {
+  padding: 4px 9px;
+}
+
+.alarm-mode button.on,
+.alarm-days button.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-2);
+}
+
+.alarm-add {
+  display: flex;
+  gap: 6px;
+}
+
+.alarm-add input {
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--fg-1);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.alarm-add input:first-child {
+  flex: 1;
+}
+
+.alarm-add input:last-child {
+  width: 92px;
+  flex: none;
+}
+
+.island.light .alarm-add input {
+  background: rgba(20, 20, 30, 0.04);
+}
+
+.alarm-days {
+  display: flex;
+  gap: 4px;
+}
+
+.alarm-days button {
+  flex: 1;
+  padding: 3px 0;
+}
+
+.alarm-submit {
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.alarm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.alarm-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  font-size: 11.5px;
+}
+
+.alarm-row:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.alarm-row.off {
+  opacity: 0.5;
+}
+
+.alarm-toggle,
+.alarm-del {
+  border: 0;
+  background: transparent;
+  color: var(--accent-2);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.alarm-del {
+  color: var(--fg-3);
+}
+
+.alarm-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--fg-1);
+}
+
+.alarm-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-2);
+}
+
+.alarm-repeat {
+  flex: none;
+  font-size: 10px;
+  color: var(--fg-3);
+}
+
+/* ---- 剪贴板预览：点条目展开、复制只走按钮、图片可放大 ---- */
+.clip-row {
+  flex-wrap: wrap;
+}
+
+.clip-main.open {
+  color: var(--accent-2);
+}
+
+.clip-preview {
+  flex: 0 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+}
+
+.island.light .clip-preview {
+  background: rgba(20, 20, 30, 0.04);
+}
+
+.clip-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--fg-3);
+}
+
+.clip-preview-head button {
+  border: 0;
+  background: transparent;
+  color: var(--fg-3);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.clip-preview-text {
+  max-height: 110px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--fg-1);
+}
+
+.clip-preview-img {
+  display: block;
+  max-width: 100%;
+  max-height: 160px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  object-fit: contain;
+  cursor: zoom-in;
+}
+
+.clip-preview-caption {
+  font-size: 10.5px;
+  color: var(--fg-3);
+  word-break: break-word;
+}
+
+/* 横幅里的主区域（点开详情） */
+.banner-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.banner-btns {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+
+.banner-btns button {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--fg-1);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.banner-btns button:first-child {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-2);
+}
+
+.banner-btns button:hover {
+  filter: brightness(1.18);
+}
+
+/* 横幅里的主区域（点开详情） */
+.banner-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.banner-btns {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+
+.banner-btns button {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--fg-1);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.banner-btns button:first-child {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-2);
+}
+
+.banner-btns button:hover {
+  filter: brightness(1.18);
 }

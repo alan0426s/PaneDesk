@@ -14,7 +14,7 @@ import { winListen } from '@/shared/events'
 import qqIcon from '@/assets/brands/qq.png'
 import wechatIcon from '@/assets/brands/wechat.png'
 import notifyIcon from '@/assets/brands/notify.svg'
-import { iconThemeVars } from '@/dock/dock-icon-theme'
+import dayjs from 'dayjs'
 import { repeatLabel } from '@/workbench/use-workbench'
 import type { WbSettings, WbTodo } from '@/workbench/use-workbench'
 
@@ -85,35 +85,32 @@ const cfg = ref<IslandSettings>({
 const hidden = ref(true)
 const ready = ref(false)
 const expanded = ref(false)
-const page = ref<'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' | 'focus' | 'water'>('todo')
+const page = ref<'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' | 'focus' | 'water' | 'alarm'>('todo')
 
-/**
- * 右侧竖排两颗 40px 主题球：顶部胶囊条放不下的 tab（专注 / 喝水）。
- * 点球 = 切页（内容仍然渲染在主岛面板里），再点一次回到上一个页。
- */
-type RailPage = 'focus' | 'water'
-const RAIL: Array<{ id: RailPage; label: string }> = [
-  { id: 'focus', label: '专注' },
-  { id: 'water', label: '喝水' },
-]
-const railVars = iconThemeVars('aurora')
-/** 右侧球栏只在这两个页时算「激活」 */
-const railActive = computed<RailPage | null>(() =>
-  page.value === 'focus' || page.value === 'water' ? page.value : null,
-)
-/** 从普通页点进球栏时记住来路，再点同一颗球回退 */
-let railBack: 'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' = 'todo'
-function pickRail(id: RailPage) {
-  if (page.value === id) {
-    page.value = railBack
+/** 「更多」二级面板：左侧菜单 + 右侧内容。点顶部其它 tab 会退出更多面板。 */
+const moreOpen = ref(false)
+let moreBack: 'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' = 'todo'
+
+function goPage(p: typeof page.value) {
+  moreOpen.value = false
+  page.value = p
+}
+function openMore(id: 'focus' | 'water' | 'alarm' = 'focus') {
+  if (moreOpen.value && page.value === id) {
+    moreOpen.value = false
+    page.value = moreBack
     return
   }
-  if (page.value !== 'focus' && page.value !== 'water') railBack = page.value
+  if (!moreOpen.value) {
+    moreBack = (['todo', 'clip', 'msg', 'music', 'memo', 'weather'] as const).includes(page.value as never)
+      ? (page.value as typeof moreBack)
+      : 'todo'
+  }
+  moreOpen.value = true
   page.value = id
+  if (id === 'alarm') void loadAlarms()
 }
-
-/** 40px 小球放不下文字，用一枚小圆点表示「这颗球有在跑 / 有数据」 */
-function railDot(id: RailPage) {
+function moreDot(id: 'focus' | 'water' | 'alarm'): boolean {
   if (id === 'focus') return fw.value.pomo.running
   if (id === 'water') return fw.value.water.drunk > 0
   return false
@@ -139,6 +136,73 @@ interface FocusWaterState {
   pomo: Pomo
   water: Water
 }
+/* ---------------- 闹钟（更多面板） ----------------
+ * 数据走 alarm_list / alarm_add / alarm_remove / alarm_set_enabled，
+ * 提示方式 popup（独立窗）或 island（本岛横幅，后端 alarm-fire 广播）。 */
+interface IslandAlarm {
+  id: string
+  title: string
+  time: string
+  days: number[]
+  enabled: boolean
+}
+const alarms = ref<IslandAlarm[]>([])
+const alarmDraftTitle = ref('该起床了')
+const alarmDraftTime = ref(dayjs('08:00', 'HH:mm'))
+const alarmDraftDays = ref<number[]>([1, 2, 3, 4, 5, 6, 7])
+const ALARM_DAYS = ['一', '二', '三', '四', '五', '六', '日']
+const alarmMode = ref<'popup' | 'island'>('popup')
+
+async function loadAlarms() {
+  try {
+    alarms.value = await invoke<IslandAlarm[]>('alarm_list')
+    const m = await invoke<string>('alarm_notify_mode')
+    alarmMode.value = m === 'island' ? 'island' : 'popup'
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+async function setAlarmMode(m: 'popup' | 'island') {
+  alarmMode.value = m
+  try { await invoke('alarm_set_notify_mode', { mode: m }) } catch { /* 忽略 */ }
+}
+async function addAlarm() {
+  const title = alarmDraftTitle.value.trim() || '闹钟'
+  const t = alarmDraftTime.value
+  if (!t || !t.isValid() || !alarmDraftDays.value.length) return
+  const h = t.hour()
+  const mi = t.minute()
+  try {
+    alarms.value = await invoke<IslandAlarm[]>('alarm_add', {
+      alarm: {
+        id: `a${Date.now().toString(36)}`,
+        title,
+        time: `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}`,
+        days: [...alarmDraftDays.value].sort((a, b) => a - b),
+        enabled: true,
+      },
+    })
+    alarmDraftTitle.value = ''
+  } catch { /* 忽略 */ }
+}
+async function toggleAlarm(a: IslandAlarm, v: boolean) {
+  try { alarms.value = await invoke<IslandAlarm[]>('alarm_set_enabled', { id: a.id, enabled: v }) } catch { /* 忽略 */ }
+}
+async function removeAlarm(a: IslandAlarm) {
+  try { alarms.value = await invoke<IslandAlarm[]>('alarm_remove', { id: a.id }) } catch { /* 忽略 */ }
+}
+function toggleAlarmDay(d: number) {
+  const s = new Set(alarmDraftDays.value)
+  if (s.has(d)) s.delete(d)
+  else s.add(d)
+  alarmDraftDays.value = [...s].sort((a, b) => a - b)
+}
+function alarmDaysText(a: IslandAlarm) {
+  if (a.days.length === 7) return '每天'
+  if (a.days.length === 5 && [1, 2, 3, 4, 5].every((d) => a.days.includes(d))) return '工作日'
+  return a.days.map((d) => `周${ALARM_DAYS[d - 1]}`).join('')
+}
+
 const fw = ref<FocusWaterState>({
   pomo: { phase: 'focus', remaining: 1500, running: false },
   water: { date: '', drunk: 0, goal: 2000, serving: 250, interval: 45, startHour: 9, endHour: 22, remind: true },
@@ -470,6 +534,26 @@ function flash(text: string) {
   clipToastTimer = window.setTimeout(() => (clipToast.value = ''), 1200)
 }
 
+/** 剪贴板预览：点条目只展开，不复制；图片再点一下弹独立查看窗放大。 */
+const clipPreview = ref<string | null>(null)
+
+function toggleClipPreview(it: ClipItem) {
+  clipPreview.value = clipPreview.value === it.id ? null : it.id
+}
+function closeClipPreview() {
+  clipPreview.value = null
+}
+async function zoomClipImage(it: ClipItem) {
+  // 优先传原始大图路径（查看窗会走 asset 协议），没有再用缩略图 data URL
+  const src = it.kind === 'image' ? (it.file || it.thumb) : ''
+  if (!src) return
+  try {
+    await invoke('image_viewer_open', { src })
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+
 async function copyClip(it: ClipItem) {
   try {
     await invoke('clipboard_copy', { id: it.id })
@@ -756,6 +840,9 @@ interface NotifyItem {
   title: string
   body: string
   createdAt: number
+  /** 带操作按钮的常驻提醒（闹钟）：再等一会 / 关闭 */
+  action?: 'alarm'
+  alarmId?: string
 }
 interface NotifyState {
   enabled: boolean
@@ -865,7 +952,26 @@ function hideBanner(immediate = false) {
   else bannerClearTimer = window.setTimeout(finish, 220)
 }
 
-function showBanner(item: NotifyItem) {
+/** 闹钟常驻横幅：再等一会 / 关闭（都带显式 alarmId，避免 CURRENT 竞态） */
+async function snoozeAlarmBanner() {
+  const id = banner.value?.alarmId
+  try {
+    await invoke('alarm_snooze', { id: id || null })
+    hideBanner(true)
+  } catch {
+    /* 忽略 */
+  }
+}
+async function dismissAlarmBanner() {
+  try {
+    await invoke('alarm_dismiss')
+  } catch {
+    /* 忽略 */
+  }
+  hideBanner(true)
+}
+
+function showBanner(item: NotifyItem, ms = 4500) {
   window.clearTimeout(bannerClearTimer)
   banner.value = item
   window.clearTimeout(bannerTimer)
@@ -874,7 +980,10 @@ function showBanner(item: NotifyItem) {
   requestAnimationFrame(() => {
     bannerShown.value = true
   })
-  bannerTimer = window.setTimeout(() => hideBanner(false), 4500)
+  // action=alarm 常驻不自动收；喝水等提醒给更长时间
+  if (item.action !== 'alarm') {
+    bannerTimer = window.setTimeout(() => hideBanner(false), ms)
+  }
 }
 
 function applyMessenger(next: MessengerState) {
@@ -920,12 +1029,17 @@ function openBanner() {
   hideBanner(true)
   if (!item) return
   if (item.id.startsWith('todo:')) {
-    page.value = 'todo'
+    goPage('todo')
     expand()
     window.setTimeout(() => {
       const el = document.querySelector('.todos .txt') as HTMLElement | null
       if (el && el.title === item.title) el.scrollIntoView({ block: 'center' })
     }, 200)
+    return
+  }
+  if (item.id.startsWith('alarm:')) {
+    openMore('alarm')
+    expand()
     return
   }
   // 点过就算已读，折叠条的数字同步减一
@@ -1146,7 +1260,7 @@ function rangeText(day?: { dayText: string; nightText: string } | null): string 
 
 function dayRange(day?: { high: string; low: string } | null): string {
   if (!day) return '--'
-  return `${day.high || '--'}° / ${day.low || '--'}°`
+  return `${tempText(day.high)} / ${tempText(day.low)}`
 }
 
 function toggleDay(date: string) {
@@ -1197,7 +1311,10 @@ async function pickRegion(i: number) {
 }
 
 function tempText(t: string): string {
-  return t ? `${t}°` : '--'
+  // 后端已过滤 nmc 的 9999 缺测值；这里再兜一层，防止其它数据源漏过来
+  const n = Number(t)
+  if (!t || !Number.isFinite(n) || n < -80 || n > 60) return '--'
+  return `${Math.round(n)}°`
 }
 
 /** 每次切到天气页都重读一次地区（设置里可能刚加/删过） */
@@ -1288,10 +1405,42 @@ onMounted(async () => {
       if (e.payload) { fw.value = e.payload; focusLeft.value = Math.ceil(e.payload.pomo.remaining) }
     }))
     unlisteners.push(await winListen<string>('water-due', (e) => {
-      notifyOnce(String(e.payload ?? '喝水时间到了'))
+      // 喝水提醒停留久一点（12s），普通通知仍 4.5s
+      showBanner(
+        {
+          id: `water:${Date.now()}`,
+          aumid: '',
+          app: '喝水提醒',
+          icon: '',
+          title: String(e.payload ?? '喝水时间到了'),
+          body: '',
+          createdAt: Date.now(),
+        },
+        12000,
+      )
     }))
     unlisteners.push(await winListen<string>('focus-phase', (e) => {
       notifyOnce(String(e.payload ?? '该切换阶段了'))
+    }))
+    unlisteners.push(await winListen<{ title: string; id: string }>('alarm-fire', (e) => {
+      const title = e.payload?.title || '闹钟'
+      showBanner({
+        id: `alarm:${e.payload?.id || Date.now()}`,
+        aumid: '',
+        app: '闹钟',
+        icon: '',
+        title,
+        body: '到点了',
+        createdAt: Date.now(),
+        action: 'alarm',
+        alarmId: e.payload?.id,
+      })
+    }))
+    unlisteners.push(await winListen<IslandAlarm[]>('alarms-changed', (e) => {
+      if (Array.isArray(e.payload)) alarms.value = e.payload
+    }))
+    unlisteners.push(await winListen<string>('alarm-notify-mode-changed', (e) => {
+      alarmMode.value = e.payload === 'island' ? 'island' : 'popup'
     }))
   } catch { /* 非 Tauri */ }
 })
@@ -1328,21 +1477,29 @@ onUnmounted(() => {
       @dblclick.stop
     >
       <!-- 通知横幅：收到新通知时短暂变成「应用图标 + 内容」 -->
-      <button
+      <div
         v-if="banner"
-        type="button"
         class="banner"
-        :class="{ in: bannerShown && !expanded }"
-        @click="openBanner"
+        :class="{ in: bannerShown && !expanded, 'banner-action': banner.action === 'alarm' }"
       >
-        <img v-if="bannerIcon(banner)" class="banner-icon" :src="bannerIcon(banner)" alt="" />
-        <span v-else class="banner-icon banner-letter">{{ (banner.app || '?').slice(0, 1) }}</span>
-        <span class="banner-text">
-          <span class="banner-app">{{ banner.app }}</span>
-          <span class="banner-title">{{ banner.title }}</span>
-          <span v-if="banner.body" class="banner-body">{{ banner.body }}</span>
-        </span>
-      </button>
+        <button type="button" class="banner-main" @click="openBanner">
+          <img v-if="bannerIcon(banner)" class="banner-icon" :src="bannerIcon(banner)" alt="" />
+          <span v-else class="banner-icon banner-letter">{{ (banner.app || '?').slice(0, 1) }}</span>
+          <span class="banner-text">
+            <span class="banner-app">{{ banner.app }}</span>
+            <span class="banner-title">{{ banner.title }}</span>
+            <span v-if="banner.body" class="banner-body">{{ banner.body }}</span>
+          </span>
+        </button>
+        <div v-if="banner.action === 'alarm'" class="banner-btns">
+          <button
+            type="button"
+            title="按设置里的延时重响"
+            @click="snoozeAlarmBanner"
+          >再等一会</button>
+          <button type="button" title="关闭提醒" @click="dismissAlarmBanner">关闭</button>
+        </div>
+      </div>
 
       <!-- 折叠条（与横幅交叉淡入淡出） -->
       <button
@@ -1385,63 +1542,58 @@ onUnmounted(() => {
         <header class="head island-drag" data-tauri-drag-region @pointerdown="onDragDown">
           <span class="dot" aria-hidden="true" />
           <nav class="tabs">
-            <button type="button" :class="{ on: page === 'todo' }" @click="page = 'todo'">
+            <button type="button" :class="{ on: page === 'todo' }" @click="goPage('todo')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="3.2" width="10.8" height="9.6" rx="2.2"/><path d="M5.4 7.4l1.3 1.3 2.5-2.6"/></svg>
               待办
               <em v-if="pendingTodo">{{ pendingTodo }}</em>
             </button>
-            <button type="button" :class="{ on: page === 'clip' }" @click="page = 'clip'">
+            <button type="button" :class="{ on: page === 'clip' }" @click="goPage('clip')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="3" width="9.2" height="10.6" rx="1.8"/><path d="M6 3V2.2h4V3M5.8 6.8h4.4M5.8 9.4h4.4"/></svg>
               剪贴板
               <em v-if="clips.length">{{ clips.length }}</em>
             </button>
-            <button type="button" :class="{ on: page === 'memo' }" @click="page = 'memo'">
+            <button type="button" :class="{ on: page === 'memo' }" @click="goPage('memo')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 2.6h9.2v10.8H3.4z"/><path d="M5.8 6h4.4M5.8 8.6h4.4M5.8 11.2h2.6"/></svg>
               随记
               <em v-if="memos.length">{{ memos.length }}</em>
             </button>
-            <button type="button" :class="{ on: page === 'msg' }" @click="page = 'msg'">
+            <button type="button" :class="{ on: page === 'msg' }" @click="goPage('msg')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 4.2h10.8v7.2H6.8l-3 2.2v-2.2H2.6z"/></svg>
               消息
               <em v-if="msgUnread">{{ msgUnread }}</em>
             </button>
-            <button type="button" :class="{ on: page === 'music' }" @click="page = 'music'">
+            <button type="button" :class="{ on: page === 'music' }" @click="goPage('music')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="11.4" r="1.9"/><circle cx="11.6" cy="9.6" r="1.9"/><path d="M6.9 11.4V4.2l6.6-1.8v7.2"/></svg>
               音乐
             </button>
-            <button type="button" :class="{ on: page === 'weather' }" @click="page = 'weather'">
+            <button type="button" :class="{ on: page === 'weather' }" @click="goPage('weather')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.2" cy="6.6" r="2.6"/><path d="M6.2 1.6v1.2M6.2 10.4v1.2M1.4 6.6h1.2M9.8 6.6h1.2M2.8 3.2l.9.9M8.7 9.1l.9.9M9.6 3.2l-.9.9M3.7 9.1l-.9.9"/><path d="M7.6 12.8a2.2 2.2 0 0 1 4.3-.6 1.9 1.9 0 0 1 2.5 1.8H7.6z"/></svg>
               天气
-              <em v-if="wNow?.temp">{{ wNow.temp }}°</em>
+              <em v-if="wNow?.temp">{{ tempText(wNow.temp) }}</em>
+            </button>
+            <button type="button" :class="{ on: moreOpen }" title="更多" @click="openMore('focus')">
+              <svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3.4" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.6" cy="8" r="1.25"/></svg>
+              更多
             </button>
           </nav>
-          <div class="head-actions">
-            <!-- 工作台整体停用（用户要求不渲染任何工作台入口），恢复时放开这行
-            <button type="button" title="打开工作台" @click="openWorkbench">台</button>
-            -->
-            <button type="button" title="翻译剪贴板" @click="translate">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="8" cy="8" r="5.6" />
-                <path d="M2.4 8h11.2M8 2.4c1.5 1.7 2.2 3.5 2.2 5.6S9.5 12.3 8 13.6M8 2.4C6.5 4.1 5.8 5.9 5.8 8s.7 3.9 2.2 5.6" />
-              </svg>
-            </button>
-            <button type="button" title="灵动岛设置" @click="openSettings">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-                <path d="M2.8 5.4h10.4M2.8 10.6h10.4" />
-                <circle cx="6" cy="5.4" r="1.8" fill="var(--isl-btn-bg, #17181f)" />
-                <circle cx="10.4" cy="10.6" r="1.8" fill="var(--isl-btn-bg, #17181f)" />
-              </svg>
-            </button>
-            <button type="button" title="收起（Esc）" @click="collapse">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3.6 10.2l4.4-4.4 4.4 4.4" />
-              </svg>
-            </button>
-          </div>
         </header>
 
-        <section class="body">
-          <div class="page-wrap" :key="page">
+        <section class="body" :class="{ 'more-mode': moreOpen }">
+          <nav v-if="moreOpen" class="more-nav">
+            <button type="button" :class="{ on: page === 'focus' }" @click="openMore('focus')">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8.4" r="5.2"/><path d="M8 5.2v3.4l2.2 1.4M6 1.6h4"/></svg>
+              专注<i v-if="moreDot('focus')" />
+            </button>
+            <button type="button" :class="{ on: page === 'water' }" @click="openMore('water')">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2c2.2 2.6 3.6 4.4 3.6 6.2A3.6 3.6 0 0 1 8 12a3.6 3.6 0 0 1-3.6-3.6c0-1.8 1.4-3.6 3.6-6.2z"/></svg>
+              喝水<i v-if="moreDot('water')" />
+            </button>
+            <button type="button" :class="{ on: page === 'alarm' }" @click="openMore('alarm')">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8.6" r="4.6"/><path d="M8 6.2v2.6l1.8 1.1M4.4 2.2L2.6 3.8M11.6 2.2l1.8 1.6"/></svg>
+              闹钟<i v-if="moreDot('alarm')" />
+            </button>
+          </nav>
+          <div class="page-wrap" :key="page" :class="{ 'more-content': moreOpen }">
           <!-- 待办 -->
           <div v-if="page === 'todo'" class="page">
             <button type="button" class="todo-goto" @click="openTodoSettings">
@@ -1489,11 +1641,33 @@ onUnmounted(() => {
             <p v-if="!clipEnabled" class="empty">剪贴板记录已关闭，可在灵动岛设置里重新打开。</p>
             <ul v-else class="clips">
               <li v-for="it in visibleClips" :key="it.id" class="clip-row">
-                <button type="button" class="clip-main" @click="copyClip(it)">
+                <button
+                  type="button"
+                  class="clip-main"
+                  :class="{ open: clipPreview === it.id }"
+                  :title="it.kind === 'image' ? '展开预览（点击大图可放大）' : '展开预览'"
+                  @click="toggleClipPreview(it)"
+                >
                   <img v-if="it.kind === 'image'" :src="it.thumb" alt="" />
                   <span v-else class="clip-text">{{ it.text }}</span>
                   <span class="clip-time">{{ fmtTime(it.createdAt) }}</span>
                 </button>
+                <div v-if="clipPreview === it.id" class="clip-preview">
+                  <div class="clip-preview-head">
+                    <span>{{ it.kind === 'image' ? '图片预览' : '文字预览' }} · {{ fmtTime(it.createdAt) }}</span>
+                    <button type="button" title="收起预览" @click="closeClipPreview">×</button>
+                  </div>
+                  <img
+                    v-if="it.kind === 'image'"
+                    class="clip-preview-img"
+                    :src="it.thumb || it.file"
+                    alt="剪贴板图片（点击放大）"
+                    title="点击放大"
+                    @click="zoomClipImage(it)"
+                  />
+                  <div v-else class="clip-preview-text">{{ it.text }}</div>
+                  <div v-if="it.kind === 'image' && it.text" class="clip-preview-caption">{{ it.text }}</div>
+                </div>
                 <div class="clip-acts">
                   <button type="button" class="clip-act" title="复制" @click="copyClip(it)">
                     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
@@ -1792,6 +1966,47 @@ onUnmounted(() => {
             </div>
           </div>
 
+          <!-- 闹钟：更多面板里的第三项，可切弹窗/灵动提示 -->
+          <div v-else-if="page === 'alarm'" class="page alarm-page">
+            <div class="alarm-mode">
+              <span>到点提示</span>
+              <button type="button" :class="{ on: alarmMode === 'popup' }" @click="setAlarmMode('popup')">弹窗提示</button>
+              <button type="button" :class="{ on: alarmMode === 'island' }" @click="setAlarmMode('island')">灵动提示</button>
+            </div>
+            <div class="alarm-add">
+              <input v-model="alarmDraftTitle" placeholder="闹钟标题" spellcheck="false" />
+              <a-time-picker
+                v-model:value="alarmDraftTime"
+                format="HH:mm"
+                placeholder="提醒时间"
+                :allow-clear="false"
+                :show-now="false"
+              />
+            </div>
+            <div class="alarm-days">
+              <button
+                v-for="(d, i) in ALARM_DAYS"
+                :key="i"
+                type="button"
+                :class="{ on: alarmDraftDays.includes(i + 1) }"
+                @click="toggleAlarmDay(i + 1)"
+              >{{ d }}</button>
+            </div>
+            <button type="button" class="alarm-submit" @click="addAlarm">＋ 添加闹钟</button>
+            <ul class="alarm-list">
+              <li v-for="a in alarms" :key="a.id" class="alarm-row" :class="{ off: !a.enabled }">
+                <button type="button" class="alarm-toggle" :title="a.enabled ? '点击停用' : '点击启用'" @click="toggleAlarm(a, !a.enabled)">
+                  {{ a.enabled ? '●' : '○' }}
+                </button>
+                <span class="alarm-time">{{ a.time }}</span>
+                <span class="alarm-title">{{ a.title }}</span>
+                <span class="alarm-repeat">{{ alarmDaysText(a) }}</span>
+                <button type="button" class="alarm-del" title="删除" @click="removeAlarm(a)">×</button>
+              </li>
+            </ul>
+            <p v-if="!alarms.length" class="empty">还没有闹钟。设好时间和星期点「添加闹钟」。</p>
+          </div>
+
           <!-- 天气：地区胶囊 + 今日详情（官方图标）+ 后 3 天（可点开） -->
           <div v-else-if="page === 'weather'" class="page weather">
             <div v-if="!wRegions.length" class="wx-empty">
@@ -1859,14 +2074,14 @@ onUnmounted(() => {
                     <img v-if="d.dayIcon" class="wd-icon" :src="d.dayIcon" alt="" />
                     <span class="wd-text">{{ rangeText(d) }}</span>
                     <span class="wd-temp">
-                      <b>{{ d.high || '--' }}°</b>
-                      <i>{{ d.low || '--' }}°</i>
+                      <b>{{ tempText(d.high) }}</b>
+                      <i>{{ tempText(d.low) }}</i>
                     </span>
                   </button>
                   <div v-if="wOpen === d.date" class="wx-detail">
                     <div><em>白天</em>{{ d.dayText || '—' }}</div>
                     <div><em>夜间</em>{{ d.nightText || '—' }}</div>
-                    <div><em>气温</em>{{ d.high || '--' }}° ~ {{ d.low || '--' }}°</div>
+                    <div><em>气温</em>{{ tempText(d.high) }} ~ {{ tempText(d.low) }}</div>
                     <div><em>风向</em>{{ d.wind || '—' }}</div>
                   </div>
                 </li>
@@ -1878,59 +2093,38 @@ onUnmounted(() => {
               </p>
             </template>
           </div>
-            </div>
+          </div>
         </section>
 
         <footer class="foot">
           <span>{{ footerText }}</span>
-          <span>拖动标题栏移动 · Esc 收起</span>
+          <div class="foot-actions">
+            <!-- 工作台整体停用（用户要求不渲染任何工作台入口），恢复时放开这行
+            <button type="button" title="打开工作台" @click="openWorkbench">台</button>
+            -->
+            <button type="button" title="翻译剪贴板" @click="translate">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8" cy="8" r="5.6" />
+                <path d="M2.4 8h11.2M8 2.4c1.5 1.7 2.2 3.5 2.2 5.6S9.5 12.3 8 13.6M8 2.4C6.5 4.1 5.8 5.9 5.8 8s.7 3.9 2.2 5.6" />
+              </svg>
+            </button>
+            <button type="button" title="灵动岛设置" @click="openSettings">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+                <path d="M2.8 5.4h10.4M2.8 10.6h10.4" />
+                <circle cx="6" cy="5.4" r="1.8" fill="var(--isl-btn-bg, #17181f)" />
+                <circle cx="10.4" cy="10.6" r="1.8" fill="var(--isl-btn-bg, #17181f)" />
+              </svg>
+            </button>
+            <button type="button" title="收起（Esc）" @click="collapse">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3.6 10.2l4.4-4.4 4.4 4.4" />
+              </svg>
+            </button>
+          </div>
         </footer>
       </div>
 
       <div v-if="clipToast && expanded" class="toast">{{ clipToast }}</div>
     </div>
-
-      <!-- 岛外右侧球栏：装不下的 tab（专注 / 喝水）。点球 = 切页，内容仍在主岛内 -->
-      <aside
-        class="side-rail"
-        :class="{ in: expanded, light: cfg.glass === 'light' }"
-        :style="railVars"
-      >
-        <button
-          v-for="t in RAIL"
-          :key="t.id"
-          type="button"
-          class="rail-ball"
-          :class="[t.id, { on: railActive === t.id }]"
-          :title="t.label"
-          @click="pickRail(t.id)"
-        >
-          <span class="rail-shell" aria-hidden="true" />
-          <span class="rail-glass">
-            <svg
-              v-if="t.id === 'focus'"
-              viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
-              stroke-linecap="round" stroke-linejoin="round"
-            >
-              <circle cx="12" cy="13" r="7.6" /><path d="M12 13V8.4M12 2.6h.01M9.2 2h5.6" />
-            </svg>
-            <svg
-              v-else-if="t.id === 'water'"
-              viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
-              stroke-linecap="round" stroke-linejoin="round"
-            >
-              <path d="M12 2.6c2.9 3.6 4.7 6 4.7 8.6a4.7 4.7 0 0 1-9.4 0c0-2.6 1.8-5 4.7-8.6z" />
-            </svg>
-            <svg
-              v-else
-              viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
-              stroke-linecap="round" stroke-linejoin="round"
-            >
-              <rect x="2.8" y="5" width="18.4" height="14" rx="3.4" /><path d="M2.8 10.2h18.4M6.6 15h3.2" />
-            </svg>
-          </span>
-          <em v-if="railDot(t.id)" class="rail-dot" />
-        </button>
-      </aside>
   </div>
 </template>

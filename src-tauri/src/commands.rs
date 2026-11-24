@@ -539,7 +539,22 @@ pub fn focus_main_window(app: &tauri::AppHandle) -> bool {
     // 「点了 Dock 的设置，什么都没发生」。这些覆盖层本来就是「点别处就收」的语义。
     crate::ccwindow::close(app);
     crate::atrium_panels::close_all(app);
-    for label in [crate::workbench::LABEL, "launcher"] {
+    crate::start_menu::close(app);
+    // 这些也是「点别处就收」的置顶浮层。以前只收 cc/workbench/launcher，
+    // 开始菜单 / 对齐辅助线 / Dock 预览 / 通知 / 提示 / 托盘菜单没收，
+    // 会盖在设置窗标题栏上，表现为「拖拽和关闭按钮有时候没反应」。
+    for label in [
+        crate::workbench::LABEL,
+        "launcher",
+        crate::snap_guides::LABEL,
+        "dock-menu",
+        "dock-preview",
+        "dock-tip",
+        "notifications",
+        "tip",
+        "menu",
+        "tray",
+    ] {
         if let Some(win) = app.get_webview_window(label) {
             if win.is_visible().unwrap_or(false) {
                 let _ = win.hide();

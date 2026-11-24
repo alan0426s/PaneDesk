@@ -965,12 +965,20 @@ export const SETTINGS_INDEX: SettingEntry[] = [
 
   // ---------------- 桌面整理 ----------------
   {
+    page: 'reminder',
+    pageLabel: '提醒',
+    section: '专注与休息',
+    title: '专注时长',
+    subtitle: '番茄钟一次专注多少分钟（1–180）',
+    keywords: ['focus', '专注', '番茄钟', '时长', '分钟'],
+  },
+  {
     page: 'alarm',
     pageLabel: '闹钟',
     section: '新增闹钟',
-    title: '新增闹钟',
-    subtitle: '选择周几 + 时间 + 标题，到点弹窗提醒',
-    keywords: ['alarm', '闹钟', '提醒', '定时', '周几', '每天', '响铃'],
+    title: '到点提示方式',
+    subtitle: '弹窗提示（独立置顶窗）或灵动提示（灵动岛横幅，不抢焦点）',
+    keywords: ['alarm', '闹钟', '提示', '弹窗', '灵动', '横幅', '模式'],
   },
   {
     page: 'alarm',

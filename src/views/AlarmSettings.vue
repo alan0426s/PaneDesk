@@ -24,6 +24,7 @@ const days = ref<number[]>([1, 2, 3, 4, 5, 6, 7])
 const DAY_LABELS = ['一', '二', '三', '四', '五', '六', '日']
 const theme = ref<'dark' | 'light'>('dark')
 const snoozeMinutes = ref(5)
+const notifyMode = ref<'popup' | 'island'>('popup')
 
 /** 直接选当前时间（antd 自带的「此刻」只跳转表盘，还要再点确定） */
 function useNow() {
@@ -51,6 +52,15 @@ async function setTheme(v: string) {
 }
 
 /** 立即弹一次窗（不改配置），用来验证窗口能正常置顶显示 */
+async function setNotifyMode(v: 'popup' | 'island') {
+  notifyMode.value = v
+  try {
+    await invoke('alarm_set_notify_mode', { mode: v })
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
 async function testFire() {
   try {
     await invoke('alarm_test', { title: title.value.trim() || '闹钟测试' })
@@ -61,14 +71,16 @@ async function testFire() {
 
 async function load() {
   try {
-    const [list, t, m] = await Promise.all([
+    const [list, t, m, mode] = await Promise.all([
       invoke<Alarm[]>('alarm_list'),
       invoke<string>('alarm_theme'),
       invoke<number>('alarm_snooze_minutes'),
+      invoke<string>('alarm_notify_mode'),
     ])
     alarms.value = list
     theme.value = t === 'light' ? 'light' : 'dark'
     snoozeMinutes.value = Math.max(1, Math.min(30, m || 5))
+    notifyMode.value = mode === 'island' ? 'island' : 'popup'
   } catch (e) {
     console.error('[alarm] load failed', e)
   }
@@ -167,6 +179,12 @@ onMounted(load)
           @change="(v: number) => setSnooze(v)"
         />
         <span style="margin-left: 8px; font-size: 12px; color: var(--fg-3)">分钟</span>
+      </SettingsRow>
+      <SettingsRow title="到点提示方式" subtitle="弹窗=独立置顶提醒窗；灵动=只在灵动岛弹横幅，不抢焦点（可在灵动岛「更多 → 闹钟」里改）">
+        <a-radio-group :value="notifyMode" button-style="solid" @change="(e: any) => setNotifyMode(e.target.value)">
+          <a-radio-button value="popup">弹窗提示</a-radio-button>
+          <a-radio-button value="island">灵动提示</a-radio-button>
+        </a-radio-group>
       </SettingsRow>
       <SettingsRow title="弹窗风格" subtitle="新拟态：深色 / 浅色两套，点「立即测试弹窗」看效果">
         <a-radio-group :value="theme" button-style="solid" @change="(e: any) => setTheme(e.target.value)">

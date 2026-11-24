@@ -28,6 +28,7 @@ mod clipboard;
 mod media;
 mod lyrics;
 mod audio_capture;
+mod image_viewer;
 mod messenger;
 mod notify_apps;
 mod taskbar;
@@ -342,6 +343,9 @@ fn main() {
             media::media_snapshot,
             media::media_action,
             lyrics::lyric_fetch,
+            image_viewer::image_viewer_open,
+            image_viewer::image_viewer_state,
+            image_viewer::image_viewer_close,
             messenger::messenger_state,
             messenger::set_notifications_enabled,
             messenger::set_wechat_enabled,
@@ -364,6 +368,8 @@ fn main() {
             alarm::alarm_snooze,
             alarm::alarm_dismiss,
             alarm::alarm_test,
+            alarm::alarm_notify_mode,
+            alarm::alarm_set_notify_mode,
             alarm::alarm_current,
             alarm::alarm_snooze_minutes,
             alarm::alarm_set_snooze_minutes,

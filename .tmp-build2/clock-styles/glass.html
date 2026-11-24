@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>桌面时钟 · 03 暗夜玻璃</title>
+<style>
+  /* ===== 亮色主题（默认） ===== */
+  :root{
+    --canvas:#e9edf3;
+    --card:rgba(255,255,255,.62);
+    --card-line:rgba(15,23,32,.09);
+    --ink:#0d141b;
+    --ink-2:rgba(13,20,27,.66);
+    --ink-3:rgba(13,20,27,.44);
+    --divider:rgba(15,23,32,.1);
+    --accent:#0e9384;
+    --wcolor:#0e9384;
+    --glow-1:#2ad4c0;
+    --glow-2:#5b6bff;
+    --surf:rgba(255,255,255,.55);
+    --surf-hover:rgba(255,255,255,.85);
+    --edge:rgba(15,23,32,.07);
+    --grid-line:rgba(15,23,32,.05);
+    --top-shine:rgba(255,255,255,.95);
+    --card-shadow:0 26px 70px -34px rgba(24,40,70,.42), inset 0 1px 0 rgba(255,255,255,.9);
+    --time-shadow:none;
+    --time-grad-a:#1a222b;
+    --time-grad-b:rgba(26,34,43,.72);
+    --orb-o:.26;
+    --hint:rgba(13,20,27,.42);
+    --radius:28px;
+    --pad:32px;
+    --font:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Consolas,"Roboto Mono",monospace;
+  }
+  /* ===== 深色主题 ===== */
+  [data-theme="dark"]{
+    --canvas:#07080a;
+    --card:rgba(255,255,255,.045);
+    --card-line:rgba(255,255,255,.09);
+    --ink:#f2f4f7;
+    --ink-2:rgba(233,238,245,.62);
+    --ink-3:rgba(233,238,245,.38);
+    --divider:rgba(255,255,255,.07);
+    --accent:#3ee8cf;
+    --wcolor:#3ee8cf;
+    --glow-1:#2ad4c0;
+    --glow-2:#5b6bff;
+    --surf:rgba(255,255,255,.055);
+    --surf-hover:rgba(255,255,255,.1);
+    --edge:rgba(255,255,255,.06);
+    --grid-line:rgba(255,255,255,.06);
+    --top-shine:rgba(255,255,255,.5);
+    --card-shadow:0 30px 80px -30px rgba(0,0,0,.9), inset 0 1px 0 rgba(255,255,255,.1);
+    --time-shadow:0 6px 30px rgba(120,200,255,.12);
+    --time-grad-a:#ffffff;
+    --time-grad-b:rgba(255,255,255,.72);
+    --orb-o:.46;
+    --hint:rgba(255,255,255,.2);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--canvas);color:var(--ink);font-family:var(--font);overflow:hidden;
+    display:flex;align-items:center;justify-content:center;-webkit-font-smoothing:antialiased;
+    transition:background .4s ease,color .4s ease;
+  }
+  /* 背景光晕：随天气变色 */
+  .orb{position:fixed;border-radius:50%;filter:blur(90px);opacity:var(--orb-o);
+    transition:background 1.2s ease,opacity .4s ease;pointer-events:none}
+  .orb.a{width:62vw;height:62vw;left:-14vw;top:-20vw;background:var(--glow-1)}
+  .orb.b{width:48vw;height:48vw;right:-12vw;bottom:-18vw;background:var(--glow-2);opacity:calc(var(--orb-o) * .78)}
+  .grid{position:fixed;inset:0;pointer-events:none;opacity:.16;
+    background-image:linear-gradient(var(--grid-line) 1px,transparent 1px),
+                     linear-gradient(90deg,var(--grid-line) 1px,transparent 1px);
+    background-size:72px 72px;
+    mask-image:radial-gradient(70% 60% at 50% 45%,#000 20%,transparent 85%);
+    -webkit-mask-image:radial-gradient(70% 60% at 50% 45%,#000 20%,transparent 85%);
+  }
+
+  /* ---------- 玻璃卡 ---------- */
+  .card{
+    position:relative;width:min(780px,calc(100vw - 56px));
+    background:var(--card);
+    border:1px solid var(--card-line);
+    border-radius:var(--radius);
+    padding:var(--pad) calc(var(--pad) + 8px) calc(var(--pad) - 6px);
+    backdrop-filter:blur(26px) saturate(150%);
+    -webkit-backdrop-filter:blur(26px) saturate(150%);
+    box-shadow:var(--card-shadow);
+    transition:background .4s ease,border-color .4s ease,box-shadow .4s ease;
+    overflow:hidden;
+  }
+  .card::after{ /* 顶部高光 */
+    content:"";position:absolute;left:12%;right:12%;top:0;height:1px;
+    background:linear-gradient(90deg,transparent,var(--top-shine),transparent);
+  }
+  .head{display:flex;align-items:center;justify-content:space-between;font-size:12px;letter-spacing:.06em;color:var(--ink-3)}
+  .head .city{display:flex;align-items:center;gap:8px;color:var(--ink-2)}
+  .head .pin{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 10px var(--accent);transition:background .6s,box-shadow .6s}
+  .head .d{font-variant-numeric:tabular-nums}
+
+  .time{
+    margin-top:clamp(20px,4.5vh,42px);
+    font-size:clamp(64px,min(16.5vw,23vh),212px);font-weight:200;line-height:.9;
+    letter-spacing:-.055em;font-variant-numeric:tabular-nums;white-space:nowrap;
+    background:linear-gradient(180deg,var(--time-grad-a,#ffffff) 8%,var(--time-grad-b,rgba(255,255,255,.72)) 100%);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+    filter:drop-shadow(var(--time-shadow));
+  }
+  .time .sec{
+    font-family:var(--mono);font-size:.19em;letter-spacing:.04em;font-weight:400;
+    -webkit-text-fill-color:var(--accent);color:var(--accent);margin-left:.06em;
+    transition:color .6s;
+  }
+  .badge{
+    display:flex;align-items:center;gap:10px;padding:7px 15px 7px 10px;border-radius:999px;
+    background:var(--surf);border:1px solid var(--edge);
+    backdrop-filter:blur(10px);cursor:pointer;user-select:none;flex:0 0 auto;
+    transition:background .2s,transform .2s;
+  }
+  .badge:hover{background:var(--surf-hover)}
+  .badge:active{transform:scale(.97)}
+  .badge .wicon{width:26px;height:26px;color:var(--wcolor);transition:color .6s}
+  .badge .wicon svg{width:100%;height:100%;display:block}
+  .badge .wl{font-size:13px;letter-spacing:.06em;color:var(--ink-2)}
+  .badge .wt{font-size:17px;font-weight:500;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+
+  .line{height:1px;background:var(--divider);margin:clamp(16px,3vh,26px) 0 14px}
+  .lunar{display:flex;align-items:center;gap:14px;font-size:13px;letter-spacing:.08em;color:var(--ink-2);flex-wrap:wrap}
+  .lunar b{font-weight:500;color:var(--ink)}
+  .lunar .date{color:var(--ink);letter-spacing:.1em;font-variant-numeric:tabular-nums}
+  .lunar .dot{width:3px;height:3px;border-radius:50%;background:var(--ink-3)}
+
+  .chips{display:flex;gap:10px;margin-top:16px;flex-wrap:wrap}
+  .chip{
+    display:flex;align-items:baseline;gap:7px;padding:8px 13px;border-radius:10px;
+    background:var(--surf);border:1px solid var(--edge);
+    font-size:12px;color:var(--ink-3);letter-spacing:.04em;font-variant-numeric:tabular-nums;
+    transition:background .4s ease,border-color .4s ease;
+  }
+  .chip b{font-size:14px;font-weight:500;color:var(--ink)}
+  .chip em{font-style:normal}
+
+  .hint{position:fixed;bottom:16px;left:0;right:0;text-align:center;font-size:10.5px;letter-spacing:.18em;color:var(--hint)}
+  .theme-btn{
+    position:fixed;right:16px;bottom:14px;width:34px;height:34px;border-radius:50%;
+    border:1px solid var(--card-line);background:var(--surf);color:var(--ink-3);
+    backdrop-filter:blur(12px);display:grid;place-items:center;cursor:pointer;z-index:9;
+    transition:color .2s,background .2s,transform .2s;
+  }
+  .theme-btn:hover{color:var(--ink);background:var(--surf-hover);transform:rotate(12deg)}
+  .theme-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .theme-btn svg{width:15px;height:15px;display:block}
+
+  @media (max-width:768px){
+    :root{--pad:22px;--radius:22px}
+    .clockwrap{flex-direction:column;align-items:flex-start;gap:14px}
+    .badge{margin-bottom:0}
+    .time{font-size:clamp(56px,17vw,110px)}
+    .chips .chip:nth-child(n+4){display:none}
+  }
+</style>
+</head>
+<body>
+<div class="orb a"></div>
+<div class="orb b"></div>
+<div class="grid"></div>
+
+<div class="card">
+  <div class="head">
+    <div class="city"><span class="pin"></span><span id="place">杭州 · 西湖区</span></div>
+    <div class="badge" id="weatherBtn" title="点击切换天气（演示）">
+      <span class="wicon" id="wicon"></span>
+      <span class="wl" id="wlabel">晴间多云</span>
+      <span class="wt" id="wtemp">24°</span>
+    </div>
+  </div>
+
+  <div class="time"><span id="hm">09:41</span><span class="sec" id="sec">:23</span></div>
+
+  <div class="line"></div>
+
+  <div class="lunar">
+    <span class="date" id="solar">2026.11.20 周五</span>
+    <span class="dot"></span>
+    <span>农历 <b id="lunar">十月十二</b></span>
+    <span class="dot"></span>
+    <span id="gz">丙午年</span>
+    <span class="dot"></span>
+    <span id="zodiac">马年</span>
+    <span class="dot"></span>
+    <span id="term">立冬 · 第 13 天</span>
+  </div>
+
+  <div class="chips">
+    <div class="chip"><em>今日</em><b id="hi">26°</b><em>/ <span id="lo">18°</span></em></div>
+    <div class="chip"><em>体感</em><b id="feels">23°</b></div>
+    <div class="chip"><em>湿度</em><b id="hum">62%</b></div>
+    <div class="chip"><em>风</em><b id="wind">东南风 3 级</b></div>
+    <div class="chip"><em>空气</em><b id="aqi">42</b><em>优</em></div>
+  </div>
+</div>
+
+<div class="hint">双击 / F 全屏　·　W 切换天气　·　D 明暗</div>
+<button class="theme-btn" id="themeBtn" aria-label="切换明暗主题"></button>
+
+<script>
+const S = (inner) => `<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2"
+  stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
+const CLOUD = `<path d="M14 32a7 7 0 0 1 .4-14 9.6 9.6 0 0 1 18.2 2.4A6.3 6.3 0 0 1 31.6 32H14z"/>`;
+const CLOUD_SM = `<path d="M11 26a5.6 5.6 0 0 1 .3-11.2 7.8 7.8 0 0 1 14.8 2"/>`;
+
+const ICONS = {
+  clear: S(`<circle cx="24" cy="24" r="8.4"/>
+    <path d="M24 4.5v5M24 38.5v5M4.5 24h5M38.5 24h5M10.2 10.2l3.6 3.6M34.2 34.2l3.6 3.6M37.8 10.2l-3.6 3.6M13.8 34.2l-3.6 3.6"/>`),
+  partly: S(`<circle cx="30" cy="14.5" r="6.2"/>
+    <path d="M30 3.5v4M41 14.5h-4M37.4 7.1l-2.7 2.7M37.4 21.9l-2.7-2.7"/>
+    <path d="M13 35a7 7 0 0 1 .5-14 9.8 9.8 0 0 1 18.6 2.4A6.2 6.2 0 0 1 31 35H13z"/>`),
+  cloudy: S(`<path d="M8.5 22a5.4 5.4 0 0 1 .5-10.8 7.4 7.4 0 0 1 13.8 1.4"/>
+    <path d="M15 37a7.2 7.2 0 0 1 .5-14.4 9.8 9.8 0 0 1 18.6 2.5A6.4 6.4 0 0 1 33 37H15z"/>`),
+  overcast: S(`<path d="M11 24a5.8 5.8 0 0 1 .6-11.6 8 8 0 0 1 14.8 1.6"/>
+    <path d="M16 39a7.2 7.2 0 0 1 .5-14.4 9.8 9.8 0 0 1 18.6 2.5A6.4 6.4 0 0 1 34 39H16z"/>`),
+  rain: S(`<path d="M14 31a7 7 0 0 1 .5-14 9.8 9.8 0 0 1 18.6 2.4A6.2 6.2 0 0 1 32 31H14z"/>
+    <path d="M18 35.5l-1.2 6M25 35.5l-1.2 6M32 35.5l-1.2 6"/>`),
+  heavyRain: S(`<path d="M14 30a7 7 0 0 1 .5-14 9.8 9.8 0 0 1 18.6 2.4A6.2 6.2 0 0 1 32 30H14z"/>
+    <path d="M17 34l-2.6 9M23.5 34l-2.6 9M30 34l-2.6 9M36.5 34l-2.6 9"/>`),
+  thunder: S(`<path d="M14 29a7 7 0 0 1 .5-14 9.8 9.8 0 0 1 18.6 2.4A6.2 6.2 0 0 1 32 29H14z"/>
+    <path d="M27 28l-7.5 11h6.5L23 47"/>`),
+  snow: S(`<path d="M14 29a7 7 0 0 1 .5-14 9.8 9.8 0 0 1 18.6 2.4A6.2 6.2 0 0 1 32 29H14z"/>
+    <path d="M18 35v.01M25 39v.01M32 34v.01M20 43v.01M29 44v.01" stroke-width="3.6"/>`),
+  fog: S(`<path d="M14 28a7 7 0 0 1 .5-14 9.8 9.8 0 0 1 18.6 2.4A6.2 6.2 0 0 1 32 28H14z"/>
+    <path d="M10 34h28M14 39h20M19 44h10"/>`),
+  haze: S(`<circle cx="24" cy="17.5" r="8.4" opacity=".5"/>
+    <path d="M24 3.5v3.4M37.5 17.5h-3.4M13.9 17.5h-3.4M33.4 8.1l-2.4 2.4M14.6 8.1l2.4 2.4" opacity=".5"/>
+    <path d="M9 31h30M13 37h22M17 43h14"/>`)
+};
+
+/* 每种天气带一套光晕配色，让背景随天气换气氛 */
+const WEATHERS = [
+  {key:'clear',     label:'晴',       temp:28, hi:30, lo:20, feels:29, hum:'48%', wind:'西南风 2 级', aqi:'38', aqit:'优', glow:['#ff9d4d','#ff5f6d'], wc:'#ffc46b'},
+  {key:'partly',    label:'晴间多云', temp:24, hi:26, lo:18, feels:23, hum:'62%', wind:'东南风 3 级', aqi:'42', aqit:'优', glow:['#2ad4c0','#5b6bff'], wc:'#3ee8cf'},
+  {key:'cloudy',    label:'多云',     temp:22, hi:24, lo:17, feels:21, hum:'68%', wind:'东风 2 级',   aqi:'55', aqit:'良', glow:['#5b7fd4','#7e8aa8'], wc:'#9fb4d8'},
+  {key:'overcast',  label:'阴',       temp:19, hi:21, lo:16, feels:18, hum:'74%', wind:'东北风 3 级', aqi:'63', aqit:'良', glow:['#4a5568','#6b7280'], wc:'#98a2b3'},
+  {key:'rain',      label:'小雨',     temp:17, hi:19, lo:14, feels:16, hum:'86%', wind:'北风 3 级',   aqi:'31', aqit:'优', glow:['#1e9bd8','#2ad4c0'], wc:'#5bc8f5'},
+  {key:'heavyRain', label:'大雨',     temp:15, hi:17, lo:13, feels:13, hum:'93%', wind:'西北风 5 级', aqi:'28', aqit:'优', glow:['#1668a8','#1e9bd8'], wc:'#4aa8ff'},
+  {key:'thunder',   label:'雷阵雨',   temp:20, hi:23, lo:17, feels:21, hum:'89%', wind:'西南风 4 级', aqi:'35', aqit:'优', glow:['#8b5cf6','#22d3ee'], wc:'#c084fc'},
+  {key:'snow',      label:'小雪',     temp:-2, hi:1,  lo:-6, feels:-6, hum:'78%', wind:'北风 4 级',   aqi:'46', aqit:'优', glow:['#a5c8ff','#e0eaff'], wc:'#cfe2ff'},
+  {key:'fog',       label:'雾',       temp:12, hi:15, lo:9,  feels:11, hum:'96%', wind:'静风',       aqi:'88', aqit:'良', glow:['#8a94a6','#a9b4c4'], wc:'#c3cbd8'},
+  {key:'haze',      label:'霾',       temp:16, hi:18, lo:11, feels:15, hum:'55%', wind:'东南风 1 级', aqi:'132', aqit:'轻度', glow:['#c98b3c','#8a6b4a'], wc:'#d9a45a'}
+];
+let wi = 1;
+
+/* ---- 农历 ---- */
+const LDAY = ['','初一','初二','初三','初四','初五','初六','初七','初八','初九','初十',
+  '十一','十二','十三','十四','十五','十六','十七','十八','十九','二十',
+  '廿一','廿二','廿三','廿四','廿五','廿六','廿七','廿八','廿九','三十'];
+const ZODIAC = {子:'鼠',丑:'牛',寅:'虎',卯:'兔',辰:'龙',巳:'蛇',午:'马',未:'羊',申:'猴',酉:'鸡',戌:'狗',亥:'猪'};
+function lunarOf(d){
+  try{
+    const parts = new Intl.DateTimeFormat('zh-CN-u-ca-chinese',
+      {year:'numeric',month:'long',day:'numeric'}).formatToParts(d);
+    const g = t => (parts.find(p => p.type === t) || {}).value || '';
+    const n = parseInt(g('day'), 10);
+    return {month:g('month'), day:LDAY[n] || g('day'), gz:g('yearName'),
+            zodiac:ZODIAC[(g('yearName')||'').slice(-1)] || ''};
+  }catch(e){ return {month:'',day:'',gz:'',zodiac:''}; }
+}
+
+/* ---- 节气（近似） ---- */
+const TERMS = [[['小寒',5],['大寒',20]],[['立春',4],['雨水',19]],[['惊蛰',5],['春分',20]],
+  [['清明',4],['谷雨',20]],[['立夏',5],['小满',21]],[['芒种',5],['夏至',21]],
+  [['小暑',7],['大暑',22]],[['立秋',7],['处暑',23]],[['白露',7],['秋分',23]],
+  [['寒露',8],['霜降',23]],[['立冬',7],['小雪',22]],[['大雪',7],['冬至',22]]];
+function termOf(d){
+  const m = d.getMonth(), day = d.getDate(), [a,b] = TERMS[m];
+  const cur = day >= b[1] ? b : (day >= a[1] ? a : null);
+  if(cur) return {name:cur[0], day: day - cur[1] + 1};
+  const prev = m === 0 ? TERMS[11][1] : TERMS[m-1][1];
+  return {name:prev[0], day: day + 30 - prev[1]};
+}
+
+/* ---- 渲染 ---- */
+const $ = id => document.getElementById(id);
+const pad = n => String(n).padStart(2,'0');
+const WEEK = ['周日','周一','周二','周三','周四','周五','周六'];
+
+function tick(){
+  const now = new Date();
+  $('hm').textContent = pad(now.getHours()) + ':' + pad(now.getMinutes());
+  $('sec').textContent = ':' + pad(now.getSeconds());
+  $('solar').textContent = `${now.getFullYear()}.${pad(now.getMonth()+1)}.${pad(now.getDate())} ${WEEK[now.getDay()]}`;
+
+  const l = lunarOf(now);
+  $('lunar').textContent = l.month + l.day;
+  $('gz').textContent = l.gz + '年';
+  $('zodiac').textContent = l.zodiac + '年';
+  const t = termOf(now);
+  $('term').textContent = `${t.name} · 第 ${t.day} 天`;
+}
+
+function paintWeather(){
+  const w = WEATHERS[wi];
+  const root = document.documentElement.style;
+  const dark = document.documentElement.dataset.theme === 'dark';
+  const c = dark ? w.wc : darken(w.wc, .36);
+  $('wicon').innerHTML = ICONS[w.key];
+  $('wlabel').textContent = w.label;
+  $('wtemp').textContent = w.temp + '°';
+  $('hi').textContent = w.hi + '°';
+  $('lo').textContent = w.lo + '°';
+  $('feels').textContent = w.feels + '°';
+  $('hum').textContent = w.hum;
+  $('wind').textContent = w.wind;
+  $('aqi').textContent = w.aqi;
+  root.setProperty('--glow-1', w.glow[0]);
+  root.setProperty('--glow-2', w.glow[1]);
+  root.setProperty('--wcolor', c);
+  root.setProperty('--accent', c);
+}
+
+/* 深色转浅色用的压暗工具 */
+function darken(hex, amt){
+  const n = parseInt(hex.slice(1), 16);
+  const f = v => Math.max(0, Math.round(v * (1 - amt))).toString(16).padStart(2, '0');
+  return '#' + f((n >> 16) & 255) + f((n >> 8) & 255) + f(n & 255);
+}
+
+/* ================= 明暗主题 ================= */
+const SUN_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7"/></svg>`;
+const MOON_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg>`;
+
+const TKEY = 'desk-clock-theme-03';
+const QS = new URLSearchParams(location.search);
+const LOCKED = QS.has('theme');
+let theme = QS.get('theme') || localStorage.getItem(TKEY) || 'dark';
+
+function setTheme(t){
+  theme = t;
+  document.documentElement.dataset.theme = t;
+  const b = $('themeBtn');
+  if(b) b.innerHTML = (t === 'dark') ? SUN_ICON : MOON_ICON;
+  if(!LOCKED){ try{ localStorage.setItem(TKEY, t); }catch(e){} }
+  paintWeather();
+}
+$('themeBtn').addEventListener('click', () => setTheme(theme === 'dark' ? 'light' : 'dark'));
+
+$('weatherBtn').addEventListener('click', () => { wi = (wi+1) % WEATHERS.length; paintWeather(); });
+document.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if(k === 'w'){ wi = (wi+1) % WEATHERS.length; paintWeather(); }
+  if(k === 'd'){ setTheme(theme === 'dark' ? 'light' : 'dark'); }
+  if(k === 'f'){ document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
+});
+document.addEventListener('dblclick', () => {
+  document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+});
+
+setTheme(theme);
+tick(); setInterval(tick, 250);
+</script>
+
+<script>
+(function(){
+  try{
+    var q=new URLSearchParams(location.search);
+    var city=q.get('city')||'', temp=q.get('temp')||'', label=q.get('label')||'';
+    var hi=q.get('hi')||'', lo=q.get('lo')||'', hum=q.get('hum')||'', wind=q.get('wind')||'';
+    if(city||temp||label||hi||lo||hum||wind){
+      var pick=WEATHERS[0];
+      if(label){ var hit=WEATHERS.find(function(w){return w.label===label||label.indexOf(w.label)>=0;}); if(hit)pick=hit; }
+      if(temp&&!isNaN(parseFloat(temp)))pick.temp=parseFloat(temp);
+      // 真实高低温/湿度/风力覆盖样式页写死的假数据（默认 30/20）
+      if(hi&&!isNaN(parseFloat(hi)))pick.hi=parseFloat(hi);
+      if(lo&&!isNaN(parseFloat(lo)))pick.lo=parseFloat(lo);
+      if(hum)pick.hum=hum;
+      if(wind)pick.wind=wind;
+      WEATHERS[0]=pick; wi=0; if(typeof paintWeather==='function')paintWeather();
+    }
+    var pl=document.getElementById('place'); if(pl&&city)pl.textContent=city;
+    var tb=document.getElementById('themeBtn'); if(tb)tb.style.display='none';
+  }catch(e){}
+})();
+</script>
+
+<style id="pandesk-bare">
+html[data-bare] body{background:transparent!important}
+html[data-bare] .orb,html[data-bare] .grid,html[data-bare] .hint,html[data-bare] .theme-btn{display:none!important}
+html[data-bare] body::before,html[data-bare] body::after{display:none!important}
+html[data-bare] .card{box-shadow:none!important}
+html[data-bare] .lunar{font-size:24px!important}
+html[data-bare] .chip em,html[data-bare] .chip{font-size:20px!important}
+html[data-bare] .chip b{font-size:26px!important}
+html[data-bare] .head .city{font-size:22px!important}
+html[data-bare] .badge .wl{font-size:22px!important}
+html[data-bare] .badge .wt{font-size:26px!important}
+html[data-bare] .wicon{width:38px!important;height:38px!important}
+
+html[data-bare] .time{font-variant-numeric:tabular-nums!important}
+html[data-bare] .sec{display:inline-block!important;min-width:2.4ch!important;text-align:left!important;font-variant-numeric:tabular-nums!important}
+html[data-bare],html[data-bare] body,html[data-bare] .stage{background:transparent!important}
+</style>
+<script>if(new URLSearchParams(location.search).get("bare")==="1")document.documentElement.setAttribute("data-bare","1");</script>
+</body>
+</html>

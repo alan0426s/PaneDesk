@@ -20,6 +20,7 @@ import TodoSettings from './views/TodoSettings.vue'
 import ShortcutSettings from './views/ShortcutSettings.vue'
 import TidySettings from './views/TidySettings.vue'
 import AlarmSettings from './views/AlarmSettings.vue'
+import ReminderSettings from './views/ReminderSettings.vue'
 import DownloadCenter from './views/DownloadCenter.vue'
 import NetworkSettings from './views/NetworkSettings.vue'
 
@@ -40,6 +41,7 @@ const navItems = [
   { key: 'launcher', label: '桌面整理', icon: '🗂️' },
   { key: 'tidy', label: '一键整理', icon: '🧹' },
   { key: 'alarm', label: '闹钟', icon: '⏰' },
+  { key: 'reminder', label: '提醒', icon: '⏳' },
   { key: 'cells', label: '桌面格子', icon: '🧱' },
   { key: 'memo', label: '随记', icon: '📝' },
   { key: 'download', label: '下载中心', icon: '📥' },
@@ -114,6 +116,7 @@ const pageMap: Record<string, Component> = {
   launcher: LauncherSettings,
   tidy: TidySettings,
   alarm: AlarmSettings,
+  reminder: ReminderSettings,
   cells: CellSettings,
   memo: MemoSettings,
   download: DownloadCenter,
@@ -362,8 +365,6 @@ function onContextMenu(e: MouseEvent) {
 
 onMounted(async () => {
   document.addEventListener('contextmenu', onContextMenu)
-  // 设置页切字体 → setFont 会派发该事件，这里同步 antd token（否则只有 body 变、组件不变）
-  window.addEventListener('desk-font-changed', onFontChanged)
   // 设置页切字体 → setFont 会派发该事件，这里同步 antd token（否则只有 body 变、组件不变）
   window.addEventListener('desk-font-changed', onFontChanged)
   // 深链：?page=settings 落到某分类；?q=透明度 直接进搜索（托盘/验收用）

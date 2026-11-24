@@ -1,0 +1,31 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>音浪 · Rainmeter 风格</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}#stage{display:block;width:100%;height:100%}</style>
+</head><body><canvas id="stage"></canvas><script>
+// 与 WaveWidget.vue 同步：Rainmeter Simple Clean/Vizualiser 样式（121 方条 + 镜像 + 毫秒包络）
+(function(){
+  'use strict';
+  var BARS=121,BANDS=32,cv=document.getElementById('stage'),ctx=cv.getContext('2d'),w=0,h=0,dpr=Math.min(devicePixelRatio||1,2);
+  var bands=new Float32Array(BANDS),smooth=new Float32Array(BARS),t=0,last=performance.now(),idle=true,silentSince=performance.now();
+  var K_A=Math.pow(10,Math.log10(.01)/.15),K_D=Math.pow(10,Math.log10(.01)/.1);
+  function clamp(v,a,b){return v<a?a:v>b?b:v}
+  function fit(){var r=cv.getBoundingClientRect();if(!r.width||!r.height)return;cv.width=Math.round(r.width*dpr);cv.height=Math.round(r.height*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);w=r.width;h=r.height}
+  fit(); if(ResizeObserver) new ResizeObserver(fit).observe(cv); addEventListener('resize',fit);
+  function valueAt(i){var f=i/(BARS-1)*(BANDS-1),a=Math.floor(f),b=Math.min(BANDS-1,a+1),k=f-a;return bands[a]*(1-k)+bands[b]*k}
+  function simValue(i){var f=i/(BARS-1),tilt=Math.pow(1-f,.85),kick=Math.exp(-((t%.48)/.48)*7),nz=.5+.5*Math.sin(i*.6+t*9);return clamp((.2+.55*tilt)*(.3+.7*kick)+nz*tilt*.16,0,1)}
+  function draw(){if(!w||!h)return;ctx.clearRect(0,0,w,h);
+    var padX=Math.max(2,w*.008),usable=Math.max(1,w-padX*2),step=usable/BARS,barW=Math.max(1,step*5/6),base=h-Math.max(2,h*.02),maxH=h*.96;
+    ctx.save();ctx.lineCap='butt';
+    for(var i=0;i<BARS;i++){var v=idle?simValue(i):valueAt(i);var k=v>smooth[i]?K_A:K_D;smooth[i]=v+k*(smooth[i]-v);
+      var len=Math.max(0,smooth[i]*maxH),x=padX+i*step;
+      ctx.fillStyle='rgba(255,255,255,0.96)';ctx.fillRect(x,base-len,barW,len);
+      ctx.fillStyle='rgba(255,255,255,0.28)';ctx.fillRect(x,base+2,barW,len*.55);
+    }ctx.restore()}
+  addEventListener('message',function(e){if(!e.data||e.data.type!=='audio-bands'||!e.data.values)return;var sum=0;
+    for(var i=0;i<BANDS;i++){var v=clamp(Number(e.data.values[i])||0,0,1);bands[i]=v;sum+=v}
+    if(sum/BANDS>.012){idle=false;silentSince=performance.now()}else if(performance.now()-silentSince>1200)idle=true;
+    draw()});
+  function frame(now){var dt=Math.min(.05,(now-last)/1000);last=now;t+=dt;draw();requestAnimationFrame(frame)}
+  requestAnimationFrame(frame);
+})();
+</script></body></html>
