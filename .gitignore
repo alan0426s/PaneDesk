@@ -7,3 +7,5 @@ src-tauri/gen
 *.log
 .workbuddy/
 other
+.tmp-build
+.tmp-build2

@@ -9,6 +9,8 @@ import TranslateBox from '@/components/settings/TranslateBox.vue'
 import QrStudio from '@/components/settings/QrStudio.vue'
 import ImageCompressor from '@/components/settings/ImageCompressor.vue'
 import VideoDownloader from '@/components/settings/VideoDownloader.vue'
+import FormatConverter from '@/components/settings/FormatConverter.vue'
+import FrameExtractor from '@/components/settings/FrameExtractor.vue'
 
 const { message } = AntApp.useApp()
 
@@ -71,6 +73,22 @@ async function openTranslateWindow() {
     anchor="视频下载"
   >
     <VideoDownloader />
+  </SettingsSection>
+
+  <SettingsSection
+    title="格式转换"
+    desc="常见图片格式互转（PNG / JPG / WEBP / GIF / BMP / ICO / TIFF）。本地处理，不上传；多选批量转换到指定目录。"
+    anchor="格式转换"
+  >
+    <FormatConverter />
+  </SettingsSection>
+
+  <SettingsSection
+    title="视频抽帧"
+    desc="把视频抽取成一张张图片：指定时间点、每秒 N 帧、或均匀抽 N 张。自动检测 ffmpeg，未安装可一键安装到自选目录。"
+    anchor="视频抽帧"
+  >
+    <FrameExtractor />
   </SettingsSection>
 
   <SettingsSection

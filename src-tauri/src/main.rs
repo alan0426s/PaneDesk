@@ -3,6 +3,7 @@
 mod commands;
 mod tidy;
 mod alarm;
+mod converter;
 mod disk_clean;
 mod account;
 mod todo_card;
@@ -517,6 +518,17 @@ fn main() {
             workbench::todo_remove,
             workbench::todo_update,
             workbench::todo_set_reminder,
+            converter::ffmpeg_status,
+            converter::ffmpeg_pick_install_dir,
+            converter::ffmpeg_pick_exe,
+            converter::ffmpeg_install,
+            converter::convert_pick_files,
+            converter::convert_pick_dir,
+            converter::convert_images,
+            converter::frame_pick_video,
+            converter::frame_probe,
+            converter::frame_extract,
+            converter::converter_open_dir,
             disk_clean::clean_scan,
             disk_clean::clean_run,
             disk_clean::clean_disable_hibernation,

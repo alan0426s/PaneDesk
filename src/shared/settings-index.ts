@@ -538,6 +538,22 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   {
     page: 'toolbox',
     pageLabel: '工具箱',
+    section: '格式转换',
+    title: '选择图片',
+    subtitle: '多选图片批量互转 PNG / JPG / WEBP / GIF / BMP / ICO / TIFF',
+    keywords: ['convert', 'format', '格式', '转换', '图片', 'png', 'jpg', 'webp', '批量'],
+  },
+  {
+    page: 'toolbox',
+    pageLabel: '工具箱',
+    section: '视频抽帧',
+    title: 'ffmpeg 安装',
+    subtitle: '自动探测 ffmpeg；未安装可一键下载并自选安装目录',
+    keywords: ['ffmpeg', 'install', '安装', '抽帧', '路径', '下载'],
+  },
+  {
+    page: 'toolbox',
+    pageLabel: '工具箱',
     section: '翻译',
     title: '打开翻译窗口',
     subtitle: '独立桌面窗口，保留原文与译文',
