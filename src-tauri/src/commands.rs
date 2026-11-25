@@ -32,16 +32,13 @@ pub fn load_app_settings(app: AppHandle) -> crate::config::AppSettings {
     crate::config::load_app_settings(&app)
 }
 
-/// 设置全局主题（`"dark"` | `"light"`）：落盘 + 广播 `theme-changed`，所有窗口即时换肤。
+/// 设置全局主题：落盘 + 广播 `theme-changed`，所有窗口即时换肤。
+/// 支持 dark/light/apple/linear/superhuman/mastercard，未知值回落 dark。
 /// 广播用 `app.emit`（全局），每个窗口自己监听后切 `data-theme`。
 #[tauri::command]
 pub fn set_theme(app: AppHandle, theme: String) -> Result<(), String> {
     let mut s = crate::config::load_app_settings(&app);
-    s.theme = if theme == "light" {
-        "light".to_string()
-    } else {
-        "dark".to_string()
-    };
+    s.theme = crate::config::normalize_theme(&theme);
     crate::config::save_app_settings(&app, &s)?;
     crate::config::remember_theme(&s.theme);
     let _ = app.emit("theme-changed", s.theme);

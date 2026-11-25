@@ -594,11 +594,12 @@ impl Default for AppSettings {
     }
 }
 
-fn normalize_theme(v: &str) -> String {
-    if v == "light" {
-        "light".to_string()
-    } else {
-        "dark".to_string()
+/// 主题白名单：兼容历史 dark/light，新增 apple/linear/superhuman/mastercard。
+/// 未知值回落 dark，避免写坏配置。
+pub fn normalize_theme(v: &str) -> String {
+    match v {
+        "light" | "apple" | "linear" | "superhuman" | "mastercard" => v.to_string(),
+        _ => "dark".to_string(),
     }
 }
 

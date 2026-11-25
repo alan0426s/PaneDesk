@@ -25,14 +25,6 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   {
     page: 'widgets',
     pageLabel: '桌面小组件',
-    section: '桌面小组件',
-    title: '音浪',
-    subtitle: '白色上下频谱条 · 88 根，跟随系统正在播放的音频',
-    keywords: ['wave', '音浪', '频谱', '可视化', '音频', '动画', '组件'],
-  },
-  {
-    page: 'widgets',
-    pageLabel: '桌面小组件',
     section: '桌面时钟',
     title: '时钟样式与主题',
     subtitle: '极简 / 暖纸 / 玻璃 / 新拟物 / 霓虹五种样式，各带浅色深色',
@@ -237,7 +229,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     section: '外观',
     title: '主题',
     subtitle: '只影响设置窗与主界面，桌面挂件保持固定样式',
-    keywords: ['theme', 'dark', 'light', '暗色', '亮色', '深色', '浅色', '配色', '外观'],
+    keywords: ['theme', 'dark', 'light', 'apple', 'linear', 'superhuman', 'mastercard', '暗色', '亮色', '深色', '浅色', '配色', '外观', '设计语言'],
   },
   {
     page: 'settings',

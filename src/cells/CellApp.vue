@@ -10,7 +10,6 @@ import type { Tile } from '@/shared/dock-config'
 import CountdownWidget from './widgets/CountdownWidget.vue'
 import WeatherWidget from './widgets/WeatherWidget.vue'
 import AlbumWidget from './widgets/AlbumWidget.vue'
-import WaveWidget from './widgets/WaveWidget.vue'
 
 /**
  * 桌面格子：一个窗口 = 一个格子，kind 决定内容。
@@ -31,8 +30,8 @@ const kind = params.get('kind') ?? 'clock'
 
 /** 无外壳组件（自己画整块卡片，不留 GUTTER 与玻璃底） */
 const FRAMELESS_KINDS = ['weather', 'album']
-/** 固定尺寸组件：只有音浪（尺寸在设置页改，不给缩放热区） */
-const FIXED_KINDS = ['wave']
+/** 固定尺寸组件（暂留空数组以保留缩放热区逻辑） */
+const FIXED_KINDS: string[] = []
 
 const KIND_LABEL: Record<string, string> = {
   clock: '时钟',
@@ -368,15 +367,6 @@ async function removeItem(i: number) {
   }
 }
 
-/** 音浪格子：data 存 JSON {"sim":false}（旧数据里的 mode 已忽略） */
-const waveSim = computed(() => {
-  try {
-    return JSON.parse(cellData.value || '{}')?.sim === true
-  } catch {
-    return false
-  }
-})
-
 
 
 /* ---------------- 复制（不提供应用内粘贴） ----------------
@@ -530,12 +520,6 @@ function onDown(e: PointerEvent) {
   grabDY = e.screenY - window.screenY
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   e.preventDefault()
-}
-
-/** 音浪没有拖拽条：按下卡片的任意位置都能拖（iframe 已 pointer-events:none，事件会落到这里） */
-function onCellDown(e: PointerEvent) {
-  if (kind !== 'wave') return
-  onDown(e)
 }
 
 /** 右键格子任意位置：打开与「⋯」相同的菜单（含关闭格子） */
@@ -741,8 +725,6 @@ onMounted(async () => {
   if (win) unlisteners.push(await win.listen('tauri://resize', onResized))
   document.addEventListener('pointerdown', onDocPointerDown, true)
   window.addEventListener('keydown', onKeydown)
-  // 注意：kind 是普通字符串（URL 参数），不是 ref。之前写 kind.value 永远为
-  // undefined，音频轮询从未启动 —— 音浪看起来一动不动。
 })
 
 onBeforeUnmount(() => {
@@ -761,15 +743,12 @@ onBeforeUnmount(() => {
     :class="[`k-${kind}`, { expanded, clear, frameless: FRAMELESS_KINDS.includes(kind) }]"
     :style="styleVars"
     @contextmenu.prevent.stop="onCellContext"
-    @pointerdown="onCellDown"
     @pointermove="onMove"
     @pointerup="onUp"
     @pointercancel="onUp"
   >
-    <!-- 拖拽条：音浪（k-wave）不需要，整块卡片都能拖；其它格子仍只认这条，
-         这样磁贴、随记、列表都能正常点按/滚动，不会一碰就把窗口拖走。 -->
+    <!-- 拖拽条：只有这条能拖，磁贴/随记/列表正常点按滚动 -->
     <div
-      v-if="kind !== 'wave'"
       class="cell-drag"
       :title="`拖动「${displayName}」`"
       @pointerdown="onDown"
@@ -826,11 +805,6 @@ onBeforeUnmount(() => {
       <div class="l">
         {{ lunar.text }}<span v-if="lunar.accent" class="pill">{{ lunar.accent }}</span>
       </div>
-    </div>
-
-    <!-- 音浪：白色向上频谱条（88 根），内联 canvas 绘制（不再用 iframe） -->
-    <div v-else-if="kind === 'wave'" class="c-wave">
-      <WaveWidget :sim="waveSim" />
     </div>
 
     <!-- 系统监控 -->

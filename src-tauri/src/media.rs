@@ -3,7 +3,7 @@
 //! 曲目/播放状态/进度/封面走 WinRT `GlobalSystemMediaTransportControlsSessionManager`，
 //! 播放进度按 `LastUpdatedTime` 外推（SMTC 只在事件发生时更新 Position）。
 //! 音量走 CoreAudio 的 `ISimpleAudioVolume`（按播放器进程名匹配会话），
-//! 音量峰值走 `IAudioMeterInformation`（默认渲染设备，音浪小组件用）。
+//! 音量峰值走 `IAudioMeterInformation`（默认渲染设备，媒体快照里的 peak 字段用）。
 //!
 //! 逻辑移植自岛仔 `smtc.rs` / `music_volume.rs` 的核心版：不加 7 家播放器的
 //! 本地缓存/内存扫描，网络歌词在 lyrics.rs。
@@ -511,14 +511,6 @@ fn run_action(action: &str, value: Option<f64>) -> Result<(), String> {
     }
     send_media_key(action);
     Ok(())
-}
-
-/// 系统正在渲染的音频峰值（0..1）。音浪小组件轮询它来跟随实际播放的音乐。
-#[tauri::command]
-pub async fn audio_peak() -> f32 {
-    tauri::async_runtime::spawn_blocking(|| on_media_thread(|| Ok(read_peak())).unwrap_or(0.0))
-        .await
-        .unwrap_or(0.0)
 }
 
 #[tauri::command]

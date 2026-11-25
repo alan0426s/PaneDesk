@@ -59,21 +59,28 @@ function onFont(v: FontId) {
  * 桌面挂件（Dock / 桌面整理 / 格子 / 随记 / 时钟）各自固定样式，
  * 不再监听 theme-changed。 */
 const themeMode = ref<ThemeMode>(cachedTheme())
+const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; swatch: string }> = [
+  { value: 'apple', label: 'Apple', swatch: 'linear-gradient(135deg,#f5f5f7 50%,#0066cc 50%)' },
+  { value: 'linear', label: 'Linear', swatch: 'linear-gradient(135deg,#0f1011 50%,#5e6ad2 50%)' },
+  { value: 'superhuman', label: 'Superhuman', swatch: 'linear-gradient(135deg,#1b1938 50%,#c9b4fa 50%)' },
+  { value: 'mastercard', label: 'Mastercard', swatch: 'linear-gradient(135deg,#f3f0ee 50%,#cf4500 50%)' },
+  { value: 'dark', label: '经典暗色', swatch: '#0a0a0d' },
+]
 
 async function loadTheme() {
   try {
     const s = await invoke<{ theme?: string }>('load_app_settings')
-    themeMode.value = s?.theme === 'light' ? 'light' : 'dark'
+    const v = s?.theme
+    themeMode.value = THEME_OPTIONS.some((o) => o.value === v) ? (v as ThemeMode) : 'dark'
   } catch (e) {
     console.error('[settings] load theme failed', e)
   }
 }
 
-async function onTheme(v: unknown) {
-  const t: ThemeMode = v === 'light' ? 'light' : 'dark'
-  themeMode.value = t
-  await setTheme(t)
-  message.success(t === 'dark' ? '已切换到暗色主题' : '已切换到亮色主题')
+async function onTheme(v: ThemeMode) {
+  themeMode.value = v
+  await setTheme(v)
+  message.success(`已切换到「${THEME_OPTIONS.find((o) => o.value === v)?.label ?? v}」主题`)
 }
 
 /* ---------------- 关闭系统默认任务栏 ----------------
@@ -360,15 +367,19 @@ onUnmounted(() => {
     >
       <SettingsRow title="页面主题" subtitle="设置窗与主设置界面的亮暗；桌面挂件保持各自固定样式">
         <template #lead><span class="g-lead">🌗</span></template>
-        <a-radio-group
-          :value="themeMode"
-          option-type="button"
-          button-style="solid"
-          @change="(e: any) => onTheme(e.target.value)"
-        >
-          <a-radio-button value="dark">暗色</a-radio-button>
-          <a-radio-button value="light">亮色</a-radio-button>
-        </a-radio-group>
+        <div class="theme-picker">
+          <button
+            v-for="o in THEME_OPTIONS"
+            :key="o.value"
+            type="button"
+            class="theme-opt"
+            :class="{ on: themeMode === o.value }"
+            @click="onTheme(o.value)"
+          >
+            <span class="sw" :style="{ background: o.swatch }" />
+            <span>{{ o.label }}</span>
+          </button>
+        </div>
       </SettingsRow>
 
       <SettingsRow title="磁贴主题" subtitle="整套外观：玻璃材质 + 图标造型（微软磨砂 / 深灰拟物 / 暗夜霓虹 / iOS 深色磨砂）">
@@ -529,6 +540,19 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.theme-picker { display: flex; gap: 7px; flex-wrap: wrap; padding: 3px 0; }
+.theme-opt {
+  display: flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg-row); color: var(--fg-2);
+  font: inherit; font-size: 11px; cursor: pointer;
+  transition: border-color .14s, background .14s, color .14s;
+}
+.theme-opt:hover { background: var(--bg-row-hover); color: var(--fg); }
+.theme-opt.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-2); }
+.theme-opt .sw { width: 13px; height: 13px; border-radius: 4px; border: 1px solid var(--line); flex: none; }
+
 .g-lead {
   font-size: 18px;
   line-height: 1;

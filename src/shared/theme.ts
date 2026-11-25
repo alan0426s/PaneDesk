@@ -12,9 +12,14 @@ import { applyFont, cachedFont } from './font'
  * 各窗口 CSS 通过 `:root` / `:root[data-theme="light"]` 令牌换肤，
  * 所以切主题只需改这一个属性，无需重渲染组件。
  */
-export type ThemeMode = 'dark' | 'light'
+export type ThemeMode = 'dark' | 'light' | 'apple' | 'linear' | 'superhuman' | 'mastercard'
 
 const STORAGE_KEY = 'desk-theme'
+
+const THEMES = ['dark', 'light', 'apple', 'linear', 'superhuman', 'mastercard'] as const
+function isTheme(v: string | null | undefined): v is ThemeMode {
+  return !!v && (THEMES as readonly string[]).includes(v)
+}
 
 export function applyTheme(t: ThemeMode) {
   if (typeof document !== 'undefined') {
@@ -28,7 +33,7 @@ export function applyTheme(t: ThemeMode) {
 function queryTheme(): ThemeMode | null {
   try {
     const q = new URLSearchParams(location.search).get('theme')
-    if (q === 'light' || q === 'dark') return q
+    if (q && isTheme(q)) return q
   } catch {
     /* location 不可用 */
   }
@@ -41,7 +46,7 @@ export function cachedTheme(): ThemeMode {
   if (q) return q
   try {
     const v = localStorage.getItem(STORAGE_KEY)
-    if (v === 'light' || v === 'dark') return v
+    if (isTheme(v)) return v as ThemeMode
   } catch {
     /* localStorage 不可用 */
   }
@@ -49,7 +54,7 @@ export function cachedTheme(): ThemeMode {
 }
 
 function remember(raw: string | null | undefined): ThemeMode {
-  const t: ThemeMode = raw === 'light' ? 'light' : 'dark'
+  const t: ThemeMode = isTheme(raw) ? (raw as ThemeMode) : 'dark'
   try {
     localStorage.setItem(STORAGE_KEY, t)
   } catch {
@@ -70,7 +75,7 @@ export async function initTheme(): Promise<ThemeMode> {
   if (!q) {
     try {
       const s = await invoke<{ theme?: string }>('load_app_settings')
-      current = remember(s?.theme)
+      current = remember(isTheme(s?.theme) ? s.theme : 'dark')
     } catch {
       /* 非 Tauri 环境 */
     }
@@ -91,7 +96,7 @@ export async function resolveTheme(): Promise<ThemeMode> {
   if (q) return remember(q)
   try {
     const s = await invoke<{ theme?: string }>('load_app_settings')
-    return remember(s?.theme)
+    return remember(isTheme(s?.theme) ? s.theme : 'dark')
   } catch {
     return remember(cachedTheme())
   }

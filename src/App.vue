@@ -316,45 +316,40 @@ function onFontChanged(e: Event) {
   if (v) fontId.value = v
 }
 
-const antdTheme = computed(() =>
-  themeMode.value === 'dark'
-    ? {
-        algorithm: theme.darkAlgorithm,
-        token: {
-          colorPrimary: '#a855f7',
-          colorInfo: '#a855f7',
-          colorBgContainer: '#22222a',
-          colorBgElevated: '#2c2c33',
-          colorBorder: 'rgba(255,255,255,.13)',
-          colorBorderSecondary: 'rgba(255,255,255,.07)',
-          colorText: '#f3f3f5',
-          colorTextSecondary: 'rgba(243,243,245,.62)',
-          borderRadius: 8,
-          fontSize: 13,
-          fontFamily: fontStack(fontId.value),
-          controlHeight: 30,
-        },
-      }
-    : {
-        algorithm: theme.defaultAlgorithm,
-        token: {
-          colorPrimary: '#7c3aed',
-          colorInfo: '#7c3aed',
-          colorBgContainer: '#ffffff',
-          colorBgElevated: '#ffffff',
-          colorBorder: 'rgba(20,20,30,.14)',
-          colorBorderSecondary: 'rgba(20,20,30,.08)',
-          colorText: '#17171d',
-          colorTextSecondary: 'rgba(23,23,29,.62)',
-          borderRadius: 8,
-          fontSize: 13,
-          controlHeight: 30,
-        },
-      },
-)
+/** antd 组件主题跟随五套设计语言（按钮/下拉/输入框等由 antd 自己绘制） */
+const ANTD_TOKENS: Record<ThemeMode, { dark: boolean; primary: string; bg: string; elevated: string; border: string; border2: string; text: string; text2: string; radius: number }> = {
+  dark:       { dark: true,  primary: '#a855f7', bg: '#22222a', elevated: '#2c2c33', border: 'rgba(255,255,255,.13)', border2: 'rgba(255,255,255,.07)', text: '#f3f3f5', text2: 'rgba(243,243,245,.62)', radius: 8 },
+  light:      { dark: false, primary: '#7c3aed', bg: '#ffffff', elevated: '#ffffff', border: 'rgba(20,20,30,.14)', border2: 'rgba(20,20,30,.08)', text: '#17171d', text2: 'rgba(23,23,29,.62)', radius: 8 },
+  apple:      { dark: false, primary: '#0066cc', bg: '#ffffff', elevated: '#ffffff', border: '#e0e0e0', border2: '#e8e8ed', text: '#1d1d1f', text2: '#7a7a7a', radius: 11 },
+  linear:     { dark: true,  primary: '#5e6ad2', bg: '#141516', elevated: '#18191a', border: '#23252a', border2: '#2a2b30', text: '#f7f8f8', text2: '#d0d6e0', radius: 8 },
+  superhuman: { dark: true,  primary: '#c9b4fa', bg: '#1b1938', elevated: '#221f45', border: '#3f3a52', border2: '#373357', text: '#ffffff', text2: '#bcbac9', radius: 12 },
+  mastercard: { dark: false, primary: '#cf4500', bg: '#fcfbfa', elevated: '#ffffff', border: 'rgba(20,20,19,.12)', border2: 'rgba(20,20,19,.07)', text: '#141413', text2: '#696969', radius: 20 },
+}
+
+/** antd 组件主题跟随五套设计语言 */
+const antdTheme = computed(() => {
+  const t = ANTD_TOKENS[themeMode.value] ?? ANTD_TOKENS.dark
+  return {
+    algorithm: t.dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
+    token: {
+      colorPrimary: t.primary,
+      colorInfo: t.primary,
+      colorBgContainer: t.bg,
+      colorBgElevated: t.elevated,
+      colorBorder: t.border,
+      colorBorderSecondary: t.border2,
+      colorText: t.text,
+      colorTextSecondary: t.text2,
+      borderRadius: t.radius,
+      fontSize: 13,
+      fontFamily: fontStack(fontId.value),
+      controlHeight: 30,
+    },
+  }
+})
 
 function onThemeChanged(raw: string) {
-  const t: ThemeMode = raw === 'light' ? 'light' : 'dark'
+  const t: ThemeMode = (['dark','light','apple','linear','superhuman','mastercard'] as string[]).includes(raw) ? (raw as ThemeMode) : 'dark'
   themeMode.value = t
   applyTheme(t)
 }

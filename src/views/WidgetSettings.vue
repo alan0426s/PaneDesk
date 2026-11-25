@@ -151,7 +151,6 @@ const WIDGETS: WidgetDef[] = [
   { kind: 'countdown', label: '倒数日', emoji: '📆', desc: '标题 · 剩余天数 · 目标日期 · 进度条' },
   { kind: 'weather', label: '天气', emoji: '🌤️', desc: '晴 / 大风 / 暴雨 / 暴雪 四张动效卡 + 中国气象局 7 天预报' },
   { kind: 'album', label: '相册', emoji: '🖼️', desc: '选一个文件夹，照片轮流播放' },
-  { kind: 'wave', label: '音浪', emoji: '🎵', desc: '白色上下频谱条 · 88 根，跟随系统音频' },
 ]
 
 const isSingle = (kind: string) => !!WIDGETS.find((w) => w.kind === kind)?.single
@@ -233,8 +232,7 @@ const form = reactive({
   title: '', target: undefined as unknown, start: undefined as unknown,
   folder: '', interval: 8, ratio: '4:3',
   timeSize: 64, showSeconds: true, showWeather: true, cityName: '北京', cityCode: '101010100',
-  style: 'minimal', theme: 'dark', mode: 'bars', sim: false,
-  waveW: 1066, waveH: 280,
+  style: 'minimal', theme: 'dark',
 })
 const province = ref('')
 const city = ref('')
@@ -297,8 +295,6 @@ async function openEditor(kind: string, id: string) {
     folder: '',
     interval: 8,
     ratio: '4:3',
-    mode: 'bars', sim: false,
-    waveW: 1066, waveH: 280,
     timeSize: 64,
     showSeconds: true,
     showWeather: true,
@@ -310,10 +306,6 @@ async function openEditor(kind: string, id: string) {
   if (typeof d.folder === 'string') form.folder = d.folder
   if (typeof d.interval === 'number') form.interval = d.interval
   if (typeof d.ratio === 'string') form.ratio = d.ratio
-  form.sim = d.sim === true
-  // 音浪尺寸：data 里存过就用存值；没存过就带出当前窗口尺寸（默认 1066×280）
-  form.waveW = typeof d.w === 'number' && d.w > 0 ? d.w : (current?.w ?? 1066)
-  form.waveH = typeof d.h === 'number' && d.h > 0 ? d.h : (current?.h ?? 280)
   if (typeof d.start === 'string' && d.start) form.start = d.start as never
   if (typeof d.target === 'string' && d.target) form.target = d.target as never
   if (kind === 'clock') {
@@ -371,11 +363,6 @@ async function pickConfigCell(id: string) {
   modalData.value = c?.data ?? ''
   const d = parseData(modalData.value)
   form.title = typeof d.title === 'string' ? d.title : ''
-  if (modalKind.value === 'wave') {
-    form.sim = d.sim === true
-    form.waveW = typeof d.w === 'number' && d.w > 0 ? d.w : (c?.w ?? 1066)
-    form.waveH = typeof d.h === 'number' && d.h > 0 ? d.h : (c?.h ?? 280)
-  }
 }
 
 async function loadProvinces() {
@@ -491,12 +478,6 @@ async function saveConfig() {
       }
     }
     data = {}
-  } else if (modalKind.value === 'wave') {
-    data = {
-      sim: !!form.sim,
-      w: Math.max(320, Math.min(2400, Math.round(form.waveW) || 1066)),
-      h: Math.max(120, Math.min(800, Math.round(form.waveH) || 280)),
-    }
   }
   try {
     await invoke('cell_set_data', { id: modalCellId.value, data: JSON.stringify(data) })
@@ -504,10 +485,6 @@ async function saveConfig() {
     if (modalKind.value === 'album') {
       const size = RATIO_SIZE[form.ratio] ?? RATIO_SIZE['4:3']
       await invoke('cell_apply_size', { id: modalCellId.value, w: size[0], h: size[1] })
-    } else if (modalKind.value === 'wave') {
-      // 音浪不给拖拽缩放，尺寸只在这里改；Rust 侧会同步落盘并立刻改窗口
-      const d = data as { w: number; h: number }
-      await invoke('cell_apply_size', { id: modalCellId.value, w: d.w, h: d.h })
     }
     modalOpen.value = false
     message.success('设置已保存')
@@ -575,7 +552,6 @@ onUnmounted(() => offWidgetEdit?.())
               <WeatherWidget preview />
             </div>
             <AlbumWidget v-else-if="w.kind === 'album'" data="" />
-            <div v-else-if="w.kind === 'wave'" class="pw-wave">🎵 白色上下频谱条 · 88 根</div>
           </div>
 
           <footer class="wc-foot">
@@ -652,35 +628,6 @@ onUnmounted(() => offWidgetEdit?.())
           <p class="cfg-hint">城市列表与灵动岛共用（全国两级），选中后点「保存」才生效。</p>
         </template>
 
-        <template v-else-if="modalKind === 'wave'">
-          <label class="cfg-row">
-            <span>模拟节拍</span>
-            <a-switch v-model:checked="form.sim" />
-          </label>
-          <label class="cfg-row">
-            <span>宽度</span>
-            <a-input-number
-              v-model:value="form.waveW"
-              :min="320"
-              :max="2400"
-              :step="10"
-              size="small"
-              style="width: 132px; flex: none"
-            />
-          </label>
-          <label class="cfg-row">
-            <span>高度</span>
-            <a-input-number
-              v-model:value="form.waveH"
-              :min="120"
-              :max="800"
-              :step="10"
-              size="small"
-              style="width: 132px; flex: none"
-            />
-          </label>
-          <p class="cfg-hint">默认关：跟随系统正在播放的音乐（不需要麦克风），没声音就不动；打开则用内置模拟节拍一直跳动。盒子尺寸只在这里改（默认 1066 × 280），不能拖拽缩放。</p>
-        </template>
 
         <template v-else-if="modalKind === 'incentive'">
           <div class="cfg-incentive"><IncentiveSettings /></div>
@@ -988,15 +935,5 @@ onUnmounted(() => offWidgetEdit?.())
   font-size: 11.5px;
   color: #f87171;
 }
-.pw-wave {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  border-radius: 12px;
-  background: #0b0c10;
-  color: #22d3ee;
-  font-size: 12px;
-  letter-spacing: 0.06em;
-}
+
 </style>

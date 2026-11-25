@@ -31,32 +31,9 @@ pub const GUTTER: f64 = 14.0;
 /// 天气 / 相册自己就是完整画面，没有外投影 → 窗口不留透明边。
 /// 这两类的窗口尺寸 == 可见卡片尺寸，吸附时也按 0 留白算。
 pub fn frameless_kind(kind: &str) -> bool {
-    matches!(kind, "weather" | "album" | "wave")
+    matches!(kind, "weather" | "album")
 }
 
-/// 音浪尺寸：data 里存 `w`/`h`（设置页写入），没写时用当前默认 1066×280。
-/// 范围放宽到 320..2400 × 120..800，避免设置页手滑输入把窗口撑爆。
-fn wave_size(data: &str) -> (f64, f64) {
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
-        if let (Some(w), Some(h)) = (
-            v.get("w").and_then(|x| x.as_f64()),
-            v.get("h").and_then(|x| x.as_f64()),
-        ) {
-            if (320.0..=2400.0).contains(&w) && (120.0..=800.0).contains(&h) {
-                return (w, h);
-            }
-        }
-    }
-    (1066.0, 280.0)
-}
-
-/// 固定尺寸组件当前应有的尺寸（只有音浪；天气/相册放开等比缩放后不再强制纠正）
-fn fixed_size(c: &CellConfig) -> Option<(f64, f64)> {
-    match c.kind.as_str() {
-        "wave" => Some(wave_size(&c.data)),
-        _ => None,
-    }
-}
 pub(crate) fn gutter_of(c: &CellConfig) -> f64 {
     if frameless_kind(&c.kind) { 0.0 } else { GUTTER }
 }
@@ -150,8 +127,6 @@ fn default_size(kind: &str) -> (f64, f64) {
         "weather" => (252.0, 394.0),
         // 相册：默认 4:3，比例可在设置里换（RATIO_SIZE → cell_apply_size）
         "album" => (320.0, 240.0),
-        // 音浪：六种可视化共用一个固定舞台，默认 = 用户当前在用的尺寸
-        "wave" => (1066.0, 280.0),
         _ => (300.0, 200.0),
     }
 }
@@ -1115,17 +1090,11 @@ pub fn init(app: &AppHandle) {
     // 分类 = 格子：先把 launcher.json 与 cells.json 对齐（老格子迁移成分类）
     sync_cells_with_launcher(app);
     let mut file = load(app);
-    // 搜索框组件已删除：配置里的历史 search 格子一并清掉，免得桌面上留空壳窗口。
+    // 搜索框、音浪组件已删除：配置里的历史格子一并清掉，免得桌面上留空壳窗口。
     let before = file.cells.len();
-    file.cells.retain(|c| c.kind != "search");
+    file.cells.retain(|c| c.kind != "search" && c.kind != "wave");
     let mut dirty = file.cells.len() != before;
-    // 固定尺寸组件（天气 / 相册 / 音浪）每轮启动都按自身规格纠正尺寸。
     for c in file.cells.iter_mut() {
-        if let Some((w, h)) = fixed_size(c).filter(|(w, h)| (c.w - w).abs() > 0.5 || (c.h - h).abs() > 0.5) {
-            c.w = w;
-            c.h = h;
-            dirty = true;
-        }
         // 所有格子（含历史配置里已经出界的时钟）启动都钳回工作区，
         // 否则拖拽条跑到屏幕外，用户再也拿不回来。
         let (nx, ny) = crate::snap::clamp_card_to_work_area(app, c.x, c.y, c.w, c.h);

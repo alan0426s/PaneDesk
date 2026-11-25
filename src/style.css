@@ -111,6 +111,119 @@
     #eaeef6;
 }
 
+/* ---------------- 新增设计语言主题 ----------------
+ * 来自 docs/panedesk-ui-proposal.html 的四套对比样稿。
+ * 只影响设置中心（主窗）；独立窗口（岛/Dock/挂件）用 glass-dark.css 保持各自样式。
+ * apple 覆盖 light 的旧紫色基调；linear/superhuman/mastercard 为全新主题。
+ */
+:root[data-theme='apple'] {
+  color-scheme: light;
+  --bg-window: #f5f5f7;
+  --bg-nav: rgba(245, 245, 247, 0.78);
+  --bg-panel: rgba(255, 255, 255, 0.86);
+  --bg-panel-strong: rgba(255, 255, 255, 0.96);
+  --bg-row: rgba(0, 0, 0, 0.035);
+  --bg-row-hover: rgba(0, 0, 0, 0.07);
+  --bg-inset: rgba(0, 0, 0, 0.05);
+  --line: #e0e0e0;
+  --line-strong: #c7c7cc;
+  --fg: #1d1d1f;
+  --fg-2: #7a7a7a;
+  --fg-3: #a1a1a6;
+  --accent: #0066cc;
+  --accent-2: #0071e3;
+  --accent-soft: rgba(0, 102, 204, 0.09);
+  --danger: #d92d20;
+  --glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --glass-shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 30px rgba(0,0,0,.05);
+  --glass-shadow-sm: 0 1px 3px rgba(0,0,0,.05), 0 4px 12px rgba(0,0,0,.05);
+  --blur: 20px;
+  --wall: radial-gradient(900px 620px at 6% -6%, rgba(0,102,204,.07), transparent 62%), #f5f5f7;
+  --r-panel: 18px;
+  --r-row: 11px;
+}
+
+:root[data-theme='linear'] {
+  color-scheme: dark;
+  --bg-window: #010102;
+  --bg-nav: rgba(15, 16, 17, 0.94);
+  --bg-panel: #0f1011;
+  --bg-panel-strong: #141516;
+  --bg-row: rgba(255, 255, 255, 0.045);
+  --bg-row-hover: rgba(255, 255, 255, 0.09);
+  --bg-inset: rgba(255, 255, 255, 0.05);
+  --line: #23252a;
+  --line-strong: #34343a;
+  --fg: #f7f8f8;
+  --fg-2: #d0d6e0;
+  --fg-3: #8a8f98;
+  --accent: #5e6ad2;
+  --accent-2: #828fff;
+  --accent-soft: rgba(94, 106, 210, 0.16);
+  --danger: #f87171;
+  --glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --glass-shadow: 0 8px 30px rgba(0,0,0,.5);
+  --glass-shadow-sm: 0 2px 10px rgba(0,0,0,.4);
+  --blur: 14px;
+  --wall: #010102;
+  --r-panel: 12px;
+  --r-row: 8px;
+}
+
+:root[data-theme='superhuman'] {
+  color-scheme: dark;
+  --bg-window: #0e0c1f;
+  --bg-nav: rgba(14, 12, 31, 0.92);
+  --bg-panel: #1b1938;
+  --bg-panel-strong: #221f45;
+  --bg-row: rgba(201, 180, 250, 0.06);
+  --bg-row-hover: rgba(201, 180, 250, 0.13);
+  --bg-inset: rgba(201, 180, 250, 0.08);
+  --line: #3f3a52;
+  --line-strong: #595275;
+  --fg: #ffffff;
+  --fg-2: #bcbac9;
+  --fg-3: #8b88a6;
+  --accent: #c9b4fa;
+  --accent-2: #ded0ff;
+  --accent-soft: rgba(201, 180, 250, 0.14);
+  --danger: #f87171;
+  --glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --glass-shadow: 0 10px 40px rgba(8,6,24,.55);
+  --glass-shadow-sm: 0 4px 16px rgba(8,6,24,.4);
+  --blur: 18px;
+  --wall: radial-gradient(900px 620px at 8% -6%, rgba(201,180,250,.12), transparent 62%), #0e0c1f;
+  --r-panel: 20px;
+  --r-row: 12px;
+}
+
+:root[data-theme='mastercard'] {
+  color-scheme: light;
+  --bg-window: #f3f0ee;
+  --bg-nav: rgba(252, 251, 250, 0.86);
+  --bg-panel: #fcfbfa;
+  --bg-panel-strong: #ffffff;
+  --bg-row: rgba(20, 20, 19, 0.045);
+  --bg-row-hover: rgba(20, 20, 19, 0.09);
+  --bg-inset: rgba(20, 20, 19, 0.06);
+  --line: rgba(20, 20, 19, 0.12);
+  --line-strong: rgba(20, 20, 19, 0.22);
+  --fg: #141413;
+  --fg-2: #696969;
+  --fg-3: #a09a93;
+  --accent: #cf4500;
+  --accent-2: #f37338;
+  --accent-soft: rgba(207, 69, 0, 0.09);
+  --danger: #c0392b;
+  --glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --glass-shadow: 0 12px 44px rgba(80,70,60,.09);
+  --glass-shadow-sm: 0 3px 12px rgba(80,70,60,.07);
+  --blur: 18px;
+  --wall: #f3f0ee;
+  --r-panel: 40px;
+  --r-row: 20px;
+}
+
 * {
   box-sizing: border-box;
 }
