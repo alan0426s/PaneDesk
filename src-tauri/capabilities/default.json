@@ -28,7 +28,8 @@
     "todo-card",
     "snap-guides",
     "alarm",
-    "image-viewer"
+    "image-viewer",
+    "ink"
   ],
   "permissions": [
     "core:default",

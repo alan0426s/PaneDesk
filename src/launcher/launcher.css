@@ -460,7 +460,7 @@ body,
 .launcher-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(184px, 1fr));
-  gap: 16px;
+  gap: var(--tile-gap, 10px);
   align-content: start;
   padding: 6px;
   border-radius: 16px;

@@ -52,7 +52,8 @@ const panelDirty = computed(
   () =>
     panelDraft.value.width !== config.value.panel.width ||
     panelDraft.value.height !== config.value.panel.height ||
-    panelDraft.value.glassTransparency !== config.value.panel.glassTransparency,
+    panelDraft.value.glassTransparency !== config.value.panel.glassTransparency ||
+    (panelDraft.value.tileGap ?? 10) !== (config.value.panel.tileGap ?? 10),
 )
 
 const groups = computed(() => config.value.groups)
@@ -309,7 +310,7 @@ async function load() {
   loading.value = true
   try {
     config.value = await invoke<LauncherConfig>('load_launcher_config')
-    panelDraft.value = { ...config.value.panel }
+    panelDraft.value = { ...config.value.panel, tileGap: config.value.panel.tileGap ?? 10 }
     // tabOrder 兜底：旧配置没有该字段时（Rust 已规范化，双保险），按默认顺序补
     if (!config.value.tabOrder?.length) {
       config.value.tabOrder = [LAUNCHER_ALL_TAB, ...config.value.groups.map((g) => g.id)]
@@ -371,7 +372,7 @@ async function setPanelScale(v: number) {
 }
 
 function resetPanel() {
-  panelDraft.value = { ...config.value.panel }
+  panelDraft.value = { ...config.value.panel, tileGap: config.value.panel.tileGap ?? 10 }
   message.info('已还原为当前生效的面板样式')
 }
 
@@ -590,6 +591,16 @@ function gotoShortcuts() {
               x{{ n }}
             </a-select-option>
           </a-select>
+        </SettingsRow>
+
+        <SettingsRow title="磁贴间距" subtitle="桌面整理面板里图标与图标之间的距离（2–40px），立即生效">
+          <ValueSlider
+            v-model:value="panelDraft.tileGap"
+            :min="2"
+            :max="40"
+            unit="px"
+            :ends="['紧凑', '宽松']"
+          />
         </SettingsRow>
 
         <SettingsRow title="玻璃透明度" subtitle="越高越透，0 为纯白实心">

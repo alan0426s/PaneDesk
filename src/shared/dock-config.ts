@@ -236,6 +236,8 @@ export interface LauncherPanel {
   glassTransparency: number
   /** 整个面板的大小档位（1–4，默认 4 = 当前尺寸）。不是图标大小 */
   panelScale: number
+  /** 磁贴之间的间距（px，2–40，默认 10） */
+  tileGap: number
 }
 
 /** 「未分类」分组的固定 id：恒存在，但不再强制排最前（顺序随 tabOrder 可调） */
@@ -278,7 +280,7 @@ export const DEFAULT_DOCK_CONFIG: DockConfig = {
 
 export const DEFAULT_LAUNCHER_CONFIG: LauncherConfig = {
   groups: [{ id: LAUNCHER_DEFAULT_GROUP, name: '未分类', items: [] }],
-  panel: { width: 760, height: 520, glassTransparency: 45, panelScale: 4 },
+  panel: { width: 760, height: 520, glassTransparency: 45, panelScale: 4, tileGap: 10 },
   shortcut: 'Ctrl+Alt+Space',
   tabOrder: [LAUNCHER_ALL_TAB, LAUNCHER_DEFAULT_GROUP],
 }

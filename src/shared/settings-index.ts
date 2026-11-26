@@ -352,6 +352,23 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     subtitle: '在左下角显示约 3 秒，确认位置',
     keywords: ['trash', 'show', 'preview', '回收站', '显示', '预览', '位置'],
   },
+  // ---------------- 屏幕画笔 ----------------
+  {
+    page: 'ink',
+    pageLabel: '屏幕画笔',
+    section: '屏幕画笔',
+    title: '呼出快捷键',
+    subtitle: '全局快捷键呼出全屏标注层，Esc 退出',
+    keywords: ['ink', 'draw', '画笔', '标注', '屏幕', '快捷键', 'ppink', '涂鸦'],
+  },
+  {
+    page: 'ink',
+    pageLabel: '屏幕画笔',
+    section: '笔预设',
+    title: '笔预设',
+    subtitle: '配置每支笔的颜色、粗细、荧光笔与默认笔',
+    keywords: ['pen', 'color', 'width', '颜色', '粗细', '笔', '荧光', '预设'],
+  },
   // ---------------- 设置 · 配置备份 ----------------
   {
     page: 'settings',
@@ -368,6 +385,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     title: '导入配置',
     subtitle: '从备份文件恢复全部设置',
     keywords: ['import', 'restore', '导入', '恢复', '备份', '还原'],
+  },
+  {
+    page: 'settings',
+    pageLabel: '设置',
+    section: '配置备份',
+    title: '一键恢复默认配置',
+    subtitle: '清除本机全部配置并还原初始状态，操作前自动备份，需二次确认',
+    keywords: ['reset', 'default', '恢复', '重置', '默认', '初始', '清空', '还原', '配置'],
   },
   // ---------------- 桌面小组件 · 桌面时钟 ----------------
   {
@@ -1059,6 +1084,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     title: '面板大小',
     subtitle: '整张面板缩放：x4 = 当前尺寸，x2 = 一半（不是图标大小）',
     keywords: ['scale', 'size', '面板', '大小', '缩放', 'x1', 'x2', 'x4', '窗口', '大盒子'],
+  },
+  {
+    page: 'launcher',
+    pageLabel: '桌面整理',
+    section: '面板',
+    title: '磁贴间距',
+    subtitle: '图标与图标之间的距离（2–40px）',
+    keywords: ['gap', 'spacing', '间距', '距离', '图标', '磁贴', '排列', '紧凑', '宽松'],
   },
   {
     page: 'launcher',

@@ -23,6 +23,7 @@ import TidySettings from './views/TidySettings.vue'
 import AlarmSettings from './views/AlarmSettings.vue'
 import ReminderSettings from './views/ReminderSettings.vue'
 import DiskCleanSettings from './views/DiskCleanSettings.vue'
+import InkSettings from './views/InkSettings.vue'
 import DownloadCenter from './views/DownloadCenter.vue'
 import NetworkSettings from './views/NetworkSettings.vue'
 
@@ -45,6 +46,7 @@ const navItems = [
   { key: 'alarm', label: '闹钟', icon: 'alarm' },
   { key: 'reminder', label: '提醒', icon: 'reminder' },
   { key: 'diskclean', label: 'C 盘清理', icon: 'diskclean' },
+  { key: 'ink', label: '屏幕画笔', icon: 'ink' },
   { key: 'cells', label: '桌面格子', icon: 'cells' },
   { key: 'memo', label: '随记', icon: 'memo' },
   { key: 'download', label: '下载中心', icon: 'download' },
@@ -121,6 +123,7 @@ const pageMap: Record<string, Component> = {
   alarm: AlarmSettings,
   reminder: ReminderSettings,
   diskclean: DiskCleanSettings,
+  ink: InkSettings,
   cells: CellSettings,
   memo: MemoSettings,
   download: DownloadCenter,

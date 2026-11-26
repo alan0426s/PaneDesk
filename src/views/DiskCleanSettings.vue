@@ -3,7 +3,7 @@
  * 设置 · C 盘清理：13 类规则清单 + 只读扫描 + 勾选确认后清理到回收站。
  * 参照 Roomy（MIT）的设计，规则与安全护栏在 Rust 侧 src-tauri/src/disk_clean.rs。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { App as AntApp } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
@@ -177,7 +177,6 @@ async function disableHibernation() {
   }
 }
 
-onMounted(() => void scan())
 </script>
 
 <template>
@@ -188,7 +187,7 @@ onMounted(() => void scan())
       anchor="C 盘清理"
     >
       <div class="clean-toolbar">
-        <a-button type="primary" :loading="scanning" @click="scan">重新扫描</a-button>
+        <a-button type="primary" :loading="scanning" @click="scan">{{ result ? '重新扫描' : '开始扫描' }}</a-button>
         <span v-if="result" class="scan-meta">
           安全可清理 <b>{{ fmtSize(result.totalSafe) }}</b>
           · 由你决定 <b class="warn">{{ fmtSize(result.totalReview) }}</b>
@@ -208,7 +207,11 @@ onMounted(() => void scan())
         <button type="button" :class="{ on: activeTab === 'review' }" @click="activeTab = 'review'">由你决定</button>
       </div>
 
-      <div v-if="scanning && !result" class="empty-state">正在扫描 C 盘，请稍候…</div>
+      <div v-if="!result && !scanning" class="empty-state">
+        点击上方「开始扫描」按钮，才会读取本机文件（扫描过程只读，不会删除任何东西）。
+      </div>
+
+      <div v-else-if="scanning && !result" class="empty-state">正在扫描 C 盘，请稍候…</div>
 
       <div v-else class="cat-list">
         <div

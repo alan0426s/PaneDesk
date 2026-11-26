@@ -51,6 +51,63 @@ fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(dir)
 }
 
+/// 一键恢复默认配置：先把整个配置目录备份到同级的 `.bak-时间戳` 文件夹，
+/// 再删掉里面所有配置（保留备份），并广播事件让各窗口立即重载默认值。
+/// 前端必须做二次确认才调用此命令。
+#[tauri::command]
+pub fn reset_all_configs(app: AppHandle) -> Result<String, String> {
+    let dir = config_dir(&app)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let backup = dir.parent()
+        .unwrap_or(&dir)
+        .join(format!("com.desk.app.bak-{now}"));
+
+    // 备份整目录（含 clipboard-images / lyrics 等子目录）
+    if dir.exists() {
+        copy_dir_recursive(&dir, &backup)?;
+    }
+
+    // 删除配置目录里的所有条目（备份在外面，不受影响）
+    let mut removed = 0usize;
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            let r = if p.is_dir() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            if r.is_ok() { removed += 1; }
+        }
+    }
+
+    // 重置内存里的主题缓存为默认，并广播让所有窗口换回默认主题
+    crate::config::remember_theme("dark");
+    let _ = app.emit("theme-changed", "dark");
+    let _ = app.emit("launcher-config-changed", ());
+    let _ = app.emit("dock-config-changed", ());
+
+    Ok(format!("已清除 {removed} 项配置，备份在 {}", backup.display()))
+}
+
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for ent in std::fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+        let from = ent.path();
+        let to = dst.join(ent.file_name());
+        let ft = ent.file_type().map_err(|e| e.to_string())?;
+        if ft.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// 导出：读全部配置打包成单个 JSON 字符串（前端转 Blob 下载）
 #[tauri::command]
 pub fn export_configs(app: AppHandle) -> Result<String, String> {
@@ -893,10 +950,12 @@ pub enum HotkeyAction {
     TaskManager,
     /// 开关系统任务栏（第 7 槽位）
     Taskbar,
+    /// 呼出屏幕画笔（第 8 槽位）
+    Ink,
 }
 
 /// 槽位顺序**固定**：配置读取、注册、分发都按这个下标走，加新槽位只改这里。
-const SLOT_COUNT: usize = 7;
+const SLOT_COUNT: usize = 8;
 const SLOT_NAMES: [&str; SLOT_COUNT] = [
     "开关桌面整理",
     "显示 / 隐藏桌面图标",
@@ -905,6 +964,7 @@ const SLOT_NAMES: [&str; SLOT_COUNT] = [
     "打开计算器",
     "打开任务管理器",
     "开关系统任务栏",
+    "呼出屏幕画笔",
 ];
 /// 日志用的英文键名（顺序同上）
 const SLOT_KEYS: [&str; SLOT_COUNT] = [
@@ -915,6 +975,7 @@ const SLOT_KEYS: [&str; SLOT_COUNT] = [
     "calculator",
     "task manager",
     "taskbar",
+    "screen ink",
 ];
 
 /// 七个槽位：桌面整理、桌面图标、翻译、工作台、计算器、任务管理器、系统任务栏。
@@ -948,6 +1009,7 @@ fn current_accels(app: &AppHandle) -> [String; SLOT_COUNT] {
         settings.calculator_shortcut,
         settings.task_manager_shortcut,
         settings.taskbar_shortcut,
+        settings.ink_shortcut,
     ]
 }
 
@@ -1028,7 +1090,8 @@ fn save_slot(app: &AppHandle, slot: usize, value: &str) -> Result<(), String> {
         3 => s.workbench_shortcut = value.to_string(),
         4 => s.calculator_shortcut = value.to_string(),
         5 => s.task_manager_shortcut = value.to_string(),
-        _ => s.taskbar_shortcut = value.to_string(),
+        6 => s.taskbar_shortcut = value.to_string(),
+        _ => s.ink_shortcut = value.to_string(),
     }
     crate::config::save_app_settings(app, &s)
 }
@@ -1081,7 +1144,8 @@ pub fn hotkey_action(shortcut: &Shortcut) -> Option<HotkeyAction> {
         3 => HotkeyAction::Workbench,
         4 => HotkeyAction::Calculator,
         5 => HotkeyAction::TaskManager,
-        _ => HotkeyAction::Taskbar,
+        6 => HotkeyAction::Taskbar,
+        _ => HotkeyAction::Ink,
     })
 }
 
@@ -1119,6 +1183,12 @@ pub fn set_task_manager_shortcut(app: AppHandle, shortcut: String) -> Result<(),
 #[tauri::command]
 pub fn set_taskbar_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
     set_slot(&app, 6, &shortcut)
+}
+
+/// 保存屏幕画笔的全局快捷键。空串 = 清除。
+#[tauri::command]
+pub fn set_ink_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+    set_slot(&app, 7, &shortcut)
 }
 
 /// 任务管理器快捷键是否真的注册上了（未配置视为正常）。
@@ -1211,6 +1281,7 @@ pub fn all_shortcuts(app: AppHandle) -> Vec<ShortcutInfo> {
         crate::config::default_calculator_shortcut(),
         crate::config::default_task_manager_shortcut(),
         String::new(),
+        crate::config::default_ink_shortcut(),
     ];
     let gs = app.global_shortcut();
     (0..SLOT_COUNT)

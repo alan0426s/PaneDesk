@@ -259,7 +259,7 @@ async function load() {
             items: [{ kind: 'file', name: '资料.zip', target: 'D:\\Docs\\资料.zip' }],
           },
         ],
-        panel: { width: 760, height: 520, glassTransparency: 45 },
+        panel: { width: 760, height: 520, glassTransparency: 45, panelScale: 4, tileGap: 10 },
         shortcut: 'Ctrl+Alt+Space',
       }
     }
@@ -1221,7 +1221,11 @@ onUnmounted(() => {
     </div>
 
     <Transition name="lp">
-      <div v-if="opened" class="launcher-panel" :style="{ '--lg-tint': glassTint }">
+      <div
+        v-if="opened"
+        class="launcher-panel"
+        :style="{ '--lg-tint': glassTint, '--tile-gap': `${config.panel.tileGap ?? 10}px` }"
+      >
         <!-- 真实柔焦底图：Rust 在 show 之前截的面板区域，canvas 铺满后 CSS 强模糊。
              三层放在单独裁切容器里 —— 面板本身不能 overflow:hidden，否则分类/右键菜单
              贴边时会被裁掉。 -->

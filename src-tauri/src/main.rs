@@ -30,6 +30,7 @@ mod clipboard;
 mod media;
 mod lyrics;
 mod image_viewer;
+mod ink;
 mod messenger;
 mod notify_apps;
 mod taskbar;
@@ -141,6 +142,12 @@ fn main() {
                             if let Err(e) = taskbar::set_hide_taskbar(app.clone(), !hidden) {
                                 eprintln!("[shortcut] toggle taskbar failed: {e}");
                             }
+                        }
+                        Some(commands::HotkeyAction::Ink) => {
+                            let h = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = ink::ink_open(h).await;
+                            });
                         }
                         Some(commands::HotkeyAction::Calculator) => {
                             // 计算器是外部程序，每次按都新开（已开着时系统会聚焦原窗口）
@@ -406,6 +413,7 @@ fn main() {
             commands::probe_path,
             commands::file_icon,
             commands::rename_target,
+            commands::reset_all_configs,
             commands::export_configs,
             commands::export_configs_dialog,
             commands::import_configs,
@@ -512,6 +520,12 @@ fn main() {
             workbench::todo_remove,
             workbench::todo_update,
             workbench::todo_set_reminder,
+            ink::ink_settings,
+            ink::ink_set_settings,
+            ink::ink_open,
+            ink::ink_close,
+            ink::ink_is_open,
+            ink::ink_set_passthrough,
             converter::ffmpeg_status,
             converter::ffmpeg_pick_install_dir,
             converter::ffmpeg_pick_exe,

@@ -211,6 +211,13 @@ pub struct LauncherPanel {
     /// 2 = 一半，1 = 四分之一。调的是**整张玻璃卡**，不是里面的磁贴图标。
     #[serde(default = "default_panel_scale")]
     pub panel_scale: i32,
+    /// 磁贴之间的间距（px，2–40，默认 10）
+    #[serde(default = "default_tile_gap")]
+    pub tile_gap: i32,
+}
+
+fn default_tile_gap() -> i32 {
+    10
 }
 
 fn default_panel_scale() -> i32 {
@@ -226,6 +233,7 @@ impl Default for LauncherPanel {
             // 底白度必须够（alpha ≈ 0.55），否则深字压深壁纸看不清
             glass_transparency: 45.0,
             panel_scale: default_panel_scale(),
+            tile_gap: default_tile_gap(),
         }
     }
 }
@@ -429,6 +437,7 @@ pub fn load_launcher(app: &tauri::AppHandle) -> Result<LauncherConfig, String> {
         clamp(cfg.panel.glass_transparency, 0.0, 100.0, d.glass_transparency);
     // 面板大小档位：老配置没有这个字段时 serde default 已给 4；手改 JSON 超界时兜底
     cfg.panel.panel_scale = cfg.panel.panel_scale.clamp(1, 4);
+    cfg.panel.tile_gap = cfg.panel.tile_gap.clamp(2, 40);
     cfg.shortcut = cfg.shortcut.trim().to_string();
 
     // 迁移：旧版的扁平 items 并进「未分类」组；「未分类」恒存在但顺序自由（不强制置顶）
@@ -556,6 +565,9 @@ pub struct AppSettings {
     /// 开关系统任务栏的全局快捷键（空串 = 未设置）
     #[serde(default)]
     pub taskbar_shortcut: String,
+    /// 屏幕画笔呼出快捷键（第 8 槽位）
+    #[serde(default = "default_ink_shortcut")]
+    pub ink_shortcut: String,
 }
 
 pub(crate) fn default_translate_shortcut() -> String {
@@ -571,6 +583,10 @@ pub(crate) fn default_workbench_shortcut() -> String {
 pub(crate) fn default_calculator_shortcut() -> String {
     // C = Calculator；仍与其余四个槽位错开（Space / D / W）
     "Ctrl+Alt+C".into()
+}
+
+pub(crate) fn default_ink_shortcut() -> String {
+    "Ctrl+Alt+G".into()
 }
 
 pub(crate) fn default_task_manager_shortcut() -> String {
@@ -590,6 +606,7 @@ impl Default for AppSettings {
             calculator_shortcut: default_calculator_shortcut(),
             task_manager_shortcut: default_task_manager_shortcut(),
             taskbar_shortcut: String::new(),
+            ink_shortcut: default_ink_shortcut(),
         }
     }
 }

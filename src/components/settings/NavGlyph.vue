@@ -104,6 +104,11 @@ const G: Record<string, Glyph> = {
     from: '#ffede7', to: '#f5cfc2', glow: 'rgba(220,120,95,.42)',
     art: '<circle cx="12" cy="12" r="5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>',
   },
+  // 屏幕画笔：笔尖 + 一笔曲线
+  ink: {
+    from: '#e8e6fb', to: '#c9c2f0', glow: 'rgba(125,110,205,.42)',
+    art: '<path d="M5 19l3.5-.8L19 7.7a2 2 0 0 0-2.8-2.8L5.8 15.4z"/><path d="M5 19l2.6-1M14.8 6.2l3 3"/>',
+  },
   // 设置：齿轮
   settings: {
     from: '#eef0f4', to: '#d4d9e2', glow: 'rgba(120,135,160,.42)',

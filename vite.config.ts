@@ -35,6 +35,7 @@ export default defineConfig({
         todoCard: 'todo-card.html',
         alarm: 'alarm.html',
         imageViewer: 'image-viewer.html',
+        ink: 'ink.html',
       },
     },
   },

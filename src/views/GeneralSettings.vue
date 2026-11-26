@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { emit } from '@tauri-apps/api/event'
-import { App } from 'ant-design-vue'
+import { App, Modal } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
 import ValueSlider from '@/components/settings/ValueSlider.vue'
@@ -236,6 +236,29 @@ async function onExport() {
   } catch (e) {
     message.error(String(e))
   }
+}
+
+/** 一键恢复默认配置：弹窗二次确认 → 备份当前配置到 .bak 目录 → 清空所有配置 */
+function onResetAll() {
+  Modal.confirm({
+    title: '确认恢复默认配置？',
+    content: '此操作会清除本机全部 PaneDesk 配置（Dock、桌面整理、主题、闹钟、剪贴板历史等），并立即恢复初始状态。当前配置会先自动备份到同级 .bak 目录，不会真的丢失。',
+    okText: '确认恢复',
+    okType: 'danger',
+    cancelText: '取消',
+    centered: true,
+    width: 480,
+    onOk: async () => {
+      try {
+        const msg = await invoke<string>('reset_all_configs')
+        message.success(msg)
+        // 让主题状态立刻回到默认（Rust 已广播 theme-changed，这里双保险）
+        window.location.reload()
+      } catch (e) {
+        message.error(String(e))
+      }
+    },
+  })
 }
 
 /** popconfirm 确认后再打开文件选择框 */
@@ -528,6 +551,12 @@ onUnmounted(() => {
           style="display: none"
           @change="onFilePick"
         />
+      </SettingsRow>
+      <SettingsRow
+        title="一键恢复默认配置"
+        subtitle="清除本机全部配置并还原初始状态；当前配置会自动备份到同级 .bak 目录。需二次确认"
+      >
+        <a-button danger @click="onResetAll">恢复默认配置</a-button>
       </SettingsRow>
     </SettingsSection>
 
