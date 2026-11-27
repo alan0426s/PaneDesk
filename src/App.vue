@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
 import { listen } from '@tauri-apps/api/event'
+import { invoke } from '@tauri-apps/api/core'
 import { theme, App as AntApp } from 'ant-design-vue'
 import { applyTheme, cachedTheme, resolveTheme, type ThemeMode } from '@/shared/theme'
 import { cachedFont, fontStack, type FontId } from '@/shared/font'
@@ -25,6 +26,7 @@ import ReminderSettings from './views/ReminderSettings.vue'
 import DiskCleanSettings from './views/DiskCleanSettings.vue'
 import InkSettings from './views/InkSettings.vue'
 import SearchSettings from './views/SearchSettings.vue'
+import Onboarding from './views/Onboarding.vue'
 import DownloadCenter from './views/DownloadCenter.vue'
 import NetworkSettings from './views/NetworkSettings.vue'
 
@@ -36,6 +38,7 @@ const query = ref('')
  * 选中项左侧有一条强调色竖条。
  */
 const navItems = [
+  { key: 'onboarding', label: '新手引导', icon: 'guide' },
   // 工作台先整体停用（用户要求：不渲染任何工作台相关入口）。
   // 恢复时把这一行和 pageMap 里的 workbench 一起放开即可。
   // { key: 'workbench', label: '工作台', icon: '🌌' },
@@ -113,6 +116,7 @@ const currentLabel = computed(
  * 每次切页都重新挂载会明显卡一下；KeepAlive 缓存后再次切回是瞬时的。
  */
 const pageMap: Record<string, Component> = {
+  onboarding: Onboarding,
   // 工作台整体停用，见 navItems 里的说明
   // workbench: WorkbenchSettings,
   // 工作激励已并入「桌面小组件」；保留旧 key 兼容深链 / 已保存的跳转事件
@@ -385,6 +389,15 @@ onMounted(async () => {
   } catch {
     /* location 不可用 */
   }
+  // 首次启动：自动打开新手引导（完成后写 onboarding.json，之后不再自动弹）
+  try {
+    const done = await invoke<boolean>('onboarding_done')
+    if (!done) {
+      selected.value = ['onboarding']
+      expanded.value = 'onboarding'
+    }
+  } catch { /* 非 Tauri */ }
+
   window.addEventListener('keydown', onSearchKey)
   try {
     unlisten = await listen('app-open-settings', (e) => {

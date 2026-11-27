@@ -352,6 +352,15 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     subtitle: '在左下角显示约 3 秒，确认位置',
     keywords: ['trash', 'show', 'preview', '回收站', '显示', '预览', '位置'],
   },
+  // ---------------- 新手引导 ----------------
+  {
+    page: 'onboarding',
+    pageLabel: '新手引导',
+    section: '新手引导',
+    title: '新手引导',
+    subtitle: '三步配置：文件仓库 / Dock / 桌面整理',
+    keywords: ['guide', 'onboarding', '新手', '引导', '教程', '第一次', '配置'],
+  },
   // ---------------- 全局搜索 ----------------
   {
     page: 'search',

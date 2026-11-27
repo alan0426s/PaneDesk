@@ -123,3 +123,19 @@ pub fn search_engine() -> &'static str {
 pub fn search_start_everything(app: tauri::AppHandle) -> bool {
     crate::everything::launch_installed(Some(&app))
 }
+
+/// 列出目录的直接子项（引导页用：把文件夹里的文件加成 Dock 磁贴）
+#[tauri::command]
+pub fn list_dir(path: String) -> Result<Vec<FileHit>, String> {
+    let p = std::path::PathBuf::from(&path);
+    if !p.is_dir() { return Err("不是有效目录".into()) }
+    let mut out = Vec::new();
+    for ent in std::fs::read_dir(&p).map_err(|e| e.to_string())?.flatten() {
+        let name = ent.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') { continue }
+        let dir = ent.path().is_dir();
+        out.push(FileHit { path: ent.path().to_string_lossy().into_owned(), name, dir });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}

@@ -511,7 +511,7 @@ pub fn sync_cells_with_launcher(app: &AppHandle) {
 
 /// 桌面整理保存后反向同步到格子：
 /// - 改名 / 磁贴变化 → 更新对应格子（并广播给格子窗口）；
-/// - 新增分类 → 新建一个同名格子（默认可见，级联摆放）；
+/// - 新增分类 → 建一条同名格子配置（默认**不显示**：只写配置不建窗，用户在格子设置里打开）；
 /// - 删除分类 → 删除对应格子。
 pub fn apply_launcher_groups(
     app: &AppHandle,
@@ -560,7 +560,7 @@ pub fn apply_launcher_groups(
                     y,
                     w,
                     h,
-                    visible: true,
+                    visible: false, // 新增分类默认不显示；用户可在「桌面格子」里打开
                     items: g.items.clone(),
                     name: g.name.clone(),
                     expanded: false,
@@ -568,7 +568,10 @@ pub fn apply_launcher_groups(
                     layout: "grid".into(),
                     data: String::new(),
                 };
-                spawn_after.push(cell.clone());
+                // 默认不显示的格子不建窗（只落配置）；用户后续打开时再 spawn
+                if cell.visible {
+                    spawn_after.push(cell.clone());
+                }
                 cfile.cells.push(cell);
                 changed = true;
             }

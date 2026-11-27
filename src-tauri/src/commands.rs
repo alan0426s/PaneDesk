@@ -1895,3 +1895,25 @@ pub fn show_desktop() {
         keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
     }
 }
+
+/// 首次引导是否已完成（标记存 app_config_dir/onboarding.json）
+#[tauri::command]
+pub fn onboarding_done(app: AppHandle) -> bool {
+    let p = app.path().app_config_dir().unwrap_or_default().join("onboarding.json");
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("done").and_then(|b| b.as_bool()))
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn onboarding_finish(app: AppHandle) -> Result<(), String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(
+        dir.join("onboarding.json"),
+        r#"{"done":true}"#,
+    )
+    .map_err(|e| e.to_string())
+}
