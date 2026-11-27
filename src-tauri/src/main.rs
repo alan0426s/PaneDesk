@@ -29,7 +29,6 @@ mod island;
 mod island_avoid;
 mod search;
 mod search_window;
-mod everything;
 mod clipboard;
 mod media;
 mod lyrics;
@@ -266,8 +265,8 @@ fn main() {
             // 桌面格子：按 cells.json 恢复所有可见格子（每格一个窗口）
             cells::init(app.handle());
             snap_guides::init(app.handle());
-            // Everything SDK（Flow Launcher 同款文件搜索内核；DLL 缺失时降级到目录遍历）
-            let _ = everything::init(app.handle());
+            // 全局搜索：自建本地索引（后台扫描，不依赖 Everything）
+            search::init(app.handle());
             // 系统监控采样（灵动岛折叠条 / 工作台 / 监控格子共用）
             sysmon::init(app.handle());
             // 桌面回收站（默认关闭；设置里打开后建窗）
@@ -432,8 +431,10 @@ fn main() {
             search::search_files,
             search::search_open,
             search::list_dir,
-            search::search_engine,
-            search::search_start_everything,
+            search::search_rebuild_index,
+            search::search_index_status,
+            search::search_drives,
+            search::search_deep,
             search_window::search_toggle,
             search_window::search_hide,
             commands::onboarding_done,

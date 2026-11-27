@@ -352,6 +352,8 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     subtitle: '在左下角显示约 3 秒，确认位置',
     keywords: ['trash', 'show', 'preview', '回收站', '显示', '预览', '位置'],
   },
+
+
   // ---------------- 新手引导 ----------------
   {
     page: 'onboarding',
@@ -369,6 +371,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     title: '文件搜索目录',
     subtitle: '配置要搜索的本地目录',
     keywords: ['search', 'flow', '搜索', '全局', '文件', '目录', '应用'],
+  },
+  {
+    page: 'search',
+    pageLabel: '全局搜索',
+    section: '全局搜索',
+    title: '文件索引',
+    subtitle: '自建索引状态、重建索引（不依赖外部程序）',
+    keywords: ['索引', '重建', 'everything', '全盘', '毫秒'],
   },
   // ---------------- 屏幕画笔 ----------------
   {

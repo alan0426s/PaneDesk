@@ -26,6 +26,11 @@ const query = ref('')
 const input = ref<HTMLInputElement | null>(null)
 const apps = ref<StartApp[]>([])
 const files = ref<FileHit[]>([])
+/** 搜索模式：fast=查索引（默认），deep=实时遍历选中的盘 */
+const mode = ref<'fast' | 'deep'>('fast')
+const drives = ref<Array<{ letter: string; system: boolean }>>([])
+const drive = ref('')
+const deepBusy = ref(false)
 const selected = ref(0)
 const list = ref<HTMLElement | null>(null)
 
@@ -36,16 +41,43 @@ async function loadApps() {
 
 /** 每键查询：应用/设置立即本地匹配，文件走 Rust（带序号防竞态） */
 let gen = 0
+let debounce = 0
 watch(query, async (q) => {
   const my = ++gen
   selected.value = 0
   files.value = []
   if (!q.trim() || q.trim().length < 2) return
+  // 深度搜索实时遍历全盘很重，输入防抖 220ms
+  if (mode.value === 'deep') {
+    deepBusy.value = true
+    await new Promise((r) => { window.clearTimeout(debounce); debounce = window.setTimeout(r, 220) })
+    if (my !== gen) return
+  }
   try {
-    const r = await invoke<FileHit[]>('search_files', { query: q })
+    const r = mode.value === 'deep' && drive.value
+      ? await invoke<FileHit[]>('search_deep', { drive: drive.value, query: q, limit: 200 })
+      : await invoke<FileHit[]>('search_files', { query: q })
     if (my === gen) files.value = r
   } catch { /* 非 Tauri */ }
+  finally { if (my === gen) deepBusy.value = false }
 })
+
+async function setMode(m: 'fast' | 'deep') {
+  if (mode.value === m) return
+  mode.value = m
+  files.value = []
+  if (m === 'deep' && !drives.value.length) {
+    try {
+      drives.value = await invoke<Array<{ letter: string; system: boolean }>>('search_drives')
+      drive.value = drives.value.find((d) => !d.system)?.letter ?? drives.value[0]?.letter ?? ''
+    } catch { /* 非 Tauri */ }
+  }
+  // 触发重查
+  const q = query.value
+  query.value = ''
+  await nextTick()
+  query.value = q
+}
 
 const results = computed<Result[]>(() => {
   const q = query.value.trim()
@@ -148,6 +180,22 @@ onBeforeUnmount(() => unlisten?.())
         <span class="esc" data-tauri-drag-region="false" @click="invoke('search_hide')">ESC</span>
       </div>
 
+      <div class="mode-row" data-tauri-drag-region="false">
+        <div class="mode-switch">
+          <button :class="{ on: mode === 'fast' }" @click="setMode('fast')">快速搜索</button>
+          <button :class="{ on: mode === 'deep' }" @click="setMode('deep')">深度搜索</button>
+        </div>
+        <div v-if="mode === 'deep'" class="drive-pick">
+          <span>磁盘：</span>
+          <select v-model="drive" class="drive-select" @change="setMode('deep')">
+            <option v-for="d in drives" :key="d.letter" :value="d.letter">
+              {{ d.letter }}{{ d.system ? '（系统盘）' : '' }}
+            </option>
+          </select>
+          <span class="deep-hint">实时遍历该盘，不受索引限制</span>
+        </div>
+      </div>
+
       <div v-if="query.trim()" ref="list" class="results">
         <div
           v-for="(r, i) in results"
@@ -172,7 +220,7 @@ onBeforeUnmount(() => unlisten?.())
       <div v-else class="home">
         <div class="home-clock">{{ new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</div>
         <div class="home-date">{{ new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }) }}</div>
-        <div class="hint">↑↓ 选择 · Enter 打开 · Esc 关闭<br />在设置里配置文件搜索目录</div>
+        <div class="hint">↑↓ 选择 · Enter 打开 · Esc 关闭<br />快速=索引搜索 · 深度=实时遍历磁盘</div>
       </div>
 
       <div class="foot">
@@ -204,6 +252,22 @@ onBeforeUnmount(() => unlisten?.())
 .qinput { flex: 1; background: transparent; border: 0; outline: 0; color: #fff; font-size: 20px; font-family: inherit; }
 .qinput::placeholder { color: rgba(255,255,255,.35); }
 .esc { font-size: 10px; color: rgba(255,255,255,.4); border: 1px solid rgba(255,255,255,.2); border-radius: 5px; padding: 3px 6px; cursor: pointer; }
+.mode-row { display: flex; align-items: center; gap: 12px; padding: 0 14px 6px; font-size: 11px; }
+.mode-switch { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: rgba(128,128,128,.12); }
+.mode-switch button { border: 0; background: transparent; color: var(--dlg-fg-2, #aaa); font-size: 11px; padding: 3px 10px; border-radius: 6px; cursor: pointer; }
+.mode-switch button.on { background: var(--dlg-accent, #b7791f); color: #fff; }
+.drive-pick { display: flex; align-items: center; gap: 6px; opacity: .8; }
+.deep-hint { opacity: .55; }
+.drive-select { background: rgba(128,128,128,.16); color: var(--dlg-fg, #fff); border: 1px solid var(--dlg-border, rgba(255,255,255,.14)); border-radius: 6px; padding: 2px 4px; font-size: 11px; outline: none; }
+.drive-select option { background: #222; color: #fff; }
+.drive-select { background: rgba(128,128,128,.16); color: var(--dlg-fg, #fff); border: 1px solid var(--dlg-border, rgba(255,255,255,.14)); border-radius: 6px; padding: 2px 4px; font-size: 11px; outline: none; }
+.drive-select option { background: #222; color: #fff; }
+.mode-row { display: flex; align-items: center; gap: 12px; padding: 0 14px 6px; font-size: 11px; }
+.mode-switch { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: rgba(128,128,128,.12); }
+.mode-switch button { border: 0; background: transparent; color: var(--dlg-fg-2, #aaa); font-size: 11px; padding: 3px 10px; border-radius: 6px; cursor: pointer; }
+.mode-switch button.on { background: var(--dlg-accent, #b7791f); color: #fff; }
+.drive-pick { display: flex; align-items: center; gap: 6px; opacity: .8; }
+.deep-hint { opacity: .55; }
 .results { flex: 1; min-height: 0; padding: 6px; overflow: hidden; scrollbar-width: none; }
 .results::-webkit-scrollbar { display: none; }
 .res { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 10px; cursor: pointer; }
