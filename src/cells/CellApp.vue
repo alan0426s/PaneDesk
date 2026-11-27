@@ -10,6 +10,7 @@ import type { Tile } from '@/shared/dock-config'
 import CountdownWidget from './widgets/CountdownWidget.vue'
 import WeatherWidget from './widgets/WeatherWidget.vue'
 import AlbumWidget from './widgets/AlbumWidget.vue'
+import AppManagerWidget from './widgets/AppManagerWidget.vue'
 
 /**
  * 桌面格子：一个窗口 = 一个格子，kind 决定内容。
@@ -41,8 +42,25 @@ const KIND_LABEL: Record<string, string> = {
   countdown: '倒数日',
   weather: '天气',
   album: '相册',
+  apps: '应用管理',
+  apps: '应用管理',
 }
 const kindLabel = computed(() => KIND_LABEL[kind] ?? '格子')
+/** 应用管理：收藏 id 数组存 cell.data（JSON 字符串） */
+const appFavorites = computed<string[]>(() => {
+  try {
+    const v = JSON.parse(cellData.value || '{}')
+    return Array.isArray(v.favorites) ? v.favorites : []
+  } catch { return [] }
+})
+async function onAppFavorites(ids: string[]) {
+  let v: Record<string, unknown> = {}
+  try { v = JSON.parse(cellData.value || '{}') } catch { v = {} }
+  v.favorites = ids
+  const data = JSON.stringify(v)
+  cellData.value = data
+  try { await invoke('cell_set_data', { id: cellId, data }) } catch { /* 忽略 */ }
+}
 
 /* ---------------- 标题 / 展开 / 菜单 ---------------- */
 const cellName = ref('')
@@ -853,6 +871,14 @@ onBeforeUnmount(() => {
 
     <div v-else-if="kind === 'album'" class="c-widget">
       <AlbumWidget :data="cellData" />
+    </div>
+
+    <div v-else-if="kind === 'apps'" class="c-widget c-widget-apps">
+      <AppManagerWidget :favorites="appFavorites" @favorite-changed="onAppFavorites" />
+    </div>
+
+    <div v-else-if="kind === 'apps'" class="c-widget c-widget-apps">
+      <AppManagerWidget :favorites="appFavorites" @favorite-changed="onAppFavorites" />
     </div>
 
     <div

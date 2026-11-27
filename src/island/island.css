@@ -2730,3 +2730,29 @@ ul {
 .banner-btns button:hover {
   filter: brightness(1.18);
 }
+
+/* ---- 自动避让：被名单应用窗口遮住时收成贴边细线（岛仔逻辑） ---- */
+.island.avoiding {
+  width: 44px !important;
+  height: 5px !important;
+  min-height: 0 !important;
+  overflow: hidden;
+  border-radius: 999px;
+  opacity: .55;
+  transform-origin: center center;
+  transition: width .22s cubic-bezier(.2,.8,.2,1), height .22s cubic-bezier(.2,.8,.2,1), opacity .22s;
+}
+.island.avoiding > * { opacity: 0 !important; pointer-events: none !important; }
+
+/* ---- 自动避让：被名单应用窗口遮住时收成贴边细线（岛仔逻辑） ---- */
+.island.avoiding {
+  width: 44px !important;
+  height: 5px !important;
+  min-height: 0 !important;
+  overflow: hidden;
+  border-radius: 999px;
+  opacity: .55;
+  transform-origin: center center;
+  transition: width .22s cubic-bezier(.2,.8,.2,1), height .22s cubic-bezier(.2,.8,.2,1), opacity .22s;
+}
+.island.avoiding > * { opacity: 0 !important; pointer-events: none !important; }

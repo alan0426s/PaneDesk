@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { emit } from '@tauri-apps/api/event'
 import { winListen } from '@/shared/events'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { LauncherConfig, LauncherGroup, Tile } from '@/shared/dock-config'
@@ -50,6 +51,60 @@ const flatTiles = computed(() =>
     }),
   ),
 )
+/** 「全部」视图：按分类分组，每组带标题（标题版） */
+const groupedTiles = computed(() =>
+  groups.value.map((g) => ({
+    group: g,
+    tiles: g.items.map((t, i) => {
+      const k = tileKey(t, i)
+      return { key: `${g.id}\u0000${k}`, tileKey: k, groupId: g.id, groupName: g.name, index: i, t }
+    }),
+  })).filter((x) => x.tiles.length),
+)
+
+/** 排序：默认按分组顺序，A-Z 时按名称排序（只影响展示，不改配置） */
+const sortAz = ref(false)
+/** 桌面整理独立主题：dark / light / ''（跟随全局） */
+const panelTheme = ref<'dark' | 'light' | ''>('')
+/** 当前显示用的主题（独立主题优先，否则跟随全局缓存） */
+const effectiveTheme = ref<'dark' | 'light'>('dark')
+
+async function initPanelTheme() {
+  try {
+    const cfg = await invoke<{ theme?: string }>('load_launcher_config')
+    panelTheme.value = cfg?.theme === 'dark' || cfg?.theme === 'light' ? cfg.theme : ''
+  } catch { panelTheme.value = '' }
+  const global = document.documentElement.dataset.theme
+  effectiveTheme.value = panelTheme.value || (global === 'light' ? 'light' : 'dark')
+}
+async function togglePanelTheme() {
+  const next = effectiveTheme.value === 'dark' ? 'light' : 'dark'
+  effectiveTheme.value = next
+  panelTheme.value = next
+  document.documentElement.dataset.theme = next
+  config.value.theme = next
+  await persist('theme changed')
+  void emit('launcher-theme-changed', next)
+}
+const favoriteKeys = computed(() => new Set(config.value.favorites ?? []))
+
+function toggleFavorite(key: string) {
+  const set = favoriteKeys.value
+  if (set.has(key)) set.delete(key); else set.add(key)
+  config.value.favorites = [...set]
+  void persist('toggle favorite')
+}
+
+/** flatTiles 按 A-Z 排序（收藏优先）后的结果 */
+const displayTiles = computed(() => {
+  if (!sortAz.value) return flatTiles.value
+  return [...flatTiles.value].sort((a, b) => {
+    const af = favoriteKeys.value.has(a.key) ? 0 : 1
+    const bf = favoriteKeys.value.has(b.key) ? 0 : 1
+    return af - bf || String(a.t.name).localeCompare(String(b.t.name), 'zh-CN')
+  })
+})
+
 const currentGroupName = computed(
   () => groups.value.find((g) => g.id === activeTab.value)?.name ?? '',
 )
@@ -1088,6 +1143,7 @@ async function tryListen(ev: string, fn: (e: never) => void) {
 
 onMounted(async () => {
   await load()
+  await initPanelTheme()
   // 外部把原文件删了时磁贴要跟着消失。后续由 Dock 的 5s 扫描广播
   // launcher-config-changed 触发 load() 刷新，这里只需补启动时这一次。
   void invoke('prune_missing_tiles').catch(() => {})
@@ -1252,6 +1308,15 @@ onUnmounted(() => {
         <div class="launcher-head">
           <span class="launcher-title">桌面整理</span>
           <span class="launcher-count">{{ totalCount }} 项</span>
+          <div class="lg-sort">
+            <button :class="{ on: !sortAz }" title="按分类" @click="sortAz = false">按分类</button>
+            <button :class="{ on: sortAz }" title="按名称" @click="sortAz = true">A-Z</button>
+          </div>
+          <button
+            class="lg-theme-toggle"
+            :title="effectiveTheme === 'dark' ? '切换到亮色' : '切换到暗色'"
+            @click="togglePanelTheme"
+          >{{ effectiveTheme === 'dark' ? '☀' : '☾' }}</button>
           <!-- 搜索：搜全部磁贴，命中后自动切分类 + 高亮定位 -->
           <div class="launcher-search">
             <input
@@ -1331,19 +1396,20 @@ onUnmounted(() => {
                等它移除后才 FLIP 二次跳动，观感卡顿；整格重建则一步到位。
                拖拽换位（同一 activeTab 内）仍走 TransitionGroup 的 reorder 过渡。 -->
           <Transition name="tab" mode="out-in">
-            <TransitionGroup
-              :key="activeTab"
-              name="reorder"
-              tag="div"
-            class="launcher-grid"
-            :class="{
-              'drop-target':
-                dragging && activeTab !== 'all' && overGroupId && dragGroupId !== overGroupId,
-            }"
-            data-grid="current"
-          >
+            <!-- 全部视图：按分类分组，每组带标题（标题版） -->
+            <div v-if="activeTab === 'all'" key="all-grouped" class="l-grouped">
+              <section
+                v-for="grp in groupedTiles"
+                :key="grp.group.id"
+                class="l-group-section"
+              >
+                <h3 class="l-group-head">
+                  <span>{{ grp.group.name }}</span>
+                  <span class="l-group-num">{{ grp.tiles.length }}</span>
+                </h3>
+                <TransitionGroup name="reorder" tag="div" class="launcher-grid" data-grid="current">
             <div
-              v-for="(it, n) in flatTiles"
+              v-for="(it, n) in grp.tiles"
               :key="it.key"
               class="l-tile-wrap"
               :class="{ hit: hitKey === it.key }"
@@ -1352,6 +1418,13 @@ onUnmounted(() => {
               :data-key="it.tileKey"
               :style="{ '--d': Math.min(n * 18, 240) + 'ms' } as any"
             >
+              <button
+                class="l-star"
+                :class="{ on: favoriteKeys.has(it.key) }"
+                title="收藏"
+                @pointerdown.stop
+                @click.stop="toggleFavorite(it.key)"
+              >★</button>
               <div
                 class="l-tile"
                 :class="{
@@ -1405,23 +1478,95 @@ onUnmounted(() => {
               </button>
             </div>
 
-            <div
-              v-if="!totalCount"
-              key="empty"
-              class="l-group-empty"
-              :class="{ 'drag-active': dragActive }"
-            >
-              把文件夹、应用（exe/lnk）、文件拖到这里添加
+                </TransitionGroup>
+              </section>
+              <div v-if="!totalCount" class="l-group-empty">把文件夹、应用（exe/lnk）、文件拖到这里添加</div>
             </div>
-            <div
-              v-else-if="!visibleCount"
-              key="empty-cat"
-              class="l-group-empty"
-              :class="{ 'drag-active': dragActive }"
+
+            <!-- 单分类视图：保持原网格 -->
+            <TransitionGroup
+              v-else
+              :key="activeTab"
+              name="reorder"
+              tag="div"
+              class="launcher-grid"
+              :class="{ 'drop-target': dragging && overGroupId && dragGroupId !== overGroupId }"
+              data-grid="current"
             >
-              拖到这里加入「{{ currentGroupName }}」
+            <div
+              v-for="(it, n) in displayTiles"
+              :key="it.key"
+              class="l-tile-wrap"
+              :class="{ hit: hitKey === it.key }"
+              :data-group="it.groupId"
+              :data-index="it.index"
+              :data-key="it.tileKey"
+              :style="{ '--d': Math.min(n * 18, 240) + 'ms' } as any"
+            >
+              <button
+                class="l-star"
+                :class="{ on: favoriteKeys.has(it.key) }"
+                title="收藏"
+                @pointerdown.stop
+                @click.stop="toggleFavorite(it.key)"
+              >★</button>
+              <div
+                class="l-tile"
+                :class="{
+                  dragging: dragging && it.tileKey === dragKey,
+                  'drag-over':
+                    dragging &&
+                    overGroupId === it.groupId &&
+                    overIndex === it.index &&
+                    !(dragGroupId === it.groupId && dragIndex === it.index),
+                }"
+                @pointerdown="onTilePointerDown(it.groupId, it.index, $event)"
+                @click="openItem(it.t)"
+                @contextmenu.prevent="onTileContext($event, it.groupId, it.index)"
+              >
+                <img
+                  v-if="icons[it.t.target]"
+                  class="l-tile-img"
+                  :src="icons[it.t.target]"
+                  :alt="it.t.name"
+                  draggable="false"
+                />
+                <div v-else class="l-tile-icon" :style="{ background: colorOf(it.t) }">
+                  <span v-if="it.t.kind === 'web'" class="l-tile-web">‍🌐</span>
+                  <template v-else>{{
+                    it.t.kind === 'folder' ? 'DIR' : extOf(it.t.target)
+                  }}</template>
+                </div>
+                <input
+                  v-if="renaming?.groupId === it.groupId && renaming?.index === it.index"
+                  v-model="renameValue"
+                  class="l-rename-input"
+                  spellcheck="false"
+                  @click.stop
+                  @keydown.enter="commitRename"
+                  @keydown.esc="cancelRename"
+                  @blur="commitRename"
+                />
+                <div v-else class="l-tile-name" :title="it.t.name">{{ it.t.name }}</div>
+                <!-- 所属分类标签：任何视图下都显示，点击弹下拉直接换分类 -->
+                <div
+                  v-if="groups.length > 1"
+                  class="l-tile-cat"
+                  :title="`${it.t.name} · 点击切换分类`"
+                  @click.stop="openCatMenu($event, it.groupId, it.index)"
+                >
+                  {{ it.groupName }}<span class="l-tile-cat-arrow">▾</span>
+                </div>
+              </div>
+              <button class="l-tile-remove" title="移除" @click.stop="removeAt(it.groupId, it.index)">
+                ×
+              </button>
             </div>
-          </TransitionGroup>
+
+              <div v-if="!visibleCount" key="empty-cat" class="l-group-empty" :class="{ 'drag-active': dragActive }">
+                拖到这里加入「{{ currentGroupName }}」
+              </div>
+            </TransitionGroup>
           </Transition>
         </div>
 

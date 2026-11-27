@@ -352,6 +352,15 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     subtitle: '在左下角显示约 3 秒，确认位置',
     keywords: ['trash', 'show', 'preview', '回收站', '显示', '预览', '位置'],
   },
+  // ---------------- 全局搜索 ----------------
+  {
+    page: 'search',
+    pageLabel: '全局搜索',
+    section: '全局搜索',
+    title: '文件搜索目录',
+    subtitle: '配置要搜索的本地目录',
+    keywords: ['search', 'flow', '搜索', '全局', '文件', '目录', '应用'],
+  },
   // ---------------- 屏幕画笔 ----------------
   {
     page: 'ink',
@@ -671,6 +680,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   {
     page: 'island',
     pageLabel: '灵动岛',
+    section: '自动避让',
+    title: '自动避让',
+    subtitle: '应用窗口遮住岛时收成细线并穿透点击',
+    keywords: ['avoid', '避让', '遮挡', '浏览器', '细线', '岛'],
+  },
+  {
+    page: 'island',
+    pageLabel: '灵动岛',
     section: '灵动岛',
     title: '展开灵动岛',
     subtitle: '在顶部展开面板',
@@ -838,6 +855,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   {
     page: 'dock',
     pageLabel: 'Dock 设置',
+    section: '系统区',
+    title: '正在播放',
+    subtitle: 'Dock 音乐卡片：QQ 音乐 / 网易云（系统媒体会话）',
+    keywords: ['music', 'media', '音乐', '正在播放', 'QQ', '网易云', '五线'],
+  },
+  {
+    page: 'dock',
+    pageLabel: 'Dock 设置',
     section: 'Dock 模式',
     title: 'Dock 置顶',
     subtitle: '拖拽模式下让 Dock 盖在其他窗口上；控制中心里也有同一个开关',
@@ -882,6 +907,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     title: '收起延迟',
     subtitle: '触底滑出时鼠标移出 Dock 后延迟多久才收起，默认 500ms',
     keywords: ['dock', 'edge', 'delay', '延迟', '收起', '缩回', '触底', '多窗口', '预览'],
+  },
+  {
+    page: 'dock',
+    pageLabel: 'Dock 设置',
+    section: '主题',
+    title: '面板主题',
+    subtitle: '当前玻璃 / 液态玻璃 / 无背景（只有磁贴）',
+    keywords: ['theme', 'liquid', 'glass', '主题', '液态', '玻璃', '面板', '材质'],
   },
   {
     page: 'dock',

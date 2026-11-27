@@ -36,6 +36,7 @@ export default defineConfig({
         alarm: 'alarm.html',
         imageViewer: 'image-viewer.html',
         ink: 'ink.html',
+        search: 'search.html',
       },
     },
   },

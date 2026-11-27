@@ -85,6 +85,8 @@ const cfg = ref<IslandSettings>({
 const hidden = ref(true)
 const ready = ref(false)
 const expanded = ref(false)
+/** 自动避让：被名单应用遮住时收成贴边细线（岛仔逻辑，临时态不写回设置） */
+const avoiding = ref(false)
 const page = ref<'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' | 'focus' | 'water' | 'alarm'>('todo')
 
 /** 「更多」二级面板：左侧菜单 + 右侧内容。点顶部其它 tab 会退出更多面板。 */
@@ -1376,6 +1378,10 @@ onMounted(async () => {
       }),
     )
     unlisteners.push(await winListen('island-mode', (e) => applyMode(String(e.payload))))
+    unlisteners.push(await winListen('island-avoid-changed', (e) => {
+      avoiding.value = Boolean(e.payload)
+      if (avoiding.value) expanded.value = false
+    }))
     unlisteners.push(
       await winListen('island-visibility', (e) => {
         hidden.value = String(e.payload) === 'hidden'
@@ -1472,6 +1478,7 @@ onUnmounted(() => {
         'has-mon': cfg.showSysmon,
         light: cfg.glass === 'light',
         hidden: hidden && !expanded,
+        avoiding: avoiding.value,
         preload: !ready,
       }"
       @dblclick.stop

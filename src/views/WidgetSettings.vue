@@ -151,6 +151,7 @@ const WIDGETS: WidgetDef[] = [
   { kind: 'countdown', label: '倒数日', emoji: '📆', desc: '标题 · 剩余天数 · 目标日期 · 进度条' },
   { kind: 'weather', label: '天气', emoji: '🌤️', desc: '晴 / 大风 / 暴雨 / 暴雪 四张动效卡 + 中国气象局 7 天预报' },
   { kind: 'album', label: '相册', emoji: '🖼️', desc: '选一个文件夹，照片轮流播放' },
+  { kind: 'apps', label: '应用管理', emoji: '▦', desc: '左侧分类 · 顶部搜索 · 应用网格 · 星标收藏' },
 ]
 
 const isSingle = (kind: string) => !!WIDGETS.find((w) => w.kind === kind)?.single

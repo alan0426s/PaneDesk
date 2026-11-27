@@ -164,6 +164,8 @@ export function normalizeUrl(input: string): string | null {
 }
 
 export interface DockSettings {
+  /** 面板玻璃主题：current = 当前玻璃，liquid = 液态玻璃 */
+  panelTheme?: string
   iconSize: number
   peak: number
   spacing: number
@@ -263,6 +265,10 @@ export interface LauncherConfig {
    * 空数组 = 默认顺序（全部在前 + groups 顺序）；Rust load 时会规范化补齐。
    */
   tabOrder: string[]
+  /** 星标收藏的磁贴 key */
+  favorites?: string[]
+  /** 面板自己的主题（dark/light）；空串 = 跟随全局 */
+  theme?: string
 }
 
 export const DEFAULT_DOCK_CONFIG: DockConfig = {
@@ -272,6 +278,7 @@ export const DEFAULT_DOCK_CONFIG: DockConfig = {
     iconSize: 48, peak: 1.6, spacing: 12, glassTransparency: 84,
     showRunningApps: true, dockHeight: 0, clockColor: '#ffffff',
     mode: 'drag', dockSide: 'bottom', verticalPad: 4, verticalGlass: 86, verticalRadius: 18,
+    panelTheme: 'current',
     iconTheme: 'aurora',
     bottomOffset: 12, dockAlwaysOnTop: false, edgeHideDelayMs: 500,
     dockMultiScreen: false, hiddenFixed: [], showBadges: false, dockEnabled: true, dockRadius: 22,
@@ -283,6 +290,8 @@ export const DEFAULT_LAUNCHER_CONFIG: LauncherConfig = {
   panel: { width: 760, height: 520, glassTransparency: 45, panelScale: 4, tileGap: 10 },
   shortcut: 'Ctrl+Alt+Space',
   tabOrder: [LAUNCHER_ALL_TAB, LAUNCHER_DEFAULT_GROUP],
+  favorites: [],
+  theme: '',
 }
 
 /** 旧默认值：桌面整理面板曾用 84（alpha 0.16），文字在深色壁纸上完全看不清 */

@@ -166,6 +166,42 @@ const IOS_FROST: GlyphSet = {
 }
 
 /** 默认（极光玻璃）：原线性图标 */
+
+/** 原生（Windows 11 Fluent）：开始=官方蓝色四格徽标，其余按同风格生成 */
+const NATIVE_BLUE = '#0078d4'
+const NATIVE_BLUE_D = '#005a9e'
+const NATIVE: GlyphSet = {
+  start:
+    `<g transform="skewX(-7) translate(3 0)">` +
+    `<path d="M8 8 L20 6.5 L20 19 L8 19.5 Z" fill="${NATIVE_BLUE}"/>` +
+    `<path d="M22.5 6.3 L35 5 L35 19 L22.5 19 Z" fill="${NATIVE_BLUE}"/>` +
+    `<path d="M8 21.5 L20 21 L20 33.5 L8 31.5 Z" fill="${NATIVE_BLUE}"/>` +
+    `<path d="M22.5 21 L35 21 L35 35.5 L22.5 33.5 Z" fill="${NATIVE_BLUE}"/>` +
+    `</g>`,
+  calculator:
+    `<rect x="10" y="4" width="28" height="40" rx="7" fill="#f3f6fb" stroke="${NATIVE_BLUE}" stroke-width="1.4"/>` +
+    `<rect x="14" y="8" width="20" height="9" rx="2" fill="${NATIVE_BLUE}"/>` +
+    `<g fill="${NATIVE_BLUE_D}" opacity=".85">` +
+    `<circle cx="17.5" cy="25" r="2.5"/><circle cx="24" cy="25" r="2.5"/><circle cx="30.5" cy="25" r="2.5"/>` +
+    `<circle cx="17.5" cy="33" r="2.5"/><circle cx="24" cy="33" r="2.5"/><circle cx="30.5" cy="33" r="2.5"/>` +
+    `</g>`,
+  launcher:
+    `<g fill="${NATIVE_BLUE}">` +
+    `<rect x="7" y="7" width="14" height="14" rx="3"/><rect x="27" y="7" width="14" height="14" rx="3"/>` +
+    `<rect x="7" y="27" width="14" height="14" rx="3"/><rect x="27" y="27" width="14" height="14" rx="3"/>` +
+    `</g>`,
+  thispc:
+    `<rect x="6" y="8" width="36" height="23" rx="3" fill="${NATIVE_BLUE}"/>` +
+    `<rect x="9" y="11" width="30" height="17" rx="1.5" fill="#eaf3fc"/>` +
+    `<path d="M24 31v6M16 39h16" stroke="${NATIVE_BLUE}" stroke-width="3" stroke-linecap="round"/>` +
+    `<rect x="27" y="34" width="7" height="2" rx="1" fill="${NATIVE_BLUE}"/>`,
+  desktopicons:
+    `<rect x="4" y="7" width="40" height="25" rx="3" fill="${NATIVE_BLUE}"/>` +
+    `<rect x="7" y="10" width="34" height="19" rx="1.5" fill="#eaf3fc"/>` +
+    `<g fill="${NATIVE_BLUE}"><rect x="10" y="13" width="6" height="6" rx="1"/>` +
+    `<rect x="18" y="13" width="6" height="6" rx="1"/><rect x="26" y="13" width="6" height="6" rx="1"/></g>` +
+    `<path d="M24 32v6M17 40h14" stroke="${NATIVE_BLUE}" stroke-width="3" stroke-linecap="round"/>`,
+}
 const AURORA: GlyphSet = {
   start:
     `<g fill="currentColor">` +
@@ -194,6 +230,7 @@ const AURORA: GlyphSet = {
 }
 
 const SETS: Record<string, GlyphSet> = {
+  native: NATIVE,
   softFrost: SOFT_FROST,
   graphite: GRAPHITE,
   neonGlow: NEON_GLOW,

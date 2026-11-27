@@ -7,8 +7,7 @@
  * 4. 表面反光 — ::before 三层叠加（顶部线性高光 + 左上、右下径向光斑）
  * 5. 描边     — ::after 1px 渐变描边（mask-composite 挖空，只留边框一圈）
  *
- * `.lg-liquid` 是液态玻璃变体（tooljson 生成器「液态效果」预设配方），
- * 只给 Dock 用：conic 渐变面 + 四滤镜 + 流动光 + Apple Vibrancy，见文件末尾。
+ * 液态玻璃已独立到 LiquidGlassSvg.vue（SVG feDisplacementMap），本文件只留普通/经典/深色/奶白玻璃。
  */
 
 .liquid-glass {
@@ -101,102 +100,6 @@
 .lg-content {
   position: relative;
   z-index: 1;
-}
-
-/* ================================================================
- * 液态玻璃变体（lg-liquid）—— tooljson 生成器「液态效果」预设配方
- *
- * 与基类（普通毛玻璃）的差异：
- * - 面：conic 白色锥形渐变纹理（由生成器红色版改白，alpha 节奏不变）
- * - 滤镜：blur(10px) saturate(350%) contrast(150%) brightness(120%) 四件套
- * - 表面：::before 双侧微光斑 + ::after 135° 高光 + flow-effect 流动光
- *        + vibrancy-effect（Apple Vibrancy，mix-blend-mode: overlay）
- * - 阴影：深色投影收短版（生成器 0 24px 100px 红色辉光会被 dock 窗口边界裁出
- *   硬边，且与白面不协调，故换成项目原阴影色 rgba(22,30,60)；窗口只有 144px 高、
- *   面板下缘只剩 12px，收到 3+9=12 ≤ 12，见 dock.css .dock-panel 的 margin-bottom）
- *
- * ⚠️ backdrop-filter 系列在透明窗口上采不到桌面像素（dock 场景），
- * 四个滤镜值目前不产生可见变化；conic 面 / 流动光 / 辉光 / 反光不受影响。
- * ================================================================ */
-.liquid-glass.lg-liquid {
-  border: 2px solid transparent;
-  background-image:
-    conic-gradient(
-      from 0deg,
-      rgba(255, 255, 255, 0.5),
-      rgba(255, 255, 255, 0.28),
-      rgba(255, 255, 255, 0.5)
-    ),
-    linear-gradient(rgba(255, 255, 255, var(--lg-tint, 0.16)), rgba(255, 255, 255, var(--lg-tint, 0.16)));
-  background-origin: border-box;
-  background-clip: padding-box, border-box;
-  -webkit-backdrop-filter: blur(10px) saturate(350%) contrast(150%) brightness(120%);
-  backdrop-filter: blur(10px) saturate(350%) contrast(150%) brightness(120%);
-  box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.95),
-    inset 0 -1px 1.5px rgba(255, 255, 255, 0.55),
-    0 3px 9px rgba(22, 30, 60, 0.45);
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-/* 覆盖基类 ::before（三层表面反光）→ 生成器的双侧微光斑 */
-.liquid-glass.lg-liquid::before {
-  background:
-    radial-gradient(circle at 20% 50%, rgba(255, 255, 255, 0.01) 0%, transparent 50%),
-    radial-gradient(circle at 80% 50%, rgba(255, 255, 255, 0.01) 0%, transparent 50%);
-}
-
-/* 覆盖基类 ::after（1px 渐变描边）→ 生成器的 135° 斜向高光 */
-.liquid-glass.lg-liquid::after {
-  padding: 0;
-  background-image: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.1) 0%,
-    transparent 50%,
-    rgba(255, 255, 255, 0.05) 100%
-  );
-  -webkit-mask: none;
-  mask: none;
-}
-
-/* 液态流动光：45° 高光条 5s 旋转一周，靠 overflow:hidden 裁掉溢出 */
-@keyframes liquidFlow {
-  0% {
-    transform: scale(0.8) rotate(0deg);
-    opacity: 0.5;
-  }
-  50% {
-    transform: scale(1.2) rotate(180deg);
-    opacity: 0.8;
-  }
-  100% {
-    transform: scale(0.8) rotate(360deg);
-    opacity: 0.5;
-  }
-}
-
-.liquid-glass.lg-liquid .flow-effect {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    45deg,
-    transparent 30%,
-    rgba(255, 255, 255, 0.15) 50%,
-    transparent 70%
-  );
-  border-radius: inherit;
-  pointer-events: none;
-  animation: liquidFlow 5s ease-in-out infinite;
-}
-
-/* Apple Vibrancy：中心径向光，overlay 混合 */
-.liquid-glass.lg-liquid .vibrancy-effect {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.1) 0%, transparent 70%);
-  border-radius: inherit;
-  mix-blend-mode: overlay;
-  pointer-events: none;
 }
 
 /* ================================================================
@@ -307,4 +210,17 @@
 /* 边由 inset 1px 白边负责；原来的 mask 渐变描边会出台阶，保持关闭 */
 .liquid-glass.lg-tabbar::after {
   content: none;
+}
+
+
+/* 无背景主题：整块玻璃完全透明，只留内容（磁贴）；阴影/描边/反光全去掉 */
+.liquid-glass.lg-none,
+.liquid-glass.lg-none::before,
+.liquid-glass.lg-none::after {
+  background: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  border-color: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }

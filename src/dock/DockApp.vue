@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import LiquidGlass from '@/components/LiquidGlass.vue'
+import LiquidGlassSvg from '@/components/LiquidGlassSvg.vue'
 import type { DockConfig, FixedTileKind, Tile } from '@/shared/dock-config'
 import {
   DEFAULT_DOCK_CONFIG,
@@ -37,7 +38,14 @@ const config = ref<DockConfig>(structuredClone(DEFAULT_DOCK_CONFIG))
  * 所以干脆不给拖：拖拽带整块不渲染（`data-tauri-drag-region` 是原生拖动，
  * 只靠 JS 拦不住），纵向位置只由设置里的「离底部距离」滑杆控制。
  */
+const glassPanelRef = ref<any>(null)
 const isEdgeMode = computed(() => config.value.settings.mode === 'edge')
+/** Dock 面板玻璃主题：current = 当前深色玻璃，liquid = 液态玻璃 */
+const panelVariant = computed(() =>
+  s.value.panelTheme === 'none' ? 'none' : s.value.panelTheme === 'liquid' ? 'liquid' : 'dark',
+)
+/** 液态主题用 SVG 位移玻璃组件；其余用原 CSS 玻璃 */
+const panelComponent = computed(() => (s.value.panelTheme === 'liquid' ? LiquidGlassSvg : LiquidGlass))
 
 /**
  * 停靠边：`bottom` = 横向（原样），`left` / `right` = 竖向。
@@ -1532,7 +1540,9 @@ onUnmounted(() => {
     <div v-if="notice" class="dock-notice">{{ notice }}</div>
     <!-- 启动台同款奶白磨砂玻璃（先不接主题）；宽高/留白保持 Dock 原状，只把圆角加大。
          阴影由 lg-tabbar 变体给出：Dock 窗口下方仅留 18px，长投影会被裁出硬边 -->
-    <LiquidGlass
+    <component
+      :is="panelComponent"
+      ref="glassPanelRef"
       class="dock-panel shadow-short"
       :class="{
         'drag-active': dropActive,
@@ -1541,13 +1551,14 @@ onUnmounted(() => {
         'side-right': dockSide === 'right',
       }"
       :radius="panelRadius"
-      :tint="glassTint"
+      :tint="s.panelTheme === 'liquid' ? 0.25 : glassTint"
+      :blur="s.panelTheme === 'liquid' ? 3 : 14"
       :style="{
         '--dock-vpad': vPad + 'px',
         '--dock-glass': isVertical ? vGlass + '%' : '94%',
         ...iconThemeVars(s.iconTheme),
       }"
-      variant="dark"
+      :variant="panelVariant"
     >
       <!-- 顶部拖拽带：按住它可以把整个 Dock 拖到桌面任意位置。
            触底滑出模式（isEdgeMode）不渲染：那个模式下位置由「离底部距离」决定，
@@ -1712,6 +1723,6 @@ onUnmounted(() => {
         </div>
 
       </div>
-    </LiquidGlass>
+    </component>
   </div>
 </template>

@@ -29,6 +29,10 @@ pub enum Tile {
     },
 }
 
+fn default_panel_theme() -> String {
+    "current".into()
+}
+
 fn default_transparency() -> f64 {
     84.0
 }
@@ -36,6 +40,9 @@ fn default_transparency() -> f64 {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct DockSettings {
+    /// Dock 面板玻璃主题：current = 当前深色玻璃，liquid = 液态玻璃（atrium Liquid 视觉）
+    #[serde(default = "default_panel_theme")]
+    pub panel_theme: String,
     pub icon_size: f64,
     pub peak: f64,
     pub spacing: f64,
@@ -163,6 +170,7 @@ fn default_edge_hide_delay() -> f64 {
 impl Default for DockSettings {
     fn default() -> Self {
         Self {
+            panel_theme: default_panel_theme(),
             icon_size: 48.0,
             peak: 1.6,
             spacing: 12.0,
@@ -281,6 +289,12 @@ pub struct LauncherConfig {
     /// 空 = 默认顺序（全部在前 + groups 顺序）；load 时规范化补齐。
     #[serde(default)]
     pub tab_order: Vec<String>,
+    /// 星标收藏的磁贴 key 列表（详情页星标排序用）
+    #[serde(default)]
+    pub favorites: Vec<String>,
+    /// 桌面整理面板自己的主题（dark / light）；空串 = 跟随全局主题。
+    #[serde(default)]
+    pub theme: String,
     /// 旧版的扁平磁贴列表：**只用于反序列化迁移**，load 时并进「未分类」组，不再写出。
     #[serde(default, skip_serializing)]
     pub items: Vec<Tile>,
@@ -297,6 +311,8 @@ impl Default for LauncherConfig {
             panel: LauncherPanel::default(),
             shortcut: default_shortcut(),
             tab_order: vec![ALL_TAB_ID.to_string(), DEFAULT_GROUP_ID.to_string()],
+            favorites: Vec::new(),
+            theme: String::new(),
             items: Vec::new(),
         }
     }
@@ -568,6 +584,9 @@ pub struct AppSettings {
     /// 屏幕画笔呼出快捷键（第 8 槽位）
     #[serde(default = "default_ink_shortcut")]
     pub ink_shortcut: String,
+    /// 全局搜索呼出快捷键（第 9 槽位）
+    #[serde(default = "default_search_shortcut")]
+    pub search_shortcut: String,
 }
 
 pub(crate) fn default_translate_shortcut() -> String {
@@ -583,6 +602,10 @@ pub(crate) fn default_workbench_shortcut() -> String {
 pub(crate) fn default_calculator_shortcut() -> String {
     // C = Calculator；仍与其余四个槽位错开（Space / D / W）
     "Ctrl+Alt+C".into()
+}
+
+pub(crate) fn default_search_shortcut() -> String {
+    "Alt+Space".into()
 }
 
 pub(crate) fn default_ink_shortcut() -> String {
@@ -607,6 +630,7 @@ impl Default for AppSettings {
             task_manager_shortcut: default_task_manager_shortcut(),
             taskbar_shortcut: String::new(),
             ink_shortcut: default_ink_shortcut(),
+            search_shortcut: default_search_shortcut(),
         }
     }
 }

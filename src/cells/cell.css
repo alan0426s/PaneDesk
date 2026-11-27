@@ -851,3 +851,7 @@ body,
 
 
 
+
+/* 应用管理：内容铺满整张卡（其它挂件仍走 .c-widget 的居中） */
+.c-widget-apps { padding: 0 !important; overflow: hidden; }
+.c-widget-apps .am { height: 100%; }

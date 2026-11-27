@@ -952,10 +952,12 @@ pub enum HotkeyAction {
     Taskbar,
     /// 呼出屏幕画笔（第 8 槽位）
     Ink,
+    /// 呼出全局搜索（第 9 槽位）
+    Search,
 }
 
 /// 槽位顺序**固定**：配置读取、注册、分发都按这个下标走，加新槽位只改这里。
-const SLOT_COUNT: usize = 8;
+const SLOT_COUNT: usize = 9;
 const SLOT_NAMES: [&str; SLOT_COUNT] = [
     "开关桌面整理",
     "显示 / 隐藏桌面图标",
@@ -965,6 +967,7 @@ const SLOT_NAMES: [&str; SLOT_COUNT] = [
     "打开任务管理器",
     "开关系统任务栏",
     "呼出屏幕画笔",
+    "呼出全局搜索",
 ];
 /// 日志用的英文键名（顺序同上）
 const SLOT_KEYS: [&str; SLOT_COUNT] = [
@@ -976,6 +979,7 @@ const SLOT_KEYS: [&str; SLOT_COUNT] = [
     "task manager",
     "taskbar",
     "screen ink",
+    "global search",
 ];
 
 /// 七个槽位：桌面整理、桌面图标、翻译、工作台、计算器、任务管理器、系统任务栏。
@@ -1010,6 +1014,7 @@ fn current_accels(app: &AppHandle) -> [String; SLOT_COUNT] {
         settings.task_manager_shortcut,
         settings.taskbar_shortcut,
         settings.ink_shortcut,
+        settings.search_shortcut,
     ]
 }
 
@@ -1091,7 +1096,8 @@ fn save_slot(app: &AppHandle, slot: usize, value: &str) -> Result<(), String> {
         4 => s.calculator_shortcut = value.to_string(),
         5 => s.task_manager_shortcut = value.to_string(),
         6 => s.taskbar_shortcut = value.to_string(),
-        _ => s.ink_shortcut = value.to_string(),
+        7 => s.ink_shortcut = value.to_string(),
+        _ => s.search_shortcut = value.to_string(),
     }
     crate::config::save_app_settings(app, &s)
 }
@@ -1145,7 +1151,8 @@ pub fn hotkey_action(shortcut: &Shortcut) -> Option<HotkeyAction> {
         4 => HotkeyAction::Calculator,
         5 => HotkeyAction::TaskManager,
         6 => HotkeyAction::Taskbar,
-        _ => HotkeyAction::Ink,
+        7 => HotkeyAction::Ink,
+        _ => HotkeyAction::Search,
     })
 }
 
@@ -1189,6 +1196,12 @@ pub fn set_taskbar_shortcut(app: AppHandle, shortcut: String) -> Result<(), Stri
 #[tauri::command]
 pub fn set_ink_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
     set_slot(&app, 7, &shortcut)
+}
+
+/// 保存全局搜索的全局快捷键。空串 = 清除。
+#[tauri::command]
+pub fn set_search_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+    set_slot(&app, 8, &shortcut)
 }
 
 /// 任务管理器快捷键是否真的注册上了（未配置视为正常）。
@@ -1282,6 +1295,7 @@ pub fn all_shortcuts(app: AppHandle) -> Vec<ShortcutInfo> {
         crate::config::default_task_manager_shortcut(),
         String::new(),
         crate::config::default_ink_shortcut(),
+        crate::config::default_search_shortcut(),
     ];
     let gs = app.global_shortcut();
     (0..SLOT_COUNT)

@@ -37,6 +37,9 @@ body,
   --dlg-menu-bg: rgba(20, 20, 25, 0.985);
   --dlg-surface-solid: rgba(14, 14, 18, 0.94);
   --dlg-danger-soft: rgba(248, 113, 113, 0.16);
+  /* 搜索栏：暗色深底 / 聚焦更深 */
+  --l-search-bg: rgba(8, 10, 16, 0.55);
+  --l-search-bg-focus: rgba(8, 10, 16, 0.72);
   width: calc(100vw - 240px);
   height: calc(100vh - 240px);
   padding: 32px 38px 24px;
@@ -158,19 +161,19 @@ body,
   width: 44px;
   height: 4px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.28);
+  background: var(--dlg-fg-3, rgba(255, 255, 255, 0.28));
   transition:
     width 0.18s ease,
     background 0.18s ease;
 }
 
 .launcher-grab:hover {
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--dlg-row, rgba(255, 255, 255, 0.07));
 }
 
 .launcher-grab:hover > i {
   width: 56px;
-  background: rgba(255, 255, 255, 0.62);
+  background: var(--dlg-fg-2, rgba(255, 255, 255, 0.62));
 }
 
 .launcher-grab:active > i {
@@ -227,12 +230,11 @@ body,
   width: 100%;
   height: 32px;
   padding: 0 30px 0 12px;
-  /* 深色输入框：面板是钉死的黑玻璃，亮色主题下 --dlg-field 是 0.7 的白，
-     白药丸 + 白字 = 什么都看不见（用户反馈的「太白、字不显示」） */
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  /* 输入框跟随面板主题：暗色深底白字 / 亮色浅底深字，令牌随 data-theme 切换 */
+  border: 1px solid var(--dlg-border, rgba(255, 255, 255, 0.12));
   border-radius: 10px;
-  background: rgba(8, 10, 16, 0.55);
-  color: rgba(255, 255, 255, 0.94);
+  background: var(--l-search-bg, rgba(8, 10, 16, 0.55));
+  color: var(--dlg-fg, rgba(255, 255, 255, 0.94));
   font-size: 13px;
   outline: none;
   /* 头部有 user-select:none，输入框必须显式放开 */
@@ -245,13 +247,13 @@ body,
 }
 
 .launcher-search-input::placeholder {
-  color: rgba(255, 255, 255, 0.4);
+  color: var(--dlg-fg-3, rgba(255, 255, 255, 0.4));
 }
 
 .launcher-search-input:focus {
   border-color: var(--dlg-accent-line);
-  background: rgba(8, 10, 16, 0.72);
-  box-shadow: 0 0 0 3px rgba(232, 181, 109, 0.12);
+  background: var(--l-search-bg-focus, rgba(8, 10, 16, 0.72));
+  box-shadow: 0 0 0 3px var(--dlg-accent-soft, rgba(232, 181, 109, 0.12));
 }
 
 .launcher-search-clear {
@@ -947,3 +949,303 @@ body,
   opacity: 0.55;
   cursor: default;
 }
+
+/* ============================================================
+   应用管理布局：左侧分类菜单 + 右侧网格（参考图重做）
+   .lg-content 用 grid 两列：头部跨整行，分类竖排在左，磁贴网格在右。
+   ============================================================ */
+.launcher-panel > .lg-content {
+  display: grid;
+  grid-template-columns: 168px 1fr;
+  grid-template-rows: auto 1fr;
+  column-gap: 0;
+}
+.launcher-head { grid-column: 1 / -1; margin-bottom: 10px; }
+
+/* 排序切换（按分类 / A-Z） */
+.lg-sort { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dlg-row); }
+.lg-sort button {
+  border: 0; background: transparent; color: var(--dlg-fg-2); font-size: 11px;
+  font-family: inherit; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+}
+.lg-sort button.on { background: rgba(255,255,255,.35); color: var(--dlg-fg, #fff); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+
+/* 分类菜单：从顶部胶囊改为左侧竖排 */
+.l-tabs {
+  grid-column: 1;
+  grid-row: 2;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  overflow-x: visible;
+  overflow-y: auto;
+  margin: 0 12px 0 0;
+  padding: 8px 8px 10px;
+  border-radius: 14px;
+  background: rgba(128,128,128,.1);
+}
+.l-tab {
+  width: 100%;
+  height: 34px;
+  justify-content: flex-start;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+.l-tab.active { font-weight: 600; }
+.l-tab-count { margin-left: auto; opacity: .65; }
+.l-tab-add { justify-content: center; flex: none; opacity: .7; }
+
+.launcher-body { grid-column: 2; grid-row: 2; padding-left: 4px; }
+.launcher-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+
+/* 星标收藏：贴磁贴右上角 */
+.l-tile-wrap { position: relative; }
+.l-star {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 3;
+  border: 0;
+  background: transparent;
+  color: rgba(255,255,255,.35);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px;
+  text-shadow: 0 1px 2px rgba(0,0,0,.4);
+}
+.l-star:hover { color: #ffd54a; }
+.l-star.on { color: #ffc107; text-shadow: 0 1px 3px rgba(0,0,0,.5); }
+
+/* ============================================================
+   应用管理布局：左侧分类菜单 + 右侧网格（参考图重做）
+   .lg-content 用 grid 两列：头部跨整行，分类竖排在左，磁贴网格在右。
+   ============================================================ */
+.launcher-panel > .lg-content {
+  display: grid;
+  grid-template-columns: 168px 1fr;
+  grid-template-rows: auto 1fr;
+  column-gap: 0;
+}
+.launcher-head { grid-column: 1 / -1; margin-bottom: 10px; }
+
+/* 排序切换（按分类 / A-Z） */
+.lg-sort { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dlg-row); }
+.lg-sort button {
+  border: 0; background: transparent; color: var(--dlg-fg-2); font-size: 11px;
+  font-family: inherit; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+}
+.lg-sort button.on { background: rgba(255,255,255,.35); color: var(--dlg-fg, #fff); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+
+/* 分类菜单：从顶部胶囊改为左侧竖排 */
+.l-tabs {
+  grid-column: 1;
+  grid-row: 2;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  overflow-x: visible;
+  overflow-y: auto;
+  margin: 0 12px 0 0;
+  padding: 8px 8px 10px;
+  border-radius: 14px;
+  background: rgba(128,128,128,.1);
+}
+.l-tab {
+  width: 100%;
+  height: 34px;
+  justify-content: flex-start;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+.l-tab.active { font-weight: 600; }
+.l-tab-count { margin-left: auto; opacity: .65; }
+.l-tab-add { justify-content: center; flex: none; opacity: .7; }
+
+.launcher-body { grid-column: 2; grid-row: 2; padding-left: 4px; }
+.launcher-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+
+/* 星标收藏：贴磁贴右上角 */
+.l-tile-wrap { position: relative; }
+.l-star {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 3;
+  border: 0;
+  background: transparent;
+  color: rgba(255,255,255,.35);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px;
+  text-shadow: 0 1px 2px rgba(0,0,0,.4);
+}
+.l-star:hover { color: #ffd54a; }
+.l-star.on { color: #ffc107; text-shadow: 0 1px 3px rgba(0,0,0,.5); }
+
+/* ---- 全部视图：分类标题版 ---- */
+.l-grouped { display: flex; flex-direction: column; gap: 18px; }
+.l-group-section { display: flex; flex-direction: column; gap: 4px; }
+.l-group-head {
+  margin: 0;
+  padding: 0 4px 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dlg-fg, #fff);
+  border-bottom: 1px solid var(--dlg-border, rgba(255,255,255,.1));
+}
+.l-group-head::before {
+  content: '';
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--dlg-accent, #e8b56d);
+}
+.l-group-num {
+  font-size: 10px;
+  font-weight: 400;
+  opacity: .5;
+  margin-left: auto;
+}
+
+/* ---- 全部视图：分类标题版 ---- */
+.l-grouped { display: flex; flex-direction: column; gap: 18px; }
+.l-group-section { display: flex; flex-direction: column; gap: 4px; }
+.l-group-head {
+  margin: 0;
+  padding: 0 4px 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dlg-fg, #fff);
+  border-bottom: 1px solid var(--dlg-border, rgba(255,255,255,.1));
+}
+.l-group-head::before {
+  content: '';
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--dlg-accent, #e8b56d);
+}
+.l-group-num {
+  font-size: 10px;
+  font-weight: 400;
+  opacity: .5;
+  margin-left: auto;
+}
+
+/* ============================================================
+   桌面整理亮色主题：覆盖 .launcher-panel 上「钉死」的暗色令牌。
+   暗色（默认）保持原样；:root[data-theme="light"] 下换成亮色磨砂。
+   ============================================================ */
+:root[data-theme="light"] .launcher-panel {
+  --dlg-glass-rgb: 248, 249, 252;
+  --dlg-fg: rgba(28, 30, 38, 0.94);
+  --dlg-fg-2: rgba(28, 30, 38, 0.66);
+  --dlg-fg-3: rgba(28, 30, 38, 0.4);
+  --dlg-border: rgba(0, 0, 0, 0.1);
+  --dlg-border-strong: rgba(0, 0, 0, 0.18);
+  --dlg-field: rgba(255, 255, 255, 0.7);
+  --dlg-row: rgba(0, 0, 0, 0.05);
+  --dlg-row-hover: rgba(0, 0, 0, 0.09);
+  --dlg-menu-bg: rgba(252, 252, 254, 0.99);
+  --dlg-surface-solid: rgba(250, 250, 253, 0.96);
+  --dlg-accent: #b7791f;
+  --dlg-accent-strong: #965f14;
+  --l-search-bg: rgba(255, 255, 255, 0.8);
+  --l-search-bg-focus: rgba(255, 255, 255, 0.95);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.8),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 22px 60px rgba(24, 34, 60, 0.2),
+    0 6px 18px rgba(24, 34, 60, 0.12);
+}
+:root[data-theme="light"] .launcher-tint {
+  background:
+    radial-gradient(130% 100% at 50% -18%, rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0) 58%),
+    linear-gradient(
+      180deg,
+      rgba(var(--dlg-glass-rgb), calc(var(--lg-tint, 0.55) * 0.5 + 0.34)),
+      rgba(var(--dlg-glass-rgb), calc(var(--lg-tint, 0.55) * 0.38 + 0.26))
+    );
+}
+:root[data-theme="light"] .l-sort button.on { background: rgba(255,255,255,.9); color: #333; }
+
+/* ============================================================
+   桌面整理亮色主题：覆盖 .launcher-panel 上「钉死」的暗色令牌。
+   暗色（默认）保持原样；:root[data-theme="light"] 下换成亮色磨砂。
+   ============================================================ */
+:root[data-theme="light"] .launcher-panel {
+  --dlg-glass-rgb: 248, 249, 252;
+  --dlg-fg: rgba(28, 30, 38, 0.94);
+  --dlg-fg-2: rgba(28, 30, 38, 0.66);
+  --dlg-fg-3: rgba(28, 30, 38, 0.4);
+  --dlg-border: rgba(0, 0, 0, 0.1);
+  --dlg-border-strong: rgba(0, 0, 0, 0.18);
+  --dlg-field: rgba(255, 255, 255, 0.7);
+  --dlg-row: rgba(0, 0, 0, 0.05);
+  --dlg-row-hover: rgba(0, 0, 0, 0.09);
+  --dlg-menu-bg: rgba(252, 252, 254, 0.99);
+  --dlg-surface-solid: rgba(250, 250, 253, 0.96);
+  --dlg-accent: #b7791f;
+  --dlg-accent-strong: #965f14;
+  --l-search-bg: rgba(255, 255, 255, 0.8);
+  --l-search-bg-focus: rgba(255, 255, 255, 0.95);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.8),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 22px 60px rgba(24, 34, 60, 0.2),
+    0 6px 18px rgba(24, 34, 60, 0.12);
+}
+:root[data-theme="light"] .launcher-tint {
+  background:
+    radial-gradient(130% 100% at 50% -18%, rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0) 58%),
+    linear-gradient(
+      180deg,
+      rgba(var(--dlg-glass-rgb), calc(var(--lg-tint, 0.55) * 0.5 + 0.34)),
+      rgba(var(--dlg-glass-rgb), calc(var(--lg-tint, 0.55) * 0.38 + 0.26))
+    );
+}
+:root[data-theme="light"] .l-sort button.on { background: rgba(255,255,255,.9); color: #333; }
+
+/* 主题切换按钮（顶部右侧） */
+.lg-theme-toggle {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--dlg-border, rgba(255,255,255,.14));
+  border-radius: 9px;
+  background: var(--dlg-row, rgba(255,255,255,.06));
+  color: var(--dlg-fg, #fff);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.lg-theme-toggle:hover { background: var(--dlg-row-hover, rgba(255,255,255,.1)); }
+
+/* 主题切换按钮（顶部右侧） */
+.lg-theme-toggle {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--dlg-border, rgba(255,255,255,.14));
+  border-radius: 9px;
+  background: var(--dlg-row, rgba(255,255,255,.06));
+  color: var(--dlg-fg, #fff);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.lg-theme-toggle:hover { background: var(--dlg-row-hover, rgba(255,255,255,.1)); }

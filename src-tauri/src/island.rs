@@ -344,6 +344,19 @@ fn start_watch(app: AppHandle) {
                 && (cx as f64) >= island_center - half_hot
                 && (cx as f64) <= island_center + half_hot;
 
+            // 自动避让：名单里的应用（如 Edge）盖住岛时，强制收起并点击穿透。
+            // 关键：必须在触顶显示逻辑之前拦截，否则鼠标划到顶部热区又会把岛滑下来。
+            if crate::island_avoid::AVOIDING.load(Ordering::Relaxed) {
+                if !HIDDEN.load(Ordering::Relaxed) {
+                    set_hidden(&app, true);
+                }
+                if !ignoring {
+                    let _ = win.set_ignore_cursor_events(true);
+                    ignoring = true;
+                }
+                continue;
+            }
+
             // 收起状态：鼠标碰到顶部热区才滑下来
             if s.auto_hide && HIDDEN.load(Ordering::Relaxed) {
                 if in_hot {

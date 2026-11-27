@@ -376,6 +376,24 @@ function resetPanel() {
   message.info('已还原为当前生效的面板样式')
 }
 
+/** 桌面整理独立主题：写配置 + 广播，弹窗实时换肤 */
+async function setPanelTheme(v: 'dark' | 'light' | '') {
+  config.value.theme = v
+  try {
+    await invoke('save_launcher_config', { config: config.value })
+    if (v) {
+      document.documentElement.dataset.theme = v
+      void emit('launcher-theme-changed', v)
+    } else {
+      // 跟随全局：读全局主题应用，并让弹窗也跟随
+      const s = await invoke<{ theme?: string }>('load_app_settings')
+      const t = s?.theme === 'light' ? 'light' : 'dark'
+      document.documentElement.dataset.theme = t
+      void emit('launcher-theme-changed', t)
+    }
+  } catch (e) { console.error('[launcher] theme failed', e) }
+}
+
 async function persist(tip = '已保存，桌面整理面板已实时生效') {
   // 快捷键的总开关在「快捷键管理」页：这里保存整份 config，
   // 先用磁盘上的最新值刷新一遍，免得把在那边刚改过的键覆盖回旧值。
@@ -577,6 +595,21 @@ function gotoShortcuts() {
         <template #extra>
           <span v-if="panelDirty" class="badge">未确认</span>
         </template>
+
+        <SettingsRow
+          title="面板主题"
+          subtitle="只影响桌面整理面板，不改全局主题；空 = 跟随全局。弹窗顶部右侧的 ☀/☾ 也能切换"
+        >
+          <a-select
+            :value="config.theme || ''"
+            style="width: 180px"
+            @change="(v: 'dark' | 'light' | '') => setPanelTheme(v)"
+          >
+            <a-select-option value="">跟随全局</a-select-option>
+            <a-select-option value="dark">暗色</a-select-option>
+            <a-select-option value="light">亮色</a-select-option>
+          </a-select>
+        </SettingsRow>
 
         <SettingsRow
           title="面板大小"

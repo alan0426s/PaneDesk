@@ -81,6 +81,8 @@
     ],
     "resources": [
       "resources/caesium.dll",
+      "resources/Everything.dll",
+      "resources/Everything.exe",
       "resources/video-downloader/**/*"
     ],
     "icon": [

@@ -400,7 +400,25 @@ async function removeRegion(r: WRegion) {
   }
 }
 
+/* ---------------- 自动避让（岛仔逻辑） ---------------- */
+interface AvoidSettings { enabled: boolean; avoidBrowsers: boolean; apps: string[] }
+const avoid = ref<AvoidSettings>({ enabled: false, avoidBrowsers: true, apps: [] })
+const avoidText = ref('')
+
+async function loadAvoid() {
+  try {
+    avoid.value = await invoke<AvoidSettings>('island_avoid_settings')
+    avoidText.value = avoid.value.apps.join('\n')
+  } catch { /* 非 Tauri */ }
+}
+async function saveAvoid(patch?: Partial<AvoidSettings>) {
+  if (patch) Object.assign(avoid.value, patch)
+  avoid.value.apps = avoidText.value.split('\n').map((x) => x.trim()).filter(Boolean)
+  try { await invoke('island_set_avoid_settings', { settings: avoid.value }) } catch { /* 忽略 */ }
+}
+
 onMounted(async () => {
+  void loadAvoid()
   await load()
   await loadMessenger()
   void loadWeatherRegions()
@@ -494,6 +512,29 @@ onUnmounted(() => {
         @change="(v: boolean) => patchAppearance({ autoHide: v as boolean })"
       />
     </SettingsRow>
+
+    <SettingsSection
+      title="自动避让"
+      desc="浏览器或名单里的应用窗口盖住岛时，岛自动收成贴边细线并让鼠标穿透。不会修改你的手动模式，窗口移开后自动恢复。"
+      anchor="自动避让"
+    >
+      <SettingsRow title="启用自动避让" subtitle="被指定应用遮住时收成细线">
+        <a-switch :checked="avoid.enabled" @change="(v: boolean) => saveAvoid({ enabled: v })" />
+      </SettingsRow>
+      <SettingsRow title="常用浏览器" subtitle="前台浏览器窗口盖住岛时避让（17 款主流浏览器）">
+        <a-switch :checked="avoid.avoidBrowsers" @change="(v: boolean) => saveAvoid({ avoidBrowsers: v })" />
+      </SettingsRow>
+      <SettingsRow title="自定义应用" subtitle="每行一个可执行文件名或完整路径，如 3dsmax.exe 或 D://app//tool.exe">
+        <a-textarea
+          v-model:value="avoidText"
+          :rows="3"
+          placeholder="每行一个 exe 名或完整路径"
+          style="width: 320px"
+          @blur="saveAvoid()"
+        />
+      </SettingsRow>
+      <div class="row-actions"><a-button type="primary" @click="saveAvoid()">保存名单</a-button></div>
+    </SettingsSection>
 
     <SettingsRow title="主题" subtitle="深色玻璃 / 浅色玻璃">
       <a-segmented

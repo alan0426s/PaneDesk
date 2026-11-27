@@ -29,7 +29,9 @@
     "snap-guides",
     "alarm",
     "image-viewer",
-    "ink"
+    "ink",
+    "search",
+    "atrium-music"
   ],
   "permissions": [
     "core:default",

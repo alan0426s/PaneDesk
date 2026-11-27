@@ -26,6 +26,10 @@ mod sys;
 mod sysmon;
 mod trashcan;
 mod island;
+mod island_avoid;
+mod search;
+mod search_window;
+mod everything;
 mod clipboard;
 mod media;
 mod lyrics;
@@ -56,8 +60,7 @@ mod tunnel;
 mod pay_widget;
 // 工作激励：今日小目标 / 跨天大件心愿单 + 金额打码（incentive.json）
 mod incentive;
-// 玻璃一律走前端 CSS 毛玻璃（backdrop-filter）。
-// 截屏/折射相关源文件（wgc.rs、glass_layer.rs、glass_optics.rs）保留在磁盘上但不参与编译。
+// 液态玻璃为纯 CSS 样式，不做折射/扭曲；wgc.rs 与 glass_layer.rs 不参与编译。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -142,6 +145,12 @@ fn main() {
                             if let Err(e) = taskbar::set_hide_taskbar(app.clone(), !hidden) {
                                 eprintln!("[shortcut] toggle taskbar failed: {e}");
                             }
+                        }
+                        Some(commands::HotkeyAction::Search) => {
+                            let h = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = search_window::search_toggle(h).await;
+                            });
                         }
                         Some(commands::HotkeyAction::Ink) => {
                             let h = app.clone();
@@ -257,12 +266,15 @@ fn main() {
             // 桌面格子：按 cells.json 恢复所有可见格子（每格一个窗口）
             cells::init(app.handle());
             snap_guides::init(app.handle());
+            // Everything SDK（Flow Launcher 同款文件搜索内核；DLL 缺失时降级到目录遍历）
+            let _ = everything::init(app.handle());
             // 系统监控采样（灵动岛折叠条 / 工作台 / 监控格子共用）
             sysmon::init(app.handle());
             // 桌面回收站（默认关闭；设置里打开后建窗）
             trashcan::init(app.handle());
             // 顶部灵动岛（含剪贴板监听）；默认开启
             island::init(app.handle());
+            island_avoid::init(app.handle());
             // QQ / 微信消息提醒（系统通知 + 任务栏提醒）
             messenger::init(app.handle());
             // 窗口销毁/显示事件 → 立刻通知 Dock 重拉运行区（否则退出的图标要多留一会儿）
@@ -413,6 +425,16 @@ fn main() {
             commands::probe_path,
             commands::file_icon,
             commands::rename_target,
+            island_avoid::island_avoid_settings,
+            island_avoid::island_set_avoid_settings,
+            search::search_settings,
+            search::search_set_settings,
+            search::search_files,
+            search::search_open,
+            search::search_engine,
+            search::search_start_everything,
+            search_window::search_toggle,
+            search_window::search_hide,
             commands::reset_all_configs,
             commands::export_configs,
             commands::export_configs_dialog,
@@ -651,19 +673,18 @@ fn main() {
 }
 
 /// 是否由开机自启拉起（Run 键里写的是 `"...\PaneDesk.exe" --autostart`）。
+#[allow(dead_code)]
 fn launched_by_autostart() -> bool {
     std::env::args().skip(1).any(|a| a == sys::AUTOSTART_ARG)
 }
 
-/// 启动时按「是不是开机自启」决定主窗露不露脸：
-/// 开机自启只挂托盘 + 桌面挂件；手动启动（双击图标）才把设置窗亮出来。
+/// 启动后主窗默认不打开（最小化）：只挂托盘 + 桌面挂件。
+/// 用户从托盘 / Dock / 单实例回调点进来时才由 focus_main_window 显示。
 fn show_main_unless_autostart(app: &tauri::AppHandle) {
-    if launched_by_autostart() {
-        return;
-    }
+    // 保留这个函数名，语义改为「确保主窗不露脸」；调用点不用改。
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.set_focus();
+        let _ = w.minimize();
+        let _ = w.hide();
     }
 }
 

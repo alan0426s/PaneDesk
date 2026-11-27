@@ -269,6 +269,13 @@ function laterPersist(tip: string, silent = false) {
   }, 250)
 }
 
+/** 切换 Dock 面板玻璃主题：实时保存并广播 */
+function onPanelTheme(v: string) {
+  styleDraft.value.panelTheme = v
+  config.value.settings.panelTheme = v
+  laterPersist('面板主题已切换')
+}
+
 function onBottomChange(v: number) {
   bottomDraft.value = v
   config.value.settings.bottomOffset = v
@@ -495,6 +502,26 @@ function removeTile(i: number) {
       </SettingsSection>
 
       <SettingsSection
+        title="主题"
+        desc="切换 Dock 面板的玻璃材质。液态玻璃照抄 atrium-desktop 的 Liquid 预设视觉参数（CSS 近似，不扭曲下方窗口内容）。实时生效并自动保存。"
+        anchor="主题"
+      >
+        <SettingsRow title="面板主题" subtitle="当前玻璃 = 原有深色磨砂；液态玻璃 = 白色透镜质感 + RGB 色散描边">
+          <a-select
+            :value="styleDraft.panelTheme || 'current'"
+            style="width: 160px"
+            :options="[
+              { value: 'current', label: '当前玻璃' },
+              { value: 'liquid', label: '液态玻璃' },
+              { value: 'none', label: '无背景（只有磁贴）' },
+              { value: 'none', label: '无背景（只有磁贴）' },
+            ]"
+            @change="(v: string) => onPanelTheme(v)"
+          />
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection
         title="外观"
         desc="拖动滑杆**实时生效**并自动保存，没有确认步骤；Dock 常驻桌面层，其他窗口会盖在它上面。"
       >
@@ -505,7 +532,7 @@ function removeTile(i: number) {
 
         <SettingsRow
           title="图标主题"
-          subtitle="整套外观：玻璃材质 + 图标造型。极光 / 微软磨砂 / 深灰拟物 / 暗夜霓虹 / iOS 深色磨砂"
+          subtitle="整套外观：玻璃材质 + 图标造型。原生 Windows / 极光 / 微软磨砂 / 深灰拟物 / 暗夜霓虹 / iOS 深色磨砂 / 液态玻璃"
         >
           <a-select
             :value="styleDraft.iconTheme || 'aurora'"
