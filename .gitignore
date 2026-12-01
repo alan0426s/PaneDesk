@@ -12,3 +12,4 @@ other
 
 # Everything 索引数据库（152MB，不进仓库）
 src-tauri/resources/Everything.db
+.git-rewrite/
