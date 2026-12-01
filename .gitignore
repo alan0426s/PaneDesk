@@ -9,3 +9,6 @@ src-tauri/gen
 other
 .tmp-build
 .tmp-build2
+
+# Everything 索引数据库（152MB，不进仓库）
+src-tauri/resources/Everything.db
