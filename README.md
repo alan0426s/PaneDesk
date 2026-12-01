@@ -14,8 +14,6 @@
 - **控制中心**：Wi-Fi、蓝牙、专注、系统快捷开关。
 - **实用工具**：闹钟、提醒、待办、屏幕画笔、图片格式转换 / 视频抽帧、C 盘清理、下载中心、异地联机、快速捕获、快捷键管理、多主题。
 
-![主题](docs/cover-1201-themes.png)
-
 ## 🚀 安装
 
 前往 [Releases](https://github.com/alan0426s/PaneDesk/releases) 下载安装包（Windows 10/11，x64）。
