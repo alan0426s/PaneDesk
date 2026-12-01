@@ -20,7 +20,40 @@ export interface SettingEntry {
   keywords?: string[]
 }
 
-export const SETTINGS_INDEX: SettingEntry[] = [
+export const SETTINGS_INDEX: SettingEntry[
+] = [
+  {
+    page: 'cursor',
+    pageLabel: '鼠标指针',
+    section: '鼠标指针',
+    title: '鼠标指针美化',
+    subtitle: '内置 Win11 概念光标 2.4（4套）+ 导入本地 .cur/.ani',
+    keywords: ['鼠标', '指针', '光标', 'cursor', 'cur', 'ani', '美化', '主题'],
+  },
+  {
+    page: 'cursor',
+    pageLabel: '鼠标指针',
+    section: '光标本地导入',
+    title: '导入本地光标',
+    subtitle: '从文件夹加载 .cur/.ani 指针方案',
+    keywords: ['导入', '本地', '文件夹', '下载'],
+  },
+  {
+    page: 'cursor',
+    pageLabel: '鼠标指针',
+    section: '鼠标指针',
+    title: '鼠标指针美化',
+    subtitle: '内置 Win11 概念光标 2.4（4套）+ 导入本地 .cur/.ani',
+    keywords: ['鼠标', '指针', '光标', 'cursor', 'cur', 'ani', '美化', '主题'],
+  },
+  {
+    page: 'cursor',
+    pageLabel: '鼠标指针',
+    section: '光标本地导入',
+    title: '导入本地光标',
+    subtitle: '从文件夹加载 .cur/.ani 指针方案',
+    keywords: ['导入', '本地', '文件夹', '下载'],
+  },
   // ---------------- 桌面小组件 ----------------
   {
     page: 'widgets',
@@ -1178,6 +1211,14 @@ export const SETTINGS_INDEX: SettingEntry[] = [
     keywords: ['add', 'tile', '添加', '拖入', '路径', '网站', 'url'],
   },
 
+  {
+    page: 'dock',
+    pageLabel: 'Dock 设置',
+    section: '游戏防遮挡',
+    title: '游戏防遮挡',
+    subtitle: '全屏游戏时 Dock 自动降层或隐藏',
+    keywords: ['游戏', '全屏', '遮挡', '无边框', '置顶', '降层'],
+  },
   // ---------------- 桌面格子 ----------------
   {
     page: 'cells',

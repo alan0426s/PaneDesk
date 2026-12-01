@@ -105,6 +105,11 @@ const G: Record<string, Glyph> = {
     art: '<circle cx="12" cy="12" r="5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>',
   },
 
+  // 鼠标指针：箭头
+  cursor: {
+    from: '#ffe9d6', to: '#dd9c6a', glow: 'rgba(200,130,70,.4)',
+    art: '<path d="M5 3L5 20L10 15L14 22L17 20L13 13L20 13Z"/>',
+  },
   // 新手引导：指南针/路线
   guide: {
     from: '#ffe8c4', to: '#e0a86a', glow: 'rgba(200,140,70,.4)',

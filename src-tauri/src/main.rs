@@ -18,6 +18,8 @@ mod backdrop;
 mod docktip;
 mod dockmenu;
 mod dock_popup;
+mod dock_game;
+mod cursor;
 mod dockpreview;
 mod imgcomp;
 mod videodl;
@@ -278,6 +280,7 @@ fn main() {
             messenger::init(app.handle());
             // 窗口销毁/显示事件 → 立刻通知 Dock 重拉运行区（否则退出的图标要多留一会儿）
             running::init(app.handle());
+    dock_game::init(app.handle());
             // 工作台已停用：预热的空调用做占位（内部 WINDOW_ENABLED=false 直接 return），
             // 启动阶段不会再多出一份隐藏窗口 + WebView2 渲染进程的内存
             workbench::prewarm(app.handle());
@@ -426,6 +429,15 @@ fn main() {
             commands::rename_target,
             island_avoid::island_avoid_settings,
             island_avoid::island_set_avoid_settings,
+            cursor::cursor_pick_folder,
+            cursor::cursor_settings,
+            cursor::cursor_get_size,
+            cursor::cursor_set_size,
+            cursor::cursor_presets,
+            cursor::cursor_apply,
+            cursor::cursor_custom_list,
+            cursor::cursor_import,
+            cursor::cursor_delete_custom,
             search::search_settings,
             search::search_set_settings,
             search::search_files,
@@ -978,8 +990,22 @@ fn spawn_dock_keeper(app: &tauri::AppHandle, label: String, monitor_idx: usize) 
             // edge 模式天生置顶；拖拽模式只有在「Dock 置顶」开关打开时才置顶。
             // 置顶的窗口**不能挂桌面 owner**，否则 SetWindowPos(HWND_TOPMOST) 会被系统忽略。
             let want_top = edge || (!edge && cfg.settings.dock_always_on_top);
-            let layer = (edge, want_top);
+            // 游戏防遮挡：前台是全屏无边框游戏时，临时降层（让游戏盖住 Dock）。
+            // 用 effective_top 参与层级切换与保活，但**不改 want_top**——edge 模式
+            // 的触底滑出判定还要用它，游戏退出后 layer 变化会自动触发恢复置顶。
+            let game_active = crate::dock_game::GAME_ACTIVE.load(Ordering::Relaxed);
+            let game_hide = game_active && crate::dock_game::action() == "hide";
+            let effective_top = want_top && !game_active;
+            let layer = (edge, effective_top);
             let hwnd = dock.hwnd().map(|h| h.0 as isize).ok();
+
+            // 行为=隐藏：游戏期间 Dock 完全收起（edge 模式也不触底滑出）
+            if game_hide {
+                if dock.is_visible().unwrap_or(false) { let _ = dock.hide(); }
+                commands::set_edge_wanted(&label, false);
+                last_should = Some(false);
+                continue;
+            }
 
             // ---------- 模式 / 置顶开关切换：调整层级 ----------
             if last_layer != Some(layer) {
@@ -994,7 +1020,7 @@ fn spawn_dock_keeper(app: &tauri::AppHandle, label: String, monitor_idx: usize) 
                 commands::set_edge_drag(&label, false);
                 let _ = app.emit_to(&label, "dock-edge-reset", ());
                 if let Some(raw) = hwnd {
-                    if want_top {
+                    if effective_top {
                         // 有桌面 owner 的窗口无法置顶，必须先脱离桌面层
                         sys::detach_from_desktop_layer(raw);
                         // ★ 必须先清掉 tao 的 ALWAYS_ON_BOTTOM flag（tauri.conf 里
@@ -1036,7 +1062,8 @@ fn spawn_dock_keeper(app: &tauri::AppHandle, label: String, monitor_idx: usize) 
                 // 置顶同样要保活：掉出置顶带时 Dock 会被别的窗口整个盖住，
                 // 表现就是「桌面上触底能滑出来，开着别的窗口就滑不出来」。
                 // 幂等，只有真掉了才发一次 SetWindowPos，不会闪。
-                if want_top {
+                // 游戏期间 effective_top=false：跳过保活，否则刚降层又被拉回置顶。
+                if effective_top {
                     sys::ensure_topmost(raw);
                 }
             }
@@ -1142,7 +1169,7 @@ fn spawn_dock_keeper(app: &tauri::AppHandle, label: String, monitor_idx: usize) 
                         // alwaysOnBottom），显示完立刻把置顶补回来，否则会被
                         // 前面那个窗口盖住，表现就是「滑出来了但看不见」。
                         if let Some(raw) = hwnd {
-                            sys::ensure_topmost(raw);
+                            if effective_top { sys::ensure_topmost(raw); }
                         }
                     } else {
                         // 收起动画播完，前端调 dock_edge_hide_done 才真正 hide

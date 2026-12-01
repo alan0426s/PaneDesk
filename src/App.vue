@@ -26,6 +26,7 @@ import ReminderSettings from './views/ReminderSettings.vue'
 import DiskCleanSettings from './views/DiskCleanSettings.vue'
 import InkSettings from './views/InkSettings.vue'
 import SearchSettings from './views/SearchSettings.vue'
+import CursorSettings from './views/CursorSettings.vue'
 import Onboarding from './views/Onboarding.vue'
 import DownloadCenter from './views/DownloadCenter.vue'
 import NetworkSettings from './views/NetworkSettings.vue'
@@ -46,6 +47,7 @@ const navItems = [
   { key: 'island', label: '灵动岛', icon: 'island' },
   { key: 'dock', label: 'Dock 设置', icon: 'dock' },
   { key: 'launcher', label: '桌面整理', icon: 'launcher' },
+  { key: 'cursor', label: '鼠标指针', icon: 'cursor' },
   { key: 'tidy', label: '一键整理', icon: 'tidy' },
   { key: 'alarm', label: '闹钟', icon: 'alarm' },
   { key: 'reminder', label: '提醒', icon: 'reminder' },
@@ -125,6 +127,7 @@ const pageMap: Record<string, Component> = {
   island: IslandSettings,
   dock: DockSettings,
   launcher: LauncherSettings,
+  cursor: CursorSettings,
   tidy: TidySettings,
   alarm: AlarmSettings,
   reminder: ReminderSettings,

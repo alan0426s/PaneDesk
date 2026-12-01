@@ -81,7 +81,8 @@
     ],
     "resources": [
       "resources/caesium.dll",
-      "resources/video-downloader/**/*"
+      "resources/video-downloader/**/*",
+      "resources/cursors"
     ],
     "icon": [
       "icons/32x32.png",

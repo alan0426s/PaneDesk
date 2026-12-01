@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>PaneDesk 完整功能全景</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html,body{width:1080px;height:1440px;overflow:hidden;}
+  body{
+    font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;color:#f3f2ee;
+    background:
+      radial-gradient(1000px 620px at 82% 2%, rgba(96,80,152,.5), transparent 58%),
+      radial-gradient(900px 700px at 8% 98%, rgba(32,88,108,.42), transparent 60%),
+      linear-gradient(155deg,#0f1119 0%,#1b1e2a 48%,#111620 100%);
+    position:relative;padding:58px 66px 0;
+  }
+  body::before{content:"";position:absolute;inset:0;pointer-events:none;
+    background-image:linear-gradient(rgba(255,255,255,.022) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.022) 1px,transparent 1px);background-size:60px 60px;}
+
+  .brand{display:flex;align-items:center;gap:14px;position:relative;z-index:2;}
+  .brand svg{width:34px;height:34px;}
+  .brand .nm{font-size:22px;font-weight:800;}
+  .brand .ver{margin-left:auto;font-size:15px;letter-spacing:.12em;color:#e8b56d;padding:9px 18px;border-radius:999px;background:rgba(232,181,109,.10);border:1px solid rgba(232,181,109,.32);}
+
+  h1{position:relative;z-index:2;margin-top:34px;font-size:70px;line-height:1.12;font-weight:800;}
+  h1 em{font-style:normal;background:linear-gradient(100deg,#f6dcaa,#e8b56d 52%,#d4934a);-webkit-background-clip:text;background-clip:text;color:transparent;}
+  .sub{position:relative;z-index:2;margin-top:18px;font-size:19px;line-height:1.6;color:rgba(255,255,255,.56);}
+
+  .grid{position:relative;z-index:2;margin-top:32px;display:grid;grid-template-columns:repeat(3,1fr);gap:14px;}
+  .card{height:172px;border-radius:18px;padding:18px;position:relative;overflow:hidden;
+    background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.11);box-shadow:0 12px 30px rgba(0,0,0,.26);}
+  .card.hot{border-color:rgba(232,181,109,.38);background:linear-gradient(155deg,rgba(232,181,109,.13),rgba(255,255,255,.04));}
+  .card .ic{font-size:24px;}
+  .card .nm{margin-top:9px;font-size:18px;font-weight:700;}
+  .card.hot .nm{color:#f0cf95;}
+  .card .ds{margin-top:6px;font-size:12.5px;line-height:1.5;color:rgba(255,255,255,.5);}
+  .card .mini{position:absolute;right:12px;bottom:10px;width:62px;height:62px;opacity:.9;}
+  .m-clean{border-radius:9px;background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.14);padding:6px;display:flex;flex-direction:column;gap:4px;}
+  .m-clean i{height:6px;border-radius:3px;background:linear-gradient(90deg,rgba(95,208,160,.8),rgba(95,208,160,.1));}
+  .m-clean i:nth-child(2){width:75%;background:linear-gradient(90deg,rgba(232,181,109,.8),rgba(232,181,109,.1));}
+  .m-clean i:nth-child(3){width:55%;background:linear-gradient(90deg,rgba(124,92,255,.85),rgba(124,92,255,.1));}
+  .m-search{border-radius:10px;background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.14);padding:7px;}
+  .m-search .bar{height:9px;border-radius:4px;background:rgba(255,255,255,.2);}
+  .m-search .row{height:5px;border-radius:3px;background:rgba(255,255,255,.13);margin-top:5px;}
+  .m-search .row:nth-child(3){width:70%;}
+  .m-search .row:nth-child(4){width:85%;background:linear-gradient(90deg,#e8b56d,rgba(232,181,109,.15));}
+  .m-ink{border-radius:10px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.14);position:relative;}
+  .m-ink::before{content:"";position:absolute;left:8px;top:14px;width:44px;height:3px;border-radius:2px;background:#e8b56d;transform:rotate(-12deg);box-shadow:0 8px 0 -1px #a855f7;}
+  .m-ink::after{content:"";position:absolute;left:14px;top:34px;width:34px;height:34px;border:2px solid #5fd0a0;border-radius:50%;}
+  .m-theme{display:grid;grid-template-columns:1fr 1fr;gap:4px;}
+  .m-theme i{border-radius:5px;border:1px solid rgba(255,255,255,.15);}
+  .m-theme i:nth-child(1){background:#f5f5f7;}.m-theme i:nth-child(2){background:#5e6ad2;}
+  .m-theme i:nth-child(3){background:#c9b4fa;}.m-theme i:nth-child(4){background:#cf4500;}
+  .m-tools{border-radius:9px;background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.14);display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:6px;}
+  .m-tools i{border-radius:4px;background:rgba(255,255,255,.16);}
+  .m-island{border-radius:20px;background:#05050a;border:1px solid rgba(255,255,255,.14);display:flex;align-items:center;justify-content:space-around;padding:0 6px;}
+  .m-island i{width:6px;height:6px;border-radius:50%;background:#e8b56d;display:block;}
+  .m-island i:nth-child(2){background:#a855f7;}.m-island i:nth-child(3){background:#5fd0a0;}
+  .m-dock{display:flex;gap:3px;align-items:center;border-radius:9px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);padding:5px;height:30px!important;}
+  .m-dock i{width:10px;height:10px;border-radius:3px;background:linear-gradient(135deg,#7c5cff,#50b4dc);}
+  .m-clock{border-radius:9px;background:linear-gradient(150deg,#2a2f3d,#151922);border:1px solid rgba(255,255,255,.14);display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:800;}
+  .m-clock span{font-size:8px;color:#e8b56d;}
+  .m-cursor{position:relative;}
+  .m-cursor svg{width:100%;height:100%;}
+  .m-guide{border-radius:9px;background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.14);}
+  .m-guide i{display:block;height:7px;border-radius:3px;background:rgba(255,255,255,.18);margin:6px;}
+  .m-guide i:first-child{background:#e8b56d;width:60%;}
+
+  .stats{position:relative;z-index:2;margin-top:28px;display:flex;gap:12px;}
+  .stat{flex:1;border-radius:14px;padding:16px 18px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);text-align:center;}
+  .stat b{display:block;font-size:30px;color:#e8b56d;font-weight:800;}
+  .stat span{font-size:13px;color:rgba(255,255,255,.5);}
+
+  .ft{position:absolute;left:66px;right:66px;bottom:36px;z-index:2;display:flex;justify-content:space-between;align-items:center;}
+  .chips{display:flex;gap:12px;}
+  .chip{font-size:15px;color:rgba(255,255,255,.72);padding:11px 19px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.13);}
+  .chip b{color:#e8b56d;}
+  .sig{font-size:13px;color:rgba(255,255,255,.28);letter-spacing:.1em;}
+</style>
+</head>
+<body>
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none"><rect x="2" y="2" width="8.5" height="8.5" rx="2.5" fill="#e8b56d"/><rect x="13.5" y="2" width="8.5" height="8.5" rx="2.5" fill="rgba(255,255,255,.75)"/><rect x="2" y="13.5" width="8.5" height="8.5" rx="2.5" fill="rgba(255,255,255,.75)"/><rect x="13.5" y="13.5" width="8.5" height="8.5" rx="2.5" fill="#e8b56d"/></svg>
+    <span class="nm">PaneDesk</span>
+    <span class="ver">FULL FEATURES · 12.01</span>
+  </div>
+
+  <h1>一个软件，把<em>桌面重写</em>了</h1>
+  <div class="sub">26 个窗口 · 22 项设置 · 从 Dock 到 C 盘清理，全本地运行</div>
+
+  <div class="grid">
+    <div class="card hot"><div class="ic">🧹</div><div class="nm">C 盘清理</div><div class="ds">13 类只读扫描 · 全进回收站</div><div class="mini m-clean"><i></i><i></i><i></i></div></div>
+    <div class="card hot"><div class="ic">🔍</div><div class="nm">全局搜索</div><div class="ds">索引快搜 + 实时深度遍历</div><div class="mini m-search"><div class="bar"></div><div class="row"></div><div class="row"></div><div class="row"></div></div></div>
+    <div class="card"><div class="ic">🖊️</div><div class="nm">屏幕画笔</div><div class="ds">屏幕上直接标注 · 几何图形</div><div class="mini m-ink"></div></div>
+    <div class="card"><div class="ic">🎨</div><div class="nm">五套主题</div><div class="ds">Apple / Linear / 暗色…</div><div class="mini m-theme"><i></i><i></i><i></i><i></i></div></div>
+    <div class="card"><div class="ic">🐳</div><div class="nm">Dock 栏</div><div class="ds">三边停靠 · 图标放大预览</div><div class="mini m-dock"><i></i><i></i><i></i><i></i><i></i></div></div>
+    <div class="card"><div class="ic">🏝️</div><div class="nm">灵动岛</div><div class="ds">通知 / 待办 / 专注 / 喝水</div><div class="mini m-island"><i></i><i></i><i></i></div></div>
+    <div class="card"><div class="ic">🕐</div><div class="nm">桌面时钟</div><div class="ds">五套皮肤 · 农历节气天气</div><div class="mini m-clock">11:41<span>:38</span></div></div>
+    <div class="card"><div class="ic">🧰</div><div class="nm">工具箱</div><div class="ds">格式转换 / 视频抽帧 / 二维码</div><div class="mini m-tools"><i></i><i></i><i></i><i></i></div></div>
+    <div class="card"><div class="ic">🖱️</div><div class="nm">鼠标指针</div><div class="ds">内置方案 + 导入 .cur/.ani</div><div class="mini m-cursor"><svg viewBox="0 0 32 32"><path d="M5 3 L5 25 L11 19 L15 27 L19 25 L15 17 L24 17 Z" fill="#e8b56d" stroke="#fff" stroke-width="1.2"/></svg></div></div>
+    <div class="card"><div class="ic">🗂️</div><div class="nm">桌面整理</div><div class="ds">文件拖进分类胶囊 · 一键归类</div><div class="mini m-guide"><i></i><i></i><i></i></div></div>
+    <div class="card"><div class="ic">📋</div><div class="nm">闹钟 / 提醒</div><div class="ds">番茄钟 · 喝水 · 剪贴板预览</div><div class="mini m-guide"><i></i><i></i><i></i></div></div>
+    <div class="card"><div class="ic">🌐</div><div class="nm">异地联机</div><div class="ds">P2P 隧道 · 朋友进你局域网</div><div class="mini m-theme"><i></i><i></i><i></i><i></i></div></div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><b>26</b><span>个独立窗口</span></div>
+    <div class="stat"><b>22</b><span>项设置分类</span></div>
+    <div class="stat"><b>0</b><span>广告 / 会员 / 上传</span></div>
+  </div>
+
+  <div class="ft">
+    <div class="chips"><span class="chip">全本地 <b>不上传</b></span><span class="chip">无广告 <b>无会员</b></span></div>
+    <div class="sig">WINDOWS 11 · PANEDESK</div>
+  </div>
+</body>
+</html>
