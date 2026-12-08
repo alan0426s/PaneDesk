@@ -39,6 +39,11 @@ const G: Record<string, Glyph> = {
     from: '#e2f0fd', to: '#c5ddf5', glow: 'rgba(90,150,220,.42)',
     art: '<rect x="3" y="14" width="18" height="5" rx="2.5"/><circle cx="7.5" cy="16.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="12" cy="16.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="16.5" cy="16.5" r="1.15" fill="currentColor" stroke="none"/>',
   },
+  // 游戏防遮挡：手柄 + 双摇杆
+  gameavoid: {
+    from: '#e6f4ea', to: '#c6e6d2', glow: 'rgba(80,180,120,.4)',
+    art: '<path d="M7 9h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.2 2l-1.3-1.5H9.5L8.2 16A3 3 0 0 1 3 14v-1a4 4 0 0 1 4-4z"/><path d="M7 12v2M6 13h2M16 12.5h.01M18 14h.01"/>',
+  },
   // 桌面整理：文件夹 + 内部小格
   launcher: {
     from: '#fff0e2', to: '#f5d9bb', glow: 'rgba(220,150,90,.4)',

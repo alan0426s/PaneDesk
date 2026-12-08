@@ -55,12 +55,45 @@ pub fn dock_game_settings(app: AppHandle) -> GameAvoidSettings {
         .unwrap_or_default()
 }
 
+/// 所有入口（设置页 / 灵动岛 / 控制中心 / 托盘菜单）都写同一份 dock-game.json。
+/// 写完立刻更新内存并广播，避免各入口开关状态不一致。
+fn write_settings(app: &AppHandle, settings: &GameAvoidSettings) -> Result<(), String> {
+    std::fs::write(path(app), serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    if let Ok(mut g) = SETTINGS.lock() { *g = settings.clone() }
+    // 注意：不要复用 `dock-game-changed`（那是「前台是否游戏」的检测结果），
+    // 设置变化用独立事件名，payload 是 enabled。
+    let _ = app.emit("dock-game-settings-changed", settings.enabled);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn dock_set_game_settings(app: AppHandle, settings: GameAvoidSettings) -> Result<(), String> {
-    std::fs::write(path(&app), serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    if let Ok(mut g) = SETTINGS.lock() { *g = settings }
-    Ok(())
+    write_settings(&app, &settings)
+}
+
+/// 三个快捷入口共用的开关命令。返回切换后的 enabled。
+#[tauri::command]
+pub fn dock_game_enabled(app: AppHandle) -> bool {
+    dock_game_settings(app).enabled
+}
+
+fn toggle_enabled_inner(app: &AppHandle) -> bool {
+    let mut s = dock_game_settings(app.clone());
+    s.enabled = !s.enabled;
+    let on = s.enabled;
+    let _ = write_settings(app, &s);
+    on
+}
+
+#[tauri::command]
+pub fn dock_game_toggle(app: AppHandle) -> bool {
+    toggle_enabled_inner(&app)
+}
+
+/// 托盘菜单在 Rust 侧直接调用，省一次 invoke 往返。
+pub fn toggle_enabled(app: &AppHandle) -> bool {
+    toggle_enabled_inner(app)
 }
 
 unsafe fn exe_path(pid: u32) -> Option<String> {
@@ -141,4 +174,89 @@ pub fn init(app: &AppHandle) {
 /// 给看守循环读当前行为（'lower' / 'hide'）
 pub fn action() -> String {
     SETTINGS.lock().map(|s| s.action.clone()).unwrap_or_else(|_| "lower".into())
+}
+
+/// 启动「无边窗测试」窗口：脚本编进 exe，安装包里没有 scripts/ 目录。
+/// 写到 %TEMP% 再交给 powershell；窗口由脚本自己抢前台，供 check_once 判定。
+#[tauri::command]
+pub fn dock_game_test_window() -> Result<(), String> {
+    let script = include_str!("../../scripts/simulate-game.ps1");
+    let path = std::env::temp_dir().join("panedesk-simulate-game.ps1");
+    std::fs::write(&path, script).map_err(|e| format!("写入测试脚本失败：{e}"))?;
+    std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&path)
+        .spawn()
+        .map_err(|e| format!("启动测试窗口失败：{e}"))?;
+    crate::diagnostic::log("game-avoid", "test window launched");
+    Ok(())
+}
+
+/// 只读探针：cargo test --bin desk dump_foreground_game -- --nocapture
+/// 打印当前前台窗口的 pid / exe / 样式 / 矩形 / 是否判定为游戏，
+/// 用来验证 scripts/simulate-game.ps1 是否真的命中了自动判定。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dump_foreground_game() {
+        // 启动探针的终端会抢走前台；留 5 秒让你把焦点点回模拟窗口再采样。
+        println!("Click the simulator window within 5 seconds...");
+        std::thread::sleep(Duration::from_secs(5));
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                println!("no foreground window");
+                return;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+            let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+            let no_caption = (style & WS_CAPTION.0) == 0;
+            let mut r = RECT::default();
+            let got_rect = GetWindowRect(fg, &mut r).is_ok();
+            println!(
+                "hwnd={:?} pid={pid} self={} exe={:?} no_caption={no_caption} rect={got_rect:?} {:?}",
+                fg.0,
+                pid == std::process::id(),
+                exe_path(pid),
+                if got_rect {
+                    (r.left, r.top, r.right, r.bottom)
+                } else {
+                    (0, 0, 0, 0)
+                }
+            );
+            // 探针里没有 AppHandle，covers_monitor 拿不到显示器列表（真实运行时有）。
+            // 这里用 Win32 直接枚举屏幕矩形，判断窗口是否铺满主屏 95%。
+            #[link(name = "user32")]
+            extern "system" {
+                fn EnumDisplayMonitors(
+                    hdc: isize,
+                    clip: *const std::ffi::c_void,
+                    cb: Option<extern "system" fn(isize, isize, *mut RECT, isize) -> i32>,
+                    data: isize,
+                ) -> i32;
+            }
+            extern "system" fn mon_cb(_m: isize, _dc: isize, r: *mut RECT, data: isize) -> i32 {
+                let out = unsafe { &mut *(data as *mut RECT) };
+                if unsafe { (*r).right - (*r).left } > out.right - out.left {
+                    *out = unsafe { *r };
+                }
+                1
+            }
+            let mut primary = RECT::default();
+            unsafe { EnumDisplayMonitors(0, std::ptr::null(), Some(mon_cb), &mut primary as *mut _ as isize) };
+            let pw = primary.right - primary.left;
+            let ph = primary.bottom - primary.top;
+            let iw = r.right.min(primary.right) - r.left.max(primary.left);
+            let ih = r.bottom.min(primary.bottom) - r.top.max(primary.top);
+            let covers = pw > 0 && ph > 0 && iw >= pw * 95 / 100 && ih >= ph * 95 / 100;
+            println!(
+                "primary=({},{},{},{}) covers95={covers}",
+                primary.left, primary.top, primary.right, primary.bottom
+            );
+            println!("check_once={} (no AppHandle in probe, real app differs)", check_once());
+        }
+    }
 }

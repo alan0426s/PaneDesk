@@ -443,6 +443,17 @@ export const SETTINGS_INDEX: SettingEntry[
     page: 'settings',
     pageLabel: '设置',
     section: '配置备份',
+    title: '导出诊断日志',
+    subtitle: '任务栏闪烁 / Dock 点击打不开时导出排障日志',
+    keywords: [
+      'log', 'diagnostic', 'debug', 'taskbar', 'dock', '日志', '诊断', '排障',
+      '闪烁', '打不开', '任务栏', '启动',
+    ],
+  },
+  {
+    page: 'settings',
+    pageLabel: '设置',
+    section: '配置备份',
     title: '导入配置',
     subtitle: '从备份文件恢复全部设置',
     keywords: ['import', 'restore', '导入', '恢复', '备份', '还原'],
@@ -1211,13 +1222,38 @@ export const SETTINGS_INDEX: SettingEntry[
     keywords: ['add', 'tile', '添加', '拖入', '路径', '网站', 'url'],
   },
 
+  // ---------------- 游戏防遮挡 ----------------
   {
-    page: 'dock',
-    pageLabel: 'Dock 设置',
+    page: 'gameavoid',
+    pageLabel: '游戏防遮挡',
     section: '游戏防遮挡',
-    title: '游戏防遮挡',
-    subtitle: '全屏游戏时 Dock 自动降层或隐藏',
-    keywords: ['游戏', '全屏', '遮挡', '无边框', '置顶', '降层'],
+    title: '启用游戏防遮挡',
+    subtitle: '全屏 / 无边框游戏在前台时，Dock 与灵动岛自动降层或隐藏',
+    keywords: ['游戏', '全屏', '遮挡', '无边框', '置顶', '降层', 'game', 'avoid'],
+  },
+  {
+    page: 'gameavoid',
+    pageLabel: '游戏防遮挡',
+    section: '游戏防遮挡',
+    title: '让位方式',
+    subtitle: '临时降层或完全隐藏',
+    keywords: ['游戏', '降层', '隐藏', 'action', 'lower', 'hide'],
+  },
+  {
+    page: 'gameavoid',
+    pageLabel: '游戏防遮挡',
+    section: '游戏防遮挡',
+    title: '游戏程序',
+    subtitle: '手动指定不铺满屏的无边框游戏 exe',
+    keywords: ['游戏', 'exe', '名单', '程序', 'apps'],
+  },
+  {
+    page: 'gameavoid',
+    pageLabel: '游戏防遮挡',
+    section: '测试',
+    title: '无边窗测试',
+    subtitle: '拉起模拟全屏窗口，验证让位与恢复',
+    keywords: ['测试', '模拟', '无边窗', '全屏', 'test', 'simulate'],
   },
   // ---------------- 桌面格子 ----------------
   {

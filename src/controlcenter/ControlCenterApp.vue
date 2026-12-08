@@ -60,6 +60,7 @@ let unShown: (() => void) | undefined
 let unBlur: (() => void) | undefined
 let unClosed: (() => void) | undefined
 let unPad: (() => void) | undefined
+let unGameAvoid: (() => void) | undefined
 
 const volumeLabel = computed(() => (state.value.muted ? '已静音' : `${Math.round(state.value.volume)}%`))
 const wifiOn = computed(() => extra.value.wifiRadio === 'on')
@@ -264,6 +265,18 @@ async function toggleDockTop() {
   }
 }
 
+/* ---- 游戏防遮挡 ----
+ * 和设置页 / 灵动岛 / 托盘右键共用 dock-game.json；Rust 写完会广播，各入口同步。 */
+const gameAvoidOn = ref(false)
+
+async function loadGameAvoid() {
+  try { gameAvoidOn.value = await invoke<boolean>('dock_game_enabled') } catch { /* 预览环境 */ }
+}
+
+async function toggleGameAvoid() {
+  try { gameAvoidOn.value = await invoke<boolean>('dock_game_toggle') } catch (e) { flashError(String(e)) }
+}
+
 /** 顶部快捷操作：显示桌面（Win+D）、隐藏桌面图标（切换 DefView） */
 const iconsVisible = ref(true)
 
@@ -312,6 +325,7 @@ onMounted(async () => {
       void refresh()
       void refreshExtra()
       void loadDockTop()
+      void loadGameAvoid()
       if (tab.value === 'bt') void loadBt()
     })
     unBlur = await winListen('cc-blur', () => {
@@ -335,6 +349,12 @@ onMounted(async () => {
   void refresh()
   void loadIcons()
   void loadDockTop()
+  void loadGameAvoid()
+  try {
+    unGameAvoid = await winListen<boolean>('dock-game-settings-changed', (e) => {
+      gameAvoidOn.value = !!e.payload
+    })
+  } catch { /* 浏览器预览 */ }
   // 无线电状态要拉 PowerShell：生产环境只在窗口打开时拉；dev 预览先拉一次方便调样式
   if (import.meta.env.DEV) void refreshExtra()
   timer = window.setInterval(() => {
@@ -360,6 +380,7 @@ onUnmounted(() => {
   unBlur?.()
   unClosed?.()
   unPad?.()
+  unGameAvoid?.()
 })
 </script>
 
@@ -436,6 +457,27 @@ onUnmounted(() => {
             <i></i>
           </button>
           <span class="cc-dock-hint">拖拽模式下让 Dock 盖在其他窗口上（触底滑出模式天生置顶）</span>
+        </div>
+      </section>
+
+      <!-- 游戏防遮挡：命中游戏 / 无边框全屏窗口时 Dock 临时降层或隐藏 -->
+      <section class="cc-sec">
+        <div class="cc-sec-head">
+          <span class="cc-sec-name">游戏防遮挡</span>
+          <span class="cc-sec-val">{{ gameAvoidOn ? '已开启' : '已关闭' }}</span>
+        </div>
+        <div class="cc-dock-row">
+          <button
+            class="cc-switch"
+            :class="{ on: gameAvoidOn }"
+            type="button"
+            :aria-pressed="gameAvoidOn"
+            title="游戏 / 全屏无边框窗口在前台时让 Dock 让位"
+            @click="toggleGameAvoid"
+          >
+            <i></i>
+          </button>
+          <span class="cc-dock-hint">游戏或全屏无边框窗口在前台时，Dock 临时让位</span>
         </div>
       </section>
 

@@ -132,6 +132,7 @@ extern "system" {
 /// 已经最大化的窗口不会自己重新量尺寸（它们只在收到这条广播/再次最大化时才重排），
 /// 不广播的话用户会觉得「设了还是留一条」。
 fn broadcast_work_area_change() {
+    crate::diagnostic::log("taskbar", "broadcast WM_SETTINGCHANGE(SPI_SETWORKAREA)");
     let mut res: usize = 0;
     unsafe {
         SendMessageTimeoutW(
@@ -184,7 +185,32 @@ fn tray_windows() -> Vec<isize> {
 fn apply(hide: bool) {
     let list = tray_windows();
     if list.is_empty() {
+        crate::diagnostic::log_every(
+            "taskbar-empty",
+            std::time::Duration::from_secs(10),
+            "taskbar",
+            "poll skipped: no tray window found",
+        );
         return;
+    }
+    // 400ms 轮询只在「状态变化」时立即记详情；正常态每 5s 一条心跳，
+    // 既能看到 explorer 反复把任务栏亮出来，又不会把日志撑爆。
+    let probe = crate::diagnostic::due("taskbar-tick", std::time::Duration::from_secs(5));
+    if probe {
+        let states: Vec<String> = list
+            .iter()
+            .map(|h| {
+                format!(
+                    "0x{h:X}:state={}:vis={}",
+                    appbar_state(*h).unwrap_or(usize::MAX),
+                    unsafe { IsWindowVisible(*h) }
+                )
+            })
+            .collect();
+        crate::diagnostic::log(
+            "taskbar",
+            format!("poll hide={hide} trays=[{}]", states.join(" ")),
+        );
     }
     let mut changed = false;
     if hide {
@@ -192,15 +218,26 @@ fn apply(hide: bool) {
         if SAVED_STATE.load(Ordering::Relaxed) == usize::MAX {
             if let Some(st) = appbar_state(list[0]) {
                 SAVED_STATE.store(st, Ordering::Relaxed);
+                crate::diagnostic::log("taskbar", format!("saved original appbar state={st}"));
             }
         }
         for h in &list {
-            if appbar_state(*h).map(|st| st & ABS_AUTOHIDE == 0).unwrap_or(false) {
-                set_appbar_state(*h, ABS_AUTOHIDE);
-                changed = true;
+            if let Some(st) = appbar_state(*h) {
+                if st & ABS_AUTOHIDE == 0 {
+                    crate::diagnostic::log(
+                        "taskbar",
+                        format!("ABM_SETSTATE hwnd=0x{h:X} from={st} -> {ABS_AUTOHIDE}"),
+                    );
+                    set_appbar_state(*h, ABS_AUTOHIDE);
+                    changed = true;
+                }
             }
             unsafe {
                 if IsWindowVisible(*h) != 0 {
+                    crate::diagnostic::log(
+                        "taskbar",
+                        format!("ShowWindow(SW_HIDE) hwnd=0x{h:X}"),
+                    );
                     ShowWindow(*h, SW_HIDE);
                     changed = true;
                 }
@@ -214,6 +251,7 @@ fn apply(hide: bool) {
 
     // 恢复：先把 appbar 状态写回原样（工作区跟着还原），再亮出来
     let saved = SAVED_STATE.swap(usize::MAX, Ordering::Relaxed);
+    crate::diagnostic::log("taskbar", format!("restore appbar state={saved}"));
     for h in &list {
         if saved != usize::MAX {
             set_appbar_state(*h, saved);
@@ -221,6 +259,10 @@ fn apply(hide: bool) {
         }
         unsafe {
             if IsWindowVisible(*h) == 0 {
+                crate::diagnostic::log(
+                    "taskbar",
+                    format!("ShowWindow(SW_SHOW) hwnd=0x{h:X}"),
+                );
                 ShowWindow(*h, SW_SHOW);
                 changed = true;
             }
@@ -238,6 +280,7 @@ pub fn is_hidden() -> bool {
 
 /// 无条件恢复任务栏（退出、崩溃兜底路径都走这里）。
 pub fn restore() {
+    crate::diagnostic::log("taskbar", "exit restore");
     HIDDEN.store(false, Ordering::Relaxed);
     apply(false);
 }
@@ -246,6 +289,7 @@ pub fn restore() {
 pub fn init(app: &AppHandle) {
     let s = crate::config::load_app_settings(app);
     let hidden = s.hide_system_taskbar;
+    crate::diagnostic::log("taskbar", format!("init hide_system_taskbar={hidden}"));
     HIDDEN.store(hidden, Ordering::Relaxed);
     if hidden {
         apply(true);
@@ -265,6 +309,7 @@ pub fn set_hide_taskbar(app: AppHandle, hidden: bool) -> Result<(), String> {
     let mut s = crate::config::load_app_settings(&app);
     s.hide_system_taskbar = hidden;
     crate::config::save_app_settings(&app, &s)?;
+    crate::diagnostic::log("taskbar", format!("switch hide={hidden}"));
     HIDDEN.store(hidden, Ordering::Relaxed);
     apply(hidden);
     // Dock / 开始菜单 / 控制中心都按工作区摆位，任务栏一隐一显工作区的口径就变了，

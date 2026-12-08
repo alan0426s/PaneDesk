@@ -855,6 +855,12 @@ unsafe fn resolve_link(path: &str) -> Option<String> {
     prelease(persist);
     release(link);
     if out.is_empty() {
+        // AUMID 型快捷方式没有 Filesystem 目标，GetPath 拿不到 → 日志里要能看到，
+        // 这是「Dock 点了没反应、任务栏能开」的高频根因。
+        crate::diagnostic::log(
+            "dock",
+            format!("resolve-link path={path} -> none (no filesystem target)"),
+        );
         None
     } else {
         Some(out)

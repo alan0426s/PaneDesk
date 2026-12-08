@@ -701,7 +701,25 @@ fn mouse_down() -> bool {
 mod tests {
     #[test]
     fn dump_start_apps() {
-        let (apps, pins) = super::enumerate().expect("enumerate failed");
+        // enumerate 现在需要 AppHandle（argus 固定项要查本机 exe 路径）；
+        // 探针没有 Tauri 运行时，直接跑 PowerShell 枚举部分验证中文解码。
+        let raw = super::ps("Get-StartApps | ConvertTo-Json -Compress -Depth 3")
+            .expect("Get-StartApps failed");
+        let v: serde_json::Value =
+            serde_json::from_str(raw.trim()).expect("Get-StartApps JSON parse failed");
+        let list = v.as_array().cloned().unwrap_or_else(|| vec![v]);
+        let apps: Vec<super::StartApp> = list
+            .iter()
+            .filter_map(|x| {
+                let name = x.get("Name")?.as_str()?;
+                let id = x.get("AppID")?.as_str()?;
+                if name.is_empty() || id.is_empty() {
+                    return None;
+                }
+                Some(super::app_of(name, id))
+            })
+            .collect();
+        let pins: Vec<super::StartApp> = Vec::new();
         println!("apps={} pins={}", apps.len(), pins.len());
         let mut cn = 0;
         for a in &apps {

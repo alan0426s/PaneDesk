@@ -85,6 +85,8 @@ const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
 const WS_EX_NOACTIVATE: isize = 0x0800_0000;
 const WS_EX_TOPMOST: isize = 0x0000_0008;
 const HWND_TOPMOST: isize = -1;
+/// HWND_NOTOPMOST：SetWindowPos 用它时会清掉 WS_EX_TOPMOST，把窗口移出置顶带
+const HWND_NOTOPMOST: isize = -2;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
@@ -675,6 +677,34 @@ pub fn ensure_topmost(hwnd: isize) -> bool {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
         GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0
+    }
+}
+
+/// 把窗口从置顶带降到普通顶层带（清掉 `WS_EX_TOPMOST`）。
+/// 游戏防遮挡的 lower 动作：游戏（普通层铺满屏）就能盖住原本置顶的岛/Dock。
+/// 幂等：没有 topmost 位时不做任何事，避免 16ms 看守循环反复 SetWindowPos。
+pub fn demote_from_topmost(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe {
+        if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST == 0 {
+            return false;
+        }
+        // 有 owner 时 SetWindowPos 的 z 序参数会被忽略，先清掉（岛本来没有 owner，保险）
+        if GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != 0 {
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+        }
+        SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST == 0
     }
 }
 

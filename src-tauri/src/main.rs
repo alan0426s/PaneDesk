@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod diagnostic;
 mod tidy;
 mod alarm;
 mod converter;
@@ -187,11 +188,21 @@ fn main() {
             }
         })
         .setup(|app| {
-            // 托盘菜单：打开设置 + 退出；左键单击不弹菜单，双击也是打开设置
+            // 托盘菜单：打开设置 + 游戏防遮挡开关 + 退出；左键单击不弹菜单，双击也是打开设置
             let open_settings_item =
                 MenuItem::with_id(app, "settings-open", "打开设置", true, None::<&str>)?;
+            let game_on = dock_game::dock_game_enabled(app.handle().clone());
+            let game_avoid_item = MenuItem::with_id(
+                app,
+                "game-avoid",
+                game_avoid_label(game_on),
+                true,
+                None::<&str>,
+            )?;
+            // 点击后要就地改文案，下一次右键才是反向操作；MenuItem 是 Clone。
+            let game_avoid_for_event = game_avoid_item.clone();
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_settings_item, &quit])?;
+            let menu = Menu::with_items(app, &[&open_settings_item, &game_avoid_item, &quit])?;
 
             // 托盘用独立图标：默认窗口图标是「浅底 app 图标」，压深色任务栏会看不见。
             // tray-32.rgba 是 primary 变体（暖白 D + 金胶囊）裁到标体的裸 RGBA，
@@ -203,13 +214,17 @@ fn main() {
             );
             TrayIconBuilder::new()
                 .icon(tray_icon)
-                .tooltip("PaneDesk · 双击打开设置 · 右键退出")
+                .tooltip("PaneDesk · 双击打开设置 · 右键菜单")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| {
+                .on_menu_event(move |app, event| {
                     match event.id().as_ref() {
                         "quit" => app.exit(0),
                         "settings-open" => open_settings(app),
+                        "game-avoid" => {
+                            let on = dock_game::toggle_enabled(app);
+                            let _ = game_avoid_for_event.set_text(game_avoid_label(on));
+                        }
                         _ => {}
                     }
                 })
@@ -237,6 +252,8 @@ fn main() {
             // 旧版「隐藏桌面图标」会把 SHELLDLL_DefView 藏起来导致整屏变黑，
             // 启动时先无条件把它恢复可见（显示是安全操作），再建各个挂件窗口
             sys::ensure_desktop_icon_view_visible();
+            // 诊断日志必须早于任务栏 / Dock 初始化，否则启动阶段的事件会漏掉
+            diagnostic::init(app.handle());
             alarm::init(app.handle());
             focus_water::init(app.handle());
             quota::init(app.handle());
@@ -406,6 +423,11 @@ fn main() {
             dockmenu::dock_menu_hide,
             dockmenu::dock_menu_data,
             dockmenu::dock_menu_action,
+            dock_game::dock_game_settings,
+            dock_game::dock_set_game_settings,
+            dock_game::dock_game_enabled,
+            dock_game::dock_game_toggle,
+            dock_game::dock_game_test_window,
             commands::open_url,
             commands::list_browsers,
             commands::toggle_desktop_icons,
@@ -454,6 +476,8 @@ fn main() {
             commands::reset_all_configs,
             commands::export_configs,
             commands::export_configs_dialog,
+            diagnostic::export_diagnostic_log,
+            diagnostic::log_event,
             commands::import_configs,
             commands::load_app_settings,
             commands::set_theme,
@@ -704,6 +728,11 @@ fn show_main_unless_autostart(app: &tauri::AppHandle) {
     }
 }
 
+/// 托盘里这枚开关的文案随当前状态翻转：开了就显示「关闭…」，没开就显示「开启…」。
+fn game_avoid_label(on: bool) -> &'static str {
+    if on { "关闭游戏防遮挡" } else { "开启游戏防遮挡" }
+}
+
 fn open_settings(app: &tauri::AppHandle) {
     // 托盘菜单点进来时前台是 explorer，直接 set_focus 会被前台锁吃掉；
     // focus_main_window 里做的是「收覆盖层 + 还原最小化 + 强抢前台」。
@@ -950,6 +979,8 @@ fn spawn_dock_keeper(app: &tauri::AppHandle, label: String, monitor_idx: usize) 
         // 避免每 80ms 重发 SetWindowPos 闪烁。
         // 之所以不是只记 edge：拖拽模式新增了「Dock 置顶」开关，开/关也要换一套层级。
         let mut last_layer: Option<(bool, bool)> = None;
+        // 游戏防遮挡状态翻转：只在变化时记日志，避免 80ms 刷屏
+        let mut last_game_active = false;
         // 触底滑出的上一次「该显示」状态，避免每 80ms 反复发事件
         let mut last_should: Option<bool> = None;
         // 触底滑出：鼠标离开 Dock 范围的起始时刻（收起延迟计时，见 edge 分支）
@@ -994,6 +1025,13 @@ fn spawn_dock_keeper(app: &tauri::AppHandle, label: String, monitor_idx: usize) 
             // 用 effective_top 参与层级切换与保活，但**不改 want_top**——edge 模式
             // 的触底滑出判定还要用它，游戏退出后 layer 变化会自动触发恢复置顶。
             let game_active = crate::dock_game::GAME_ACTIVE.load(Ordering::Relaxed);
+            if game_active != last_game_active {
+                last_game_active = game_active;
+                crate::diagnostic::log(
+                    "dock",
+                    format!("game avoid active={game_active} label={label}"),
+                );
+            }
             let game_hide = game_active && crate::dock_game::action() == "hide";
             let effective_top = want_top && !game_active;
             let layer = (edge, effective_top);

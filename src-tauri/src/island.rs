@@ -279,11 +279,56 @@ fn start_watch(app: AppHandle) {
     std::thread::spawn(move || {
         let mut ignoring = true;
         let mut outside_since: Option<Instant> = None;
+        let mut game_avoid_active = false;
         loop {
             std::thread::sleep(Duration::from_millis(16));
             let Some(win) = app.get_webview_window(LABEL) else {
                 return;
             };
+
+            // 游戏防遮挡：和 Dock 共用 dock_game.json / GAME_ACTIVE（100ms 检测线程）。
+            // 必须放在 is_visible 检查之前 —— hide 动作用 tao hide() 真藏窗，
+            // 放后面就再也检测不到「游戏退出」那次翻转，岛永远回不来。
+            let game_hit = crate::dock_game::GAME_ACTIVE.load(Ordering::Relaxed);
+            if game_hit != game_avoid_active {
+                game_avoid_active = game_hit;
+                if let Ok(h) = win.hwnd() {
+                    let raw = h.0 as isize;
+                    let action = crate::dock_game::action();
+                    if game_hit {
+                        crate::diagnostic::log(
+                            "island",
+                            format!("game avoid enter action={action}"),
+                        );
+                        if action == "hide" {
+                            // 完全隐藏：走 tao hide()，不用裸 ShowWindow（显隐缓存会不一致）
+                            let _ = win.hide();
+                        } else {
+                            // lower：降出置顶带，让普通层的全屏游戏盖住岛。
+                            // 无边框游戏就是普通顶层窗，只要岛不在置顶带就遮得住。
+                            crate::sys::demote_from_topmost(raw);
+                        }
+                    } else {
+                        crate::diagnostic::log("island", "game avoid leave");
+                        if matches!(win.is_visible(), Ok(false)) {
+                            // 裸 ShowWindow 恢复可见性并同步 tao 缓存：tao 的 show()
+                            // 带激活语义，会把焦点从刚退出的游戏那边抢过来。
+                            let _ = win.show();
+                            crate::sys::show_window_noactivate(raw);
+                        }
+                        crate::sys::ensure_tool_window(raw);
+                        // 降层期间可能被别的普通窗压住，退出时无条件重抬一次
+                        crate::sys::raise_topmost(raw);
+                        crate::sys::ensure_topmost(raw);
+                    }
+                }
+            }
+            // 游戏期间跳过置顶保活与全部鼠标逻辑：
+            // 否则 16ms 后的 ensure_topmost 会把刚降层的岛又拉回置顶，等于没避让。
+            if game_avoid_active {
+                continue;
+            }
+
             if !matches!(win.is_visible(), Ok(true)) {
                 continue;
             }

@@ -22,37 +22,6 @@ import ValueSlider from '@/components/settings/ValueSlider.vue'
 
 const { message } = AntApp.useApp()
 
-/** 游戏防遮挡：独立配置（dock-game.json），不改 DockConfig */
-interface GameAvoidCfg { enabled: boolean; action: string; apps: string[] }
-const gameCfg = ref<GameAvoidCfg>({ enabled: false, action: 'lower', apps: [] })
-const gameAppInput = ref('')
-const gameActive = ref(false)
-
-async function loadGameCfg() {
-  try {
-    gameCfg.value = await invoke<GameAvoidCfg>('dock_game_settings')
-  } catch { /* 非 Tauri */ }
-  try {
-    const u = await winListen<boolean>('dock-game-changed', (e) => { gameActive.value = e.payload })
-    onUnmounted(() => u())
-  } catch { /* 非 Tauri */ }
-}
-async function saveGameCfg() {
-  try { await invoke('dock_set_game_settings', { settings: gameCfg.value }) }
-  catch (e) { message.error(String(e)) }
-}
-function addGameApp() {
-  const v = gameAppInput.value.trim()
-  if (!v || gameCfg.value.apps.includes(v)) return
-  gameCfg.value.apps.push(v)
-  gameAppInput.value = ''
-  void saveGameCfg()
-}
-function removeGameApp(i: number) {
-  gameCfg.value.apps.splice(i, 1)
-  void saveGameCfg()
-}
-
 /** 只是「不能删」的旧内置磁贴（不参与顺序调整 / 隐藏） */
 const UNDELETABLE_LEGACY = ['thispc', 'desktopicons']
 
@@ -260,7 +229,6 @@ async function load() {
     styleDraft.value = { ...DEFAULT_DOCK_CONFIG.settings, ...config.value.settings }
     bottomDraft.value = config.value.settings.bottomOffset ?? 12
     delayDraft.value = config.value.settings.edgeHideDelayMs ?? 500
-    await loadGameCfg()
   } finally {
     loading.value = false
   }
@@ -534,36 +502,6 @@ function removeTile(i: number) {
       </SettingsSection>
 
       <SettingsSection
-        title="游戏防遮挡"
-        desc="打全屏/无边框游戏时自动让 Dock 临时降层，避免遮住游戏画面。自动识别铺满屏幕的无标题栏窗口，也可手动指定游戏 exe。退出游戏后自动恢复置顶。"
-        anchor="游戏防遮挡"
-      >
-        <SettingsRow title="启用游戏防遮挡" :subtitle="gameActive ? '当前检测到游戏窗口，Dock 已让位' : '检测到全屏游戏时自动让位'">
-          <a-tag :color="gameActive ? 'processing' : 'default'">{{ gameActive ? '游戏中' : '未检测到' }}</a-tag>
-          <a-switch v-model:checked="gameCfg.enabled" @change="saveGameCfg" />
-        </SettingsRow>
-        <SettingsRow title="让位方式" subtitle="临时降层 = Dock 沉到窗口下层（仍可触底滑出）；完全隐藏 = 游戏期间不显示 Dock">
-          <a-radio-group v-model:value="gameCfg.action" button-style="solid" size="small" @change="saveGameCfg">
-            <a-radio-button value="lower">临时降层</a-radio-button>
-            <a-radio-button value="hide">完全隐藏</a-radio-button>
-          </a-radio-group>
-        </SettingsRow>
-        <SettingsRow title="游戏程序" subtitle="窗口化无边框游戏不铺满屏幕时，在这里手动加它的 exe 文件名（如 game.exe）">
-          <div class="game-apps">
-            <a-input v-model:value="gameAppInput" placeholder="例：game.exe" style="width: 160px" @press-enter="addGameApp" />
-            <a-button size="small" @click="addGameApp">添加</a-button>
-          </div>
-        </SettingsRow>
-        <div v-if="gameCfg.apps.length" class="game-app-list">
-          <div v-for="(a, i) in gameCfg.apps" :key="a" class="game-app-item">
-            <span>{{ a }}</span>
-            <a-button size="small" danger @click="removeGameApp(i)">移除</a-button>
-          </div>
-        </div>
-      </SettingsSection>
-
-
-      <SettingsSection
         title="主题"
         desc="切换 Dock 面板的玻璃材质。液态玻璃照抄 atrium-desktop 的 Liquid 预设视觉参数（CSS 近似，不扭曲下方窗口内容）。实时生效并自动保存。"
         anchor="主题"
@@ -820,12 +758,6 @@ function removeTile(i: number) {
 </template>
 
 <style scoped>
-.game-apps { display: flex; gap: 6px; align-items: center; }
-.game-app-list { display: flex; flex-direction: column; gap: 4px; padding: 6px 0 12px; }
-.game-app-item { display: flex; align-items: center; justify-content: space-between; padding: 5px 10px; border-radius: 8px; background: rgba(128,128,128,.07); font-size: 12px; }
-.game-apps { display: flex; gap: 6px; align-items: center; }
-.game-app-list { display: flex; flex-direction: column; gap: 4px; padding: 6px 0 12px; }
-.game-app-item { display: flex; align-items: center; justify-content: space-between; padding: 5px 10px; border-radius: 8px; background: rgba(128,128,128,.07); font-size: 12px; }
 .mode-off {
   min-width: 46px;
   text-align: right;

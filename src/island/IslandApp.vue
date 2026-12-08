@@ -87,6 +87,15 @@ const ready = ref(false)
 const expanded = ref(false)
 /** 自动避让：被名单应用遮住时收成贴边细线（岛仔逻辑，临时态不写回设置） */
 const avoiding = ref(false)
+
+/** 游戏防遮挡：与设置页 / 控制中心 / 托盘右键共用 dock-game.json */
+const gameAvoidOn = ref(false)
+async function loadGameAvoid() {
+  try { gameAvoidOn.value = await invoke<boolean>('dock_game_enabled') } catch { /* 预览环境 */ }
+}
+async function toggleGameAvoid() {
+  try { gameAvoidOn.value = await invoke<boolean>('dock_game_toggle') } catch { /* 忽略 */ }
+}
 const page = ref<'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' | 'focus' | 'water' | 'alarm'>('todo')
 
 /** 「更多」二级面板：左侧菜单 + 右侧内容。点顶部其它 tab 会退出更多面板。 */
@@ -1340,6 +1349,7 @@ onMounted(async () => {
     loadSysmon(),
     loadMemos(),
     loadFocusWater(),
+    loadGameAvoid(),
     loadWeatherRegions().then(() => loadWeather()),
   ])
   try {
@@ -1409,6 +1419,9 @@ onMounted(async () => {
   try {
     unlisteners.push(await winListen<FocusWaterState>('focus-water-state', (e) => {
       if (e.payload) { fw.value = e.payload; focusLeft.value = Math.ceil(e.payload.pomo.remaining) }
+    }))
+    unlisteners.push(await winListen<boolean>('dock-game-settings-changed', (e) => {
+      gameAvoidOn.value = !!e.payload
     }))
     unlisteners.push(await winListen<string>('water-due', (e) => {
       // 喝水提醒停留久一点（12s），普通通知仍 4.5s
@@ -1598,6 +1611,15 @@ onUnmounted(() => {
             <button type="button" :class="{ on: page === 'alarm' }" @click="openMore('alarm')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8.6" r="4.6"/><path d="M8 6.2v2.6l1.8 1.1M4.4 2.2L2.6 3.8M11.6 2.2l1.8 1.6"/></svg>
               闹钟<i v-if="moreDot('alarm')" />
+            </button>
+            <button
+              type="button"
+              :class="{ on: gameAvoidOn }"
+              title="游戏防遮挡：游戏 / 全屏无边框窗口在前台时让 Dock 让位"
+              @click="toggleGameAvoid"
+            >
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.6" y="4.4" width="12.8" height="7.2" rx="1.8"/><path d="M4.4 7.2h2M5.4 6.2v2M10 7.4h1.8M10.9 6.5v1.8"/></svg>
+              防遮挡<i v-if="gameAvoidOn" />
             </button>
           </nav>
           <div class="page-wrap" :key="page" :class="{ 'more-content': moreOpen }">

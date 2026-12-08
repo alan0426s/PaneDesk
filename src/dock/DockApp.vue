@@ -27,6 +27,16 @@ import {
 
 const VERTICAL_PADDING = 4
 
+/** 诊断日志：写 Rust 侧环形缓冲 + diagnostic.log；非 Tauri 环境静默忽略 */
+function diag(message: string, tag = 'dock') {
+  void invoke('log_event', { tag, message }).catch(() => {})
+}
+function diagTile(t: Tile, action: string) {
+  const name = 'name' in t ? t.name : ''
+  const target = 'target' in t ? t.target : ''
+  diag(`${action} kind=${t.kind} name=${name} target=${target}`)
+}
+
 const config = ref<DockConfig>(structuredClone(DEFAULT_DOCK_CONFIG))
 
 /**
@@ -469,6 +479,7 @@ async function resolveTileLinks() {
     const map: Record<string, string> = {}
     targets.forEach((target, i) => {
       const exe = resolved[i]
+      diag(`resolve target=${target} -> ${exe ?? 'none'}`)
       if (exe) map[target] = exe
     })
     exeByTarget.value = map
@@ -723,7 +734,17 @@ async function onTileClick(i: number, e?: MouseEvent) {
   }
   // 应用正在运行：点一下 = 切换（前台→最小化，后台→提到前台）
   const group = runningGroupOf(t)
+  diagTile(t, `click action=${group ? 'toggle-running' : 'launch'}`)
   if (group) {
+    // 命中运行分组就永远不会走启动命令 —— 「HwMirror 点 Dock 没反应」的头号嫌疑
+    // 同时记下是「精确路径命中」还是「仅按 exe 文件名命中」，后者容易误吞后台进程。
+    const exe = exeForTile(t)
+    const exact = !!runningGroups.value.find(
+      (g) => g.path && g.path.toLowerCase() === exe,
+    )
+    diag(
+      `click runningKey=${group.key} windows=${group.windows.length} match=${exact ? 'exact' : 'stem'}`,
+    )
     await toggleGroup(group)
     return
   }
@@ -753,6 +774,7 @@ async function toggleGroup(group: RunningGroup, minimizeIfForeground = true) {
 async function openTile(i: number) {
   const t = tiles.value[i]
   if (!t) return
+  diagTile(t, 'open')
   try {
     if (t.kind === 'start') {
       // 右键菜单的「打开」没有指针事件，用几何槽位反推磁贴中心
@@ -790,6 +812,7 @@ async function openTile(i: number) {
       await invoke('open_target', { target: t.target })
     }
   } catch (e) {
+    diag(`open failed kind=${t.kind} error=${String(e)}`)
     console.error('dock action failed', e)
   }
 }
@@ -798,6 +821,7 @@ async function openTile(i: number) {
 async function openTileFromMenu(i: number) {
   const t = tiles.value[i]
   if (!t) return
+  diagTile(t, 'menu-open')
   const group = runningGroupOf(t)
   if (group) {
     const target =

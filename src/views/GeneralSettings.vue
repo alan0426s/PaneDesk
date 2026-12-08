@@ -238,6 +238,18 @@ async function onExport() {
   }
 }
 
+/** 诊断日志：任务栏隐藏轮询 / Dock 启动分支都在这里留痕，出问题导出回传即可 */
+async function onExportDiagnostic() {
+  try {
+    const saved = await invoke<string | null>('export_diagnostic_log')
+    if (saved) {
+      message.success(`诊断日志已导出：${saved}`)
+    }
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
 /** 一键恢复默认配置：弹窗二次确认 → 备份当前配置到 .bak 目录 → 清空所有配置 */
 function onResetAll() {
   Modal.confirm({
@@ -531,6 +543,13 @@ onUnmounted(() => {
     >
       <SettingsRow title="导出配置" subtitle="点击后选择保存位置（原生另存为对话框），建议定期保存一份">
         <a-button type="primary" @click="onExport">导出备份</a-button>
+      </SettingsRow>
+      <SettingsRow
+        title="导出诊断日志"
+        subtitle="自动记录任务栏隐藏时的状态变化，以及 Dock 磁贴点击 / ShellExecute 返回码；闪烁或点击打不开时导出此文件回传"
+      >
+        <template #lead><span class="g-lead">📋</span></template>
+        <a-button @click="onExportDiagnostic">导出日志</a-button>
       </SettingsRow>
       <SettingsRow
         title="导入配置"

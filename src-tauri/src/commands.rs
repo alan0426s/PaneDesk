@@ -440,6 +440,15 @@ fn shell_open(target: &str, workdir: Option<&str>) -> Result<(), String> {
             1, // SW_SHOWNORMAL
         )
     };
+    // 诊断：这是 Dock 点击后真正决定「能不能打开」的一步，返回码必须留痕。
+    // rc <= 32 是 ShellExecute 的错误码（2=找不到文件，5=拒绝访问…）。
+    crate::diagnostic::log(
+        "shell",
+        format!(
+            "ShellExecuteW target={target} workdir={} rc={rc}",
+            workdir.unwrap_or("<inherit>")
+        ),
+    );
     if rc > 32 {
         Ok(())
     } else {
@@ -449,6 +458,7 @@ fn shell_open(target: &str, workdir: Option<&str>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn open_target(target: String) -> Result<(), String> {
+    crate::diagnostic::log("dock", format!("open_target target={target}"));
     // 工作目录取目标所在文件夹：exe / 快捷方式 / 文档都按自己目录起更稳
     let workdir = std::path::Path::new(&target)
         .parent()

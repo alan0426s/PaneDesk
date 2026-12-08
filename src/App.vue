@@ -30,6 +30,7 @@ import CursorSettings from './views/CursorSettings.vue'
 import Onboarding from './views/Onboarding.vue'
 import DownloadCenter from './views/DownloadCenter.vue'
 import NetworkSettings from './views/NetworkSettings.vue'
+import GameAvoidSettings from './views/GameAvoidSettings.vue'
 
 const selected = ref(['dock'])
 const query = ref('')
@@ -46,6 +47,7 @@ const navItems = [
   { key: 'widgets', label: '桌面小组件', icon: 'widgets' },
   { key: 'island', label: '灵动岛', icon: 'island' },
   { key: 'dock', label: 'Dock 设置', icon: 'dock' },
+  { key: 'gameavoid', label: '游戏防遮挡', icon: 'gameavoid' },
   { key: 'launcher', label: '桌面整理', icon: 'launcher' },
   { key: 'cursor', label: '鼠标指针', icon: 'cursor' },
   { key: 'tidy', label: '一键整理', icon: 'tidy' },
@@ -126,6 +128,7 @@ const pageMap: Record<string, Component> = {
   incentive: WidgetSettings,
   island: IslandSettings,
   dock: DockSettings,
+  gameavoid: GameAvoidSettings,
   launcher: LauncherSettings,
   cursor: CursorSettings,
   tidy: TidySettings,
