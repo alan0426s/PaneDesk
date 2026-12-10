@@ -591,6 +591,17 @@ pub fn island_open_settings(app: AppHandle) {
     set_mode(&app, Mode::Collapsed);
 }
 
+/// 岛内饮水页「设置」：直达「提醒 → 饮水提醒」，不要再落到灵动岛设置页。
+#[tauri::command]
+pub fn island_open_water_settings(app: AppHandle) {
+    crate::commands::focus_main_window(&app);
+    let _ = app.emit(
+        "app-open-settings",
+        serde_json::json!({ "page": "reminder", "anchor": "饮水提醒" }),
+    );
+    set_mode(&app, Mode::Collapsed);
+}
+
 /// 岛内「翻译」：把剪贴板文本填进翻译窗口（没有文本就只打开窗口）
 #[tauri::command]
 pub fn island_translate(app: AppHandle) {

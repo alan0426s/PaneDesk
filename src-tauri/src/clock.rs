@@ -133,17 +133,16 @@ fn trim_temp(s: Option<String>) -> Option<String> {
     }
 }
 
-/// 统一天气入口：设置页城市列表来自 nmc.cn（站号如郑州 YVItN），旧版存的是
-/// weather.com.cn 的 9 位数字码（郑州 101180101）。两套编码互不兼容 —— 之前
-/// 拿 YVItN 去 d1.weather.com.cn 请求只会 302，天气永远刷新不出来。
-/// 现在优先走 nmc（和城市选择器同源），9 位数字老配置再回退老接口。
+/// 统一天气入口：城市码是 weather.com.cn 的 9 位数字码（郑州 101180101），
+/// 与小米 locationKey（`weathercn:<9位码>`）同源。统一走 weather 模块的小米接口。
 fn fetch_weather(_app: &AppHandle, code: &str, name: &str) -> Option<String> {
     if code.is_empty() {
         return None;
     }
-    // 和灵动岛完全同源：走 weather 模块的缓存接口（同一份 nmc 数据、同一份缓存/
-    // 失败兜底）。fresh=true 强制重新取，取不到时 forecast_cached 会回退旧值。
-    if let Ok(now) = crate::weather::forecast_cached(code, true) {
+    // 按城市名查一次坐标（小米天气必需），查不到由 weather 模块用北京兜底。
+    let (lat, lng) = crate::weather::city_coords(name).unwrap_or((0.0, 0.0));
+    // 和灵动岛完全同源：走 weather 模块的小米缓存接口（含失败兜底）。
+    if let Ok(now) = crate::weather::forecast_cached_at(code, name, lat, lng, true) {
         let mut parts: Vec<String> = Vec::new();
         let has_text = !now.text.trim().is_empty();
         let city = if now.city.trim().is_empty() { name } else { &now.city };
@@ -174,64 +173,7 @@ fn fetch_weather(_app: &AppHandle, code: &str, name: &str) -> Option<String> {
             return Some(parts.join("  "));
         }
     }
-    // 老配置：weather.com.cn 9 位数字码
-    if code.len() == 9 && code.bytes().all(|b| b.is_ascii_digit()) {
-        let mut builder = reqwest::blocking::Client::builder();
-        builder = builder.timeout(std::time::Duration::from_secs(8));
-        let Ok(client) = builder.build() else { return None };
-        return fetch_weather_com(&client, code, name);
-    }
     None
-}
-
-/// 老接口（weather.com.cn）：实时（sk_2d）+ 预报（dingzhi）合并成一行
-fn fetch_weather_com(client: &reqwest::blocking::Client, code: &str, name: &str) -> Option<String> {
-    let rt = http_get(client, &format!("http://d1.weather.com.cn/sk_2d/{code}.html")).unwrap_or_default();
-    let fc = http_get(client, &format!("http://d1.weather.com.cn/dingzhi/{code}.html")).unwrap_or_default();
-
-    let city = jget(&rt, "cityname")
-        .or_else(|| jget(&fc, "cityname"))
-        .unwrap_or_else(|| name.to_string());
-    let weather = jget(&fc, "weather");
-    let temp = trim_temp(jget(&rt, "temp"));
-    let high = trim_temp(jget(&fc, "temp"));
-    let low = trim_temp(jget(&fc, "tempn"));
-    let mut wind = format!(
-        "{}{}",
-        jget(&rt, "WD").unwrap_or_default(),
-        jget(&rt, "WS").unwrap_or_default()
-    );
-    if wind.is_empty() {
-        wind = format!(
-            "{}{}",
-            jget(&fc, "wd").unwrap_or_default(),
-            jget(&fc, "ws").unwrap_or_default()
-        );
-    }
-    let humidity = jget(&rt, "SD");
-
-    if weather.is_none() && temp.is_none() {
-        return None;
-    }
-
-    let mut parts: Vec<String> = Vec::new();
-    parts.push(city);
-    if let Some(w) = weather.filter(|v| !v.is_empty()) {
-        parts.push(w);
-    }
-    if let Some(t) = temp {
-        parts.push(format!("{t}℃"));
-    }
-    if let (Some(h), Some(l)) = (high, low) {
-        parts.push(format!("{h}~{l}℃"));
-    }
-    if !wind.is_empty() {
-        parts.push(wind);
-    }
-    if let Some(h) = humidity.filter(|v| !v.is_empty()) {
-        parts.push(format!("湿度{h}"));
-    }
-    Some(parts.join("  "))
 }
 
 fn refresh_weather(app: &AppHandle) {
@@ -395,21 +337,6 @@ const MAJOR_CITIES: &[(&str, &str)] = &[
     ("澳门", "101330101"),
     ("台北", "101340101"),
 ];
-
-/// 城市匹配（本地表，空查询返回全部）：返回最多 20 条
-#[tauri::command]
-pub fn weather_search(query: String) -> Vec<CityHit> {
-    let q = query.trim();
-    MAJOR_CITIES
-        .iter()
-        .filter(|(name, _)| q.is_empty() || name.contains(q))
-        .take(20)
-        .map(|(name, code)| CityHit {
-            code: (*code).to_string(),
-            name: (*name).to_string(),
-        })
-        .collect()
-}
 
 #[tauri::command]
 pub fn set_clock_city(app: AppHandle, name: String, code: String) {

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
- * 设置项行卡片。对应 DeskBox 设置页的每一行：
- * 左侧（可选）图标 + 标题 + 说明，右侧是控件。
+ * 设置项行（参考稿的 .row）：左侧标题 + 说明，右侧控件；
+ * 行之间用一条细分隔线，不再每行独立成卡（卡片由 SettingsSection 提供）。
+ * 表单类页面把 a-input / a-select 直接塞进默认插槽即可。
  */
 defineProps<{
   title: string
@@ -28,23 +29,14 @@ defineProps<{
 .srow {
   display: flex;
   align-items: center;
-  gap: 14px;
-  min-height: 56px;
-  padding: 10px 16px;
-  border-radius: var(--r-row);
-  /* 行卡片贴在已模糊的面板之上，自身不再叠 backdrop-filter ——
-     设置页动辄几十行，每行一层实时模糊会让滚动/切页明显掉帧。 */
-  background: var(--bg-row);
-  border: 1px solid var(--line);
-  box-shadow: var(--glass-hi);
-  transition:
-    background 0.14s,
-    border-color 0.14s;
+  gap: 16px;
+  min-height: 54px;
+  padding: 13px 0;
+  border-top: 1px solid var(--row-line);
 }
-
-.srow:hover {
-  background: var(--bg-row-hover);
-  border-color: var(--line-strong);
+/* 第一行不画线，紧贴卡片头 */
+.srow:first-child {
+  border-top: 0;
 }
 
 .srow-lead {
@@ -53,8 +45,10 @@ defineProps<{
   height: 34px;
   display: grid;
   place-items: center;
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
+  background: var(--tile-bg);
+  color: var(--tile-ink);
 }
 
 .srow-text {
@@ -63,15 +57,16 @@ defineProps<{
 }
 
 .srow-title {
-  font-size: 13.5px;
+  font-size: 13px;
+  font-weight: 560;
   color: var(--fg);
   line-height: 1.45;
 }
 
 .srow-sub {
-  margin-top: 1px;
-  font-size: 12px;
-  color: var(--fg-2);
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--fg-3);
   line-height: 1.45;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -82,6 +77,6 @@ defineProps<{
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 </style>

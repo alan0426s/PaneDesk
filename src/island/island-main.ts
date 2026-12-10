@@ -1,8 +1,6 @@
 import { createApp } from 'vue'
 import Antd from 'ant-design-vue'
 import 'ant-design-vue/dist/reset.css'
-import Antd from 'ant-design-vue'
-import 'ant-design-vue/dist/reset.css'
 import IslandApp from './IslandApp.vue'
 import '@/components/glass-dark.css'
 import './island.css'

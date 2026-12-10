@@ -1,0 +1,32 @@
+/* 全局无障碍基线（UI/UX Pro Max P0 门禁）
+ * 由 glass-dark.css（18 个窗口入口共用）与 style.css（设置窗）引入。
+ * 只做兜底：组件已有更具体的 :focus 样式时以组件为准。
+ */
+
+/* UX-005：每个可聚焦元素都要有可见焦点指示。
+ * 只针对键盘导航（:focus-visible），鼠标点击不冒焦点圈。
+ * outline 不参与布局，也不与玻璃面板的 box-shadow 打架。
+ * 注意不用 :where()（优先级 0 会被组件样式盖掉），用普通元素选择器。 */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  /* 设置窗用 --accent，挂件用 --dlg-accent，最后才是兜底 */
+  outline: 2px solid var(--accent, var(--dlg-accent, #55a7eb));
+  outline-offset: 2px;
+}
+
+/* UX-008 / 动效 P0 UX-062 / P1 UX-064：尊重系统「减少动态效果」。
+ * 收掉过渡与循环动画，避免闪烁与位移；保留静态布局与颜色状态。 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

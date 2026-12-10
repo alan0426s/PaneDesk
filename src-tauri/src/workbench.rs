@@ -68,6 +68,10 @@ pub struct WorkbenchTodo {
     /// 最近一次完成日 `YYYY-MM-DD`（重复待办靠它实现跨天自动重置）
     #[serde(default)]
     pub done_on: String,
+    /// 已完成的日期集合 `YYYY-MM-DD`。重复待办每天独立勾选，
+    /// 周视图按列日期判断完成态，互不联动；一次性待办仍用 `done` 布尔。
+    #[serde(default)]
+    pub done_dates: Vec<String>,
     /// 一次性待办是否已提醒过
     #[serde(default)]
     pub reminded: bool,
@@ -87,6 +91,7 @@ impl WorkbenchTodo {
             due,
             repeat,
             done_on: String::new(),
+            done_dates: Vec::new(),
             reminded: false,
             reminded_on: String::new(),
         }
@@ -102,14 +107,21 @@ impl WorkbenchTodo {
         }
     }
 
-    /// 今天是否算完成（岛仔 model.rs::done_for）：一次性看 done 布尔；
-    /// 重复看 done_on 是否等于今天（次日自然变未完成 = 自动重置）。
-    pub fn done_for(&self, today: &str) -> bool {
+    /// 指定日期是否算完成：一次性看 done 布尔；重复看 done_dates 是否含该日。
+    /// 兼容旧数据：done_dates 为空时回退到 done_on==date。
+    pub fn done_on_date(&self, date: &str) -> bool {
         if self.repeat == 0 {
             self.done
+        } else if self.done_dates.is_empty() {
+            self.done_on == date
         } else {
-            self.done_on == today
+            self.done_dates.iter().any(|d| d == date)
         }
+    }
+
+    /// 今天是否算完成（岛仔 model.rs::done_for），走 done_on_date。
+    pub fn done_for(&self, today: &str) -> bool {
+        self.done_on_date(today)
     }
 
     /// 到点判定（岛仔 model.rs::reminder_due）：`now` = `YYYY-MM-DD HH:mm`。
@@ -645,18 +657,34 @@ pub fn todo_add(
     save_todos_and_broadcast(&app, s)
 }
 
+/// 勾选待办。`date` 为空=今天；重复待办可指定周视图里某一天，各天独立。
 #[tauri::command]
-pub fn todo_toggle(app: AppHandle, id: String) -> Vec<WorkbenchTodo> {
+pub fn todo_toggle(app: AppHandle, id: String, date: Option<String>) -> Vec<WorkbenchTodo> {
     let mut s = load(&app);
     let (today, _) = local_day();
+    let target = date.filter(|d| !d.is_empty()).unwrap_or_else(|| today.clone());
     if let Some(t) = s.todos.iter_mut().find(|t| t.id == id) {
         if t.repeat == 0 {
+            // 一次性待办：只有布尔 done
             t.done = !t.done;
         } else {
-            // 重复待办：按 done_on==今天 判定，再勾一次=撤销今天的完成
-            t.done_on = if t.done_on == today { String::new() } else { today.clone() };
-            // 同步 done 给旧前端（桌面格子/设置页仍读 done）
-            t.done = t.done_on == today;
+            // 先规范化旧数据：done_dates 为空但 done_on 有值时，把历史完成日迁进集合。
+            // 必须在增删之前做，否则「取消旧数据的今天」会被误判成新增。
+            if t.done_dates.is_empty() && !t.done_on.is_empty() {
+                t.done_dates.push(t.done_on.clone());
+                t.done_on.clear();
+            }
+            // 重复待办：按日期集合增删，互不联动
+            if let Some(pos) = t.done_dates.iter().position(|d| d == &target) {
+                t.done_dates.remove(pos);
+            } else {
+                t.done_dates.push(target.clone());
+            }
+            // done_on 镜像集合里最近的完成日；集合空则清空。
+            // 若这里写死 target，取消最后一天后 done_dates 空 + done_on==today，
+            // 前端回退逻辑会把它判成「仍完成」→ 无法取消勾选。
+            t.done_on = t.done_dates.last().cloned().unwrap_or_default();
+            t.done = t.done_on_date(&target);
         }
     }
     save_todos_and_broadcast(&app, s)
@@ -678,6 +706,7 @@ pub fn todo_set_reminder(
         t.reminded = false;
         t.reminded_on.clear();
         t.done_on.clear();
+        t.done_dates.clear();
         t.done = false;
     }
     save_todos_and_broadcast(&app, s)
@@ -692,10 +721,13 @@ pub fn start_todo_reminder(app: AppHandle) {
         let mut changed = false;
         let mut due: Vec<String> = Vec::new();
         for t in s.todos.iter_mut() {
-            // 跨天重置：重复待办昨天完成了，今天把 done 清掉（岛仔 done_for 的语义）
-            if t.repeat > 0 && t.done && t.done_on != today {
-                t.done = false;
-                changed = true;
+            // 跨天重置：重复待办的 done 镜像今天是否完成，按日期集合重算
+            if t.repeat > 0 {
+                let today_done = t.done_on_date(&today);
+                if t.done != today_done {
+                    t.done = today_done;
+                    changed = true;
+                }
             }
             if t.reminder_due(&today, &now, weekday) {
                 t.mark_reminded(&today);

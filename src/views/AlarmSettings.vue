@@ -151,7 +151,7 @@ onMounted(load)
       anchor="新增闹钟"
     >
       <SettingsRow title="标题" subtitle="弹窗上显示的文字">
-        <a-input v-model:value="title" maxlength="24" style="width: 240px" placeholder="例如：该喝水了" />
+        <a-input v-model:value="title" maxlength="24" style="width: 240px" placeholder="例如：该饮水了" />
       </SettingsRow>
       <SettingsRow title="时间" subtitle="24 小时制；点开表盘选，或点「此刻」直接选中当前时间">
         <a-time-picker

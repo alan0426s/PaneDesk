@@ -14,48 +14,28 @@ import type { Dayjs } from 'dayjs'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
 import { winListen } from '@/shared/events'
-import { repeatLabel, type WbTodo } from '@/workbench/use-workbench'
+import type { WbTodo } from '@/workbench/use-workbench'
 
 const { message } = AntApp.useApp()
 
 const todos = ref<WbTodo[]>([])
 const loading = ref(false)
 
-/** 新增待办弹窗：单次 / 每天 / 工作日 / 固定周几，时间用 antd 的 a-time-picker */
+/** 新增待办弹窗：只属于选中那一天，时间用 antd 的 a-time-picker */
 const addOpen = ref(false)
 const saving = ref(false)
 const formText = ref('')
 const formDue = ref<Dayjs | null>(null)
-const formKind = ref<'once' | 'daily' | 'weekdays' | 'weekend' | 'custom'>('once')
-const formWeekdays = ref<number[]>([0])
-const WEEK_NAMES = ['一', '二', '三', '四', '五', '六', '日']
 
 function openAdd() {
   formText.value = ''
   formDue.value = null
-  formKind.value = 'once'
-  formWeekdays.value = [new Date().getDay() === 0 ? 6 : new Date().getDay() - 1]
   addOpen.value = true
-}
-
-function repeatBits(): number {
-  switch (formKind.value) {
-    case 'daily': return 0b1111111
-    case 'weekdays': return 0b0011111
-    case 'weekend': return 0b1100000
-    case 'custom': return formWeekdays.value.reduce((bits, d) => bits | (1 << d), 0)
-    default: return 0
-  }
 }
 
 async function submitAdd() {
   const text = formText.value.trim()
   if (!text) return
-  const bits = repeatBits()
-  if (formKind.value === 'custom' && bits === 0) {
-    message.warning('请至少选择一个星期')
-    return
-  }
   const hhmm = formDue.value ? formDue.value.format('HH:mm') : ''
   const now = new Date()
   saving.value = true
@@ -64,9 +44,9 @@ async function submitAdd() {
       date: selected.value,
       text,
       time: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
-      // 一次性带完整日期；重复只用 HH:mm（Rust reminder_due 取 rsplit(' ').next()）
-      due: hhmm ? (bits ? hhmm : `${selected.value} ${hhmm}`) : '',
-      repeat: bits,
+      // 单日待办：提醒带完整日期，只在选中那天生效
+      due: hhmm ? `${selected.value} ${hhmm}` : '',
+      repeat: 0,
     })
     addOpen.value = false
     message.success('已添加')
@@ -117,12 +97,18 @@ const selLabel = computed(() => {
   return `${m} 月 ${d} 日 周${wd}${suffix}`
 })
 
+/** 按选中日判断完成：新数据走 done；历史重复待办走 doneDates 集合 */
+const doneOnSelected = (t: WbTodo): boolean => {
+  if ((t.repeat ?? 0) === 0) return t.done
+  if (Array.isArray(t.doneDates)) return t.doneDates.includes(selected.value)
+  return t.doneOn === selected.value
+}
 const selItems = computed(() =>
   todos.value
     .filter((t) => keyOf(t) === selected.value)
-    .sort((a, b) => Number(a.done) - Number(b.done) || a.time.localeCompare(b.time)),
+    .sort((a, b) => Number(doneOnSelected(a)) - Number(doneOnSelected(b)) || a.time.localeCompare(b.time)),
 )
-const selDone = computed(() => selItems.value.filter((t) => t.done).length)
+const selDone = computed(() => selItems.value.filter(doneOnSelected).length)
 
 async function load() {
   loading.value = true
@@ -152,7 +138,8 @@ function toToday() {
 
 async function toggle(t: WbTodo) {
   try {
-    todos.value = await invoke<WbTodo[]>('todo_toggle', { id: t.id })
+    // 传选中日期：重复规则已移除，但仍兼容历史重复待办——勾选/取消只作用于所选那天
+    todos.value = await invoke<WbTodo[]>('todo_toggle', { id: t.id, date: selected.value })
   } catch (e) {
     message.error(String(e))
   }
@@ -253,7 +240,7 @@ onActivated(() => {
 
       <div class="todo-add">
         <a-button type="primary" @click="openAdd">+ 新增待办</a-button>
-        <span class="todo-add-hint">可设置提醒时间与重复；默认单次，只在所选日期当天生效</span>
+        <span class="todo-add-hint">可设置提醒时间；待办只在所选日期当天生效</span>
       </div>
 
       <div class="todo-list">
@@ -261,14 +248,13 @@ onActivated(() => {
           v-for="t in selItems"
           :key="t.id"
           class="todo-row"
-          :class="{ done: t.done }"
+          :class="{ done: doneOnSelected(t) }"
           @click="toggle(t)"
         >
           <span class="todo-check" @click.stop>
-            <a-checkbox :checked="t.done" @change="toggle(t)" />
+            <a-checkbox :checked="doneOnSelected(t)" @change="toggle(t)" />
           </span>
           <span class="todo-text" :title="t.text">{{ t.text }}</span>
-          <span v-if="repeatLabel(t.repeat)" class="todo-rep">{{ repeatLabel(t.repeat) }}</span>
           <span v-if="t.due" class="todo-time">{{ (t.due.split(' ').pop() || '').slice(0, 5) }}</span>
           <a-popconfirm
             title="删除这条待办？"
@@ -300,24 +286,8 @@ onActivated(() => {
           <span>提醒时间</span>
           <a-time-picker v-model:value="formDue" format="HH:mm" placeholder="不提醒" allow-clear style="width: 140px" />
         </label>
-        <label class="add-row">
-          <span>重复</span>
-          <a-radio-group v-model:value="formKind">
-            <a-radio-button value="once">单次</a-radio-button>
-            <a-radio-button value="daily">每天</a-radio-button>
-            <a-radio-button value="weekdays">工作日</a-radio-button>
-            <a-radio-button value="custom">固定周几</a-radio-button>
-          </a-radio-group>
-        </label>
-        <label v-if="formKind === 'custom'" class="add-row">
-          <span>选择星期</span>
-          <a-checkbox-group v-model:value="formWeekdays">
-            <a-checkbox v-for="(n, i) in WEEK_NAMES" :key="i" :value="i">周{{ n }}</a-checkbox>
-          </a-checkbox-group>
-        </label>
         <p class="add-hint">
-          默认「单次」只在 {{ selected }} 当天生效；重复项到点提醒，次日自动重置完成状态。
-          「工作日」= 周一至周五，「固定周几」可多选。
+          这条待办只在 {{ selected }} 当天生效，到点提醒；其他日期可在日历里切换后单独添加。
         </p>
       </div>
     </a-modal>

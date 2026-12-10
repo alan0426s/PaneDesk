@@ -39,6 +39,8 @@ export interface WbTodo {
   repeat?: number
   /** 最近完成日（重复待办跨天自动重置靠它） */
   doneOn?: string
+  /** 已完成的日期集合 YYYY-MM-DD（重复待办每天独立勾选，周视图按列判断） */
+  doneDates?: string[]
   reminded?: boolean
   remindedOn?: string
 }

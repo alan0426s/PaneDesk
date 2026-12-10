@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch, type Component 
 import { listen } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
 import { theme, App as AntApp } from 'ant-design-vue'
-import { applyTheme, cachedTheme, resolveTheme, type ThemeMode } from '@/shared/theme'
+import { applyTheme, cachedTheme, resolveTheme, setTheme, type ThemeMode } from '@/shared/theme'
 import { cachedFont, fontStack, type FontId } from '@/shared/font'
 import { SETTINGS_INDEX, type SettingEntry } from '@/shared/settings-index'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
@@ -40,32 +40,43 @@ const query = ref('')
  * 选中项左侧有一条强调色竖条。
  */
 const navItems = [
-  { key: 'onboarding', label: '新手引导', icon: 'guide' },
+  { key: 'onboarding', label: '新手引导', icon: 'guide', group: '开始使用' },
   // 工作台先整体停用（用户要求：不渲染任何工作台相关入口）。
   // 恢复时把这一行和 pageMap 里的 workbench 一起放开即可。
   // { key: 'workbench', label: '工作台', icon: '🌌' },
-  { key: 'widgets', label: '桌面小组件', icon: 'widgets' },
-  { key: 'island', label: '灵动岛', icon: 'island' },
-  { key: 'dock', label: 'Dock 设置', icon: 'dock' },
-  { key: 'gameavoid', label: '游戏防遮挡', icon: 'gameavoid' },
-  { key: 'launcher', label: '桌面整理', icon: 'launcher' },
-  { key: 'cursor', label: '鼠标指针', icon: 'cursor' },
-  { key: 'tidy', label: '一键整理', icon: 'tidy' },
-  { key: 'alarm', label: '闹钟', icon: 'alarm' },
-  { key: 'reminder', label: '提醒', icon: 'reminder' },
-  { key: 'diskclean', label: 'C 盘清理', icon: 'diskclean' },
-  { key: 'ink', label: '屏幕画笔', icon: 'ink' },
-  { key: 'search', label: '全局搜索', icon: 'search' },
-  { key: 'cells', label: '桌面格子', icon: 'cells' },
-  { key: 'memo', label: '随记', icon: 'memo' },
-  { key: 'download', label: '下载中心', icon: 'download' },
-  { key: 'network', label: '异地联机', icon: 'network' },
-  { key: 'toolbox', label: '工具箱', icon: 'toolbox' },
-  { key: 'shortcuts', label: '快捷键管理', icon: 'shortcuts' },
-  { key: 'todo', label: '待办', icon: 'todo' },
-  { key: 'capture', label: '快速捕获', icon: 'capture' },
-  { key: 'settings', label: '设置', icon: 'settings' },
+  { key: 'widgets', label: '桌面小组件', icon: 'widgets', group: '桌面体验' },
+  { key: 'island', label: '灵动岛', icon: 'island', group: '桌面体验' },
+  { key: 'dock', label: 'Dock 设置', icon: 'dock', group: '桌面体验' },
+  { key: 'gameavoid', label: '游戏防遮挡', icon: 'gameavoid', group: '桌面体验' },
+  { key: 'launcher', label: '桌面整理', icon: 'launcher', group: '桌面体验' },
+  { key: 'cursor', label: '鼠标指针', icon: 'cursor', group: '桌面体验' },
+  { key: 'tidy', label: '一键整理', icon: 'tidy', group: '桌面体验' },
+  { key: 'cells', label: '桌面格子', icon: 'cells', group: '桌面体验' },
+  { key: 'memo', label: '随记', icon: 'memo', group: '桌面体验' },
+  { key: 'alarm', label: '闹钟', icon: 'alarm', group: '效率工具' },
+  { key: 'reminder', label: '提醒', icon: 'reminder', group: '效率工具' },
+  { key: 'todo', label: '待办', icon: 'todo', group: '效率工具' },
+  { key: 'ink', label: '屏幕画笔', icon: 'ink', group: '效率工具' },
+  { key: 'search', label: '全局搜索', icon: 'search', group: '效率工具' },
+  { key: 'shortcuts', label: '快捷键管理', icon: 'shortcuts', group: '效率工具' },
+  { key: 'capture', label: '快速捕获', icon: 'capture', group: '效率工具' },
+  { key: 'toolbox', label: '工具箱', icon: 'toolbox', group: '效率工具' },
+  { key: 'download', label: '下载中心', icon: 'download', group: '工具与系统' },
+  { key: 'diskclean', label: 'C 盘清理', icon: 'diskclean', group: '工具与系统' },
+  { key: 'network', label: '异地联机', icon: 'network', group: '工具与系统' },
+  { key: 'settings', label: '设置', icon: 'settings', group: '工具与系统' },
 ]
+
+/** 侧栏分组：按 navItems 声明顺序聚合，不改动原有导航逻辑 */
+const navGroups = navItems.reduce<Array<{ label: string; items: typeof navItems }>>((acc, it) => {
+  let g = acc.find((x) => x.label === it.group)
+  if (!g) {
+    g = { label: it.group, items: [] }
+    acc.push(g)
+  }
+  g.items.push(it)
+  return acc
+}, [])
 
 /* ---------------- 设置搜索 ----------------
  * 之前的实现只是过滤左侧 6 个分类名，搜「透明度 / 天气 / 快捷键」这类具体设置项
@@ -113,6 +124,7 @@ function openResult(r: SearchHit) {
 const currentLabel = computed(
   () => navItems.find((i) => i.key === selected.value[0])?.label ?? '设置',
 )
+const heading = computed(() => (searching.value ? `搜索「${query.value.trim()}」` : currentLabel.value))
 
 /**
  * 当前页组件。用 <component :is> + <KeepAlive> 而不是 v-if/v-else-if 链：
@@ -334,8 +346,8 @@ function onFontChanged(e: Event) {
 
 /** antd 组件主题跟随五套设计语言（按钮/下拉/输入框等由 antd 自己绘制） */
 const ANTD_TOKENS: Record<ThemeMode, { dark: boolean; primary: string; bg: string; elevated: string; border: string; border2: string; text: string; text2: string; radius: number }> = {
-  dark:       { dark: true,  primary: '#a855f7', bg: '#22222a', elevated: '#2c2c33', border: 'rgba(255,255,255,.13)', border2: 'rgba(255,255,255,.07)', text: '#f3f3f5', text2: 'rgba(243,243,245,.62)', radius: 8 },
-  light:      { dark: false, primary: '#7c3aed', bg: '#ffffff', elevated: '#ffffff', border: 'rgba(20,20,30,.14)', border2: 'rgba(20,20,30,.08)', text: '#17171d', text2: 'rgba(23,23,29,.62)', radius: 8 },
+  dark:       { dark: true,  primary: '#8f8bf5', bg: '#282d36', elevated: '#333945', border: 'rgba(255,255,255,.15)', border2: 'rgba(255,255,255,.08)', text: '#f2f4f8', text2: 'rgba(196,204,216,.72)', radius: 10 },
+  light:      { dark: false, primary: '#4a46c9', bg: '#ffffff', elevated: '#ffffff', border: 'rgba(35,39,46,.14)', border2: 'rgba(35,39,46,.08)', text: '#23272f', text2: 'rgba(86,97,117,.85)', radius: 10 },
   apple:      { dark: false, primary: '#0066cc', bg: '#ffffff', elevated: '#ffffff', border: '#e0e0e0', border2: '#e8e8ed', text: '#1d1d1f', text2: '#7a7a7a', radius: 11 },
   linear:     { dark: true,  primary: '#5e6ad2', bg: '#141516', elevated: '#18191a', border: '#23252a', border2: '#2a2b30', text: '#f7f8f8', text2: '#d0d6e0', radius: 8 },
   superhuman: { dark: true,  primary: '#c9b4fa', bg: '#1b1938', elevated: '#221f45', border: '#3f3a52', border2: '#373357', text: '#ffffff', text2: '#bcbac9', radius: 12 },
@@ -368,6 +380,12 @@ function onThemeChanged(raw: string) {
   const t: ThemeMode = (['dark','light','apple','linear','superhuman','mastercard'] as string[]).includes(raw) ? (raw as ThemeMode) : 'dark'
   themeMode.value = t
   applyTheme(t)
+}
+
+/** 工具栏快捷切换：浅/深互切；在五套设计语言里点一下回到深色基线 */
+function toggleQuickTheme() {
+  const next: ThemeMode = themeMode.value === 'light' ? 'dark' : 'light'
+  void setTheme(next)
 }
 
 let unlisten: (() => void) | undefined
@@ -408,7 +426,21 @@ onMounted(async () => {
   try {
     unlisten = await listen('app-open-settings', (e) => {
       console.log('[app] open-settings event:', e.payload)
-      selected.value = [String(e.payload ?? 'dock')]
+      // 兼容旧字符串载荷（只切页），同时支持 { page, anchor } 直达某个分区
+      const p = e.payload
+      let page = 'dock'
+      let anchor = ''
+      if (typeof p === 'string') {
+        page = p || 'dock'
+      } else if (p && typeof p === 'object') {
+        const v = p as { page?: string; anchor?: string }
+        page = v.page || 'dock'
+        anchor = v.anchor || ''
+      }
+      selected.value = [String(page)]
+      if (anchor) {
+        nextTick(() => window.setTimeout(() => scrollToAnchor(`sec-${anchor}`), 80))
+      }
     })
     console.log('[app] settings listener ready')
   } catch (err) {
@@ -450,47 +482,84 @@ onUnmounted(() => {
                  不会逐帧拖动 backdrop-filter 重算模糊 -->
             <div class="nav-glass" aria-hidden="true"></div>
             <div class="nav-inner">
-            <div class="nav-hint">设置分类</div>
-            <template v-for="it in navItems" :key="it.key">
-              <a
-                class="nav-item"
-                :class="{ on: !searching && selected[0] === it.key }"
-                :data-key="it.key"
-                @click="onNavClick(it)"
-              >
-                <span class="nav-icon"><NavGlyph :kind="it.icon" /></span>
-                <span class="nav-label">{{ it.label }}</span>
-                <!-- 展开箭头：点菜单本身展开/收起它的小菜单列表 -->
-                <span class="nav-arrow">{{ expanded === it.key ? '▾' : '▸' }}</span>
-              </a>
-              <!-- 展开的小菜单 = 当前页的所有分区锚点，点一下右侧滚过去 -->
-              <transition name="sub">
-                <div v-if="expanded === it.key && navAnchors.length" class="nav-sub-wrap">
-                  <div class="nav-sub">
-                    <button
-                      v-for="(a, idx) in navAnchors"
-                      :key="a.id"
-                      class="sub-item"
-                      :class="{ on: activeAnchor === a.id }"
-                      :style="{ '--i': idx }"
-                      @click="scrollToAnchor(a.id)"
-                    >
-                      {{ a.title }}
-                    </button>
+            <!-- 品牌区：与参考稿一致，侧栏顶部固定 logo + 产品名 + 版本 -->
+            <div class="brand">
+              <div class="brand-logo" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M12 2 4 7v10l8 5 8-5V7z" />
+                  <path d="m4 7 8 5 8-5M12 22V12" />
+                </svg>
+              </div>
+              <div class="brand-text">
+                <b>PaneDesk</b>
+                <span>版本 0.1.0</span>
+              </div>
+            </div>
+
+            <template v-for="g in navGroups" :key="g.label">
+              <div class="nav-label">{{ g.label }}</div>
+              <template v-for="it in g.items" :key="it.key">
+                <a
+                  class="nav-item"
+                  :class="{ on: !searching && selected[0] === it.key }"
+                  :data-key="it.key"
+                  @click="onNavClick(it)"
+                >
+                  <span class="nav-icon"><NavGlyph :kind="it.icon" /></span>
+                  <span class="nav-text">{{ it.label }}</span>
+                  <span class="pip" aria-hidden="true"></span>
+                </a>
+                <!-- 展开的小菜单 = 当前页的所有分区锚点，点一下右侧滚过去 -->
+                <transition name="sub">
+                  <div v-if="expanded === it.key && navAnchors.length" class="nav-sub-wrap">
+                    <div class="nav-sub">
+                      <button
+                        v-for="(a, idx) in navAnchors"
+                        :key="a.id"
+                        class="sub-item"
+                        :class="{ on: activeAnchor === a.id }"
+                        :style="{ '--i': idx }"
+                        @click="scrollToAnchor(a.id)"
+                      >
+                        {{ a.title }}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </transition>
+                </transition>
+              </template>
             </template>
-            <div class="nav-foot">PaneDesk 0.1.0</div>
+            <div class="sidebar-foot">
+              <div class="foot-user">
+                <div class="foot-avatar">P</div>
+                <div><b>本机配置</b><small>设置即时生效</small></div>
+              </div>
+            </div>
             </div>
           </nav>
 
           <!-- .panel-glass 承载磨砂（几何固定）；.panel 只负责滚动，滚动不再逐帧重算模糊 -->
           <main class="panel-glass">
+          <!-- 工具栏：面包屑 + 大标题 + 主题切换（搜索框在标题栏，保持既有跨页搜索入口） -->
+          <div class="toolbar">
+            <div class="toolbar-text">
+              <div class="crumb">偏好设置 / <b>{{ searching ? '搜索结果' : currentLabel }}</b></div>
+              <h1>{{ heading }}</h1>
+            </div>
+            <button class="icon-btn" :title="themeMode === 'light' ? '切换到深色' : '切换到浅色'" :aria-label="themeMode === 'light' ? '切换到深色' : '切换到浅色'" @click="toggleQuickTheme">
+              <!-- 图标显示当前主题状态：亮色=太阳，暗色=月亮 -->
+              <svg v-if="themeMode === 'light'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+              </svg>
+              <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+              </svg>
+            </button>
+          </div>
+
           <div ref="panelRef" class="panel" @scroll.passive="onPanelScroll">
             <!-- 搜索态：结果列表。用 v-show 保留下面的页面（KeepAlive 缓存不会被销毁） -->
             <div v-if="searching" class="search-view">
-              <h1 class="page-title">搜索「{{ query.trim() }}」</h1>
               <p class="search-meta">
                 {{ results.length ? `${results.length} 条结果 · 回车打开第一条 · Esc 退出搜索` : '没有匹配的设置项，换个说法试试' }}
               </p>
@@ -512,8 +581,6 @@ onUnmounted(() => {
             </div>
 
             <div v-show="!searching">
-              <h1 class="page-title">{{ currentLabel }}</h1>
-
               <!-- 分区锚点小菜单：>=2 个分区才显示，点一下平滑滚到对应分区 -->
               <div v-if="anchors.length >= 2" class="sec-bar">
                 <button
@@ -554,7 +621,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  /* 极光墙：所有磨砂玻璃面板都叠在它之上，backdrop-filter 才有东西可糊 */
+  /* 环境色场：三颗低饱和光球压在整窗玻璃之下（参考稿的 ambient 层） */
   background: var(--wall);
   background-attachment: fixed;
   color: var(--fg);
@@ -568,10 +635,8 @@ onUnmounted(() => {
   padding: 0 14px 14px 14px;
 }
 
-/* ---- 左侧分类（钉死：不随右侧内容滚动） ---- */
+/* ---- 侧栏 ---- */
 
-/* 玻璃层：几何固定（尺寸不受内容影响），模糊结果可被浏览器缓存。
- * 内容在 .nav-inner 里滚动/展开，不再牵动这一层的 backdrop-filter。 */
 .nav {
   width: var(--nav-w);
   flex: none;
@@ -579,21 +644,20 @@ onUnmounted(() => {
   height: 100%;
   position: relative;
   overflow: hidden;
-  border-radius: var(--r-panel);
-  /* 外投影放父层：.nav 的 overflow 会裁掉子层 .nav-glass 的外阴影 */
+  border-radius: var(--r-card-lg);
   box-shadow: var(--glass-shadow-sm);
   contain: layout paint;
 }
 
-/* 玻璃层是独立静态层（没有子内容）：内容展开/滚动时它的模糊结果可以一直被缓存 */
+/* 磨砂独立静态层：内容滚动/子菜单展开都不逐帧重算 blur */
 .nav-glass {
   position: absolute;
   inset: 0;
   pointer-events: none;
   background: var(--bg-nav);
-  -webkit-backdrop-filter: blur(var(--blur));
-  backdrop-filter: blur(var(--blur));
-  border: 1px solid var(--line);
+  -webkit-backdrop-filter: blur(32px) saturate(1.6);
+  backdrop-filter: blur(32px) saturate(1.6);
+  border: 1px solid var(--border-strong, var(--line));
   border-radius: inherit;
   box-shadow: var(--glass-hi);
 }
@@ -602,25 +666,60 @@ onUnmounted(() => {
   position: relative;
   z-index: 1;
   height: 100%;
-  padding: 12px;
+  padding: 20px 12px 12px;
   display: flex;
   flex-direction: column;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-width: none;
 }
+.nav-inner::-webkit-scrollbar { display: none; }
 
-/* 关键：flex column 的子项默认会被压缩 —— 子菜单一展开，容器装不下时
-   每个 nav-item 先被压扁（表现为「下面的菜单挤在一起」），永远轮不到滚动。
-   全部禁止收缩，装不下才会真正出滚动条。 */
 .nav-inner > * {
   flex-shrink: 0;
 }
 
-.nav-hint {
-  font-size: 11.5px;
+/* 品牌区 */
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 10px 18px;
+}
+.brand-logo {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: #fff;
+  background: linear-gradient(145deg, var(--accent-2), var(--accent));
+  box-shadow: 0 6px 16px -8px var(--accent);
+}
+.brand-logo svg { width: 19px; height: 19px; }
+.brand-text b {
+  display: block;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+.brand-text span {
+  display: block;
+  font-size: 11px;
   color: var(--fg-3);
-  padding: 0 8px 8px;
-  letter-spacing: 0.4px;
+}
+
+/* 分组标签 */
+.nav-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--fg-3);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  padding: 0 12px;
+  margin: 6px 0 8px;
 }
 
 .nav-item {
@@ -628,47 +727,46 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 11px;
+  width: 100%;
   height: 38px;
-  padding: 0 10px;
-  border-radius: 8px;
+  padding: 0 12px;
+  border-radius: var(--r-card-sm);
   cursor: pointer;
   color: var(--fg-2);
-  font-size: 13.5px;
+  font-size: 13px;
+  font-weight: 520;
   transition:
-    background 0.14s,
-    color 0.14s;
+    background var(--dur) var(--ease),
+    color var(--dur),
+    transform var(--dur) var(--ease);
 }
 
 .nav-item:hover {
   background: var(--bg-row);
   color: var(--fg);
 }
+.nav-item:hover :deep(.nav-glyph) { transform: scale(1.08); }
 
-/* 选中：左侧强调色竖条 + 浅色底（DeskBox 的选中样式） */
+/* 选中：强调色淡底 + 文字 + 右侧小圆点（参考稿的 pip） */
 .nav-item.on {
-  background: var(--bg-row-hover);
-  color: var(--fg);
-  box-shadow: var(--glass-hi);
+  background: var(--accent-soft);
+  color: var(--accent-2);
+  font-weight: 640;
 }
 
-.nav-item.on::before {
-  content: '';
-  position: absolute;
-  left: -8px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 3px;
-  height: 18px;
-  border-radius: 2px;
-  background: linear-gradient(180deg, var(--accent-2), var(--accent));
-}
-
-/* 展开箭头 */
-.nav-arrow {
+.pip {
   margin-left: auto;
-  font-size: 10px;
-  color: var(--fg-3);
-  transition: transform 0.15s;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-2);
+  opacity: 0;
+  transform: scale(0.4);
+  transition: opacity var(--dur), transform var(--dur) var(--ease);
+}
+.nav-item.on .pip {
+  opacity: 1;
+  transform: scale(1);
 }
 
 /* ---- 展开的小菜单（当前页的分区锚点） ---- */
@@ -788,56 +886,126 @@ onUnmounted(() => {
   line-height: 1;
 }
 
-.nav-empty {
-  padding: 10px 10px;
-  font-size: 12.5px;
-  color: var(--fg-3);
-}
-
-.nav-foot {
+.sidebar-foot {
   margin-top: auto;
-  padding: 14px 10px 6px;
-  font-size: 11.5px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.foot-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--r-card-sm);
+}
+.foot-avatar {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  background: linear-gradient(145deg, var(--accent-2), var(--accent));
+}
+.foot-user b {
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+.foot-user small {
+  display: block;
+  font-size: 10.5px;
   color: var(--fg-3);
 }
 
-/* ---- 右侧内容面板（可滑动；position:relative 让分区 offsetTop 相对它算） ---- */
+/* ---- 右侧内容面板 ---- */
 
-/* 主磨砂玻璃：几何固定层。滚动交给里面的 .panel，
- * 这样滚动一行不会让整块面板逐帧重算 backdrop-filter。 */
+/* 磨砂层几何固定：滚动交给里面的 .panel，不逐帧重算 backdrop-filter */
 .panel-glass {
   position: relative;
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   background: var(--bg-panel);
-  -webkit-backdrop-filter: blur(var(--blur));
-  backdrop-filter: blur(var(--blur));
-  border: 1px solid var(--line);
-  border-radius: var(--r-panel);
+  -webkit-backdrop-filter: blur(32px) saturate(1.6);
+  backdrop-filter: blur(32px) saturate(1.6);
+  border: 1px solid var(--border-strong, var(--line));
+  border-radius: var(--r-card-lg);
   box-shadow: var(--glass-hi), var(--glass-shadow);
   contain: layout paint;
 }
 
+/* 工具栏：面包屑 + 大标题 + 主题切换，固定在内容上方 */
+.toolbar {
+  height: 68px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 26px;
+  border-bottom: 1px solid var(--line);
+}
+.toolbar-text { min-width: 0; }
+.crumb {
+  font-size: 11px;
+  color: var(--fg-3);
+  margin-bottom: 2px;
+}
+.crumb b {
+  color: var(--accent-2);
+  font-weight: 600;
+}
+.toolbar h1 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.icon-btn {
+  margin-left: auto;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--bg-row);
+  border: 1px solid var(--line);
+  color: var(--fg-2);
+  cursor: pointer;
+  transition:
+    color var(--dur),
+    border-color var(--dur),
+    transform var(--dur) var(--ease);
+}
+.icon-btn svg { width: 16px; height: 16px; }
+.icon-btn:hover {
+  color: var(--accent-2);
+  border-color: var(--accent-line);
+  transform: translateY(-1px);
+}
+.icon-btn:active { transform: scale(0.94); }
+
 .panel {
   position: relative;
-  height: 100%;
-  padding: 26px 30px 30px;
+  flex: 1;
+  min-height: 0;
+  padding: 22px 26px 36px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.page-title {
-  margin: 0 0 20px;
-  font-size: 26px;
-  font-weight: 600;
-  letter-spacing: 0.2px;
-  color: var(--fg);
-}
-
 /* ---- 搜索结果 ---- */
 .search-meta {
-  margin: -14px 0 18px;
+  margin: 0 0 18px;
   font-size: 12px;
   color: var(--fg-3);
 }
@@ -918,7 +1086,7 @@ onUnmounted(() => {
 /* ---- 分区锚点小菜单：贴在面板顶部，滚动时也在 ---- */
 .sec-bar {
   position: sticky;
-  top: -26px; /* 抵消面板的 padding-top，让胶囊行贴在可视区上沿 */
+  top: -22px; /* 抵消面板的 padding-top，让胶囊行贴在可视区上沿 */
   z-index: 5;
   display: flex;
   flex-wrap: wrap;

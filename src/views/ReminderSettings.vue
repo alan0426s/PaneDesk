@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 设置 · 提醒：专注 / 休息时长 + 喝水间隔与上下班时段。 */
+/** 设置 · 提醒：专注 / 休息时长 + 饮水间隔与上下班时段。 */
 import { onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { App as AntApp } from 'ant-design-vue'
@@ -28,6 +28,7 @@ interface Water {
   remind: boolean
   lastReminderMin: number
   lastDrink: [number, number] | null
+  message: string
 }
 interface Store {
   pomo: Pomo
@@ -45,6 +46,7 @@ const waterEnd = ref(22)
 const waterGoal = ref(2000)
 const waterServing = ref(250)
 const waterRemind = ref(true)
+const waterMessage = ref('饮水提醒，喝一杯水吧！')
 
 async function load() {
   try {
@@ -58,6 +60,7 @@ async function load() {
     waterGoal.value = s.water.goal
     waterServing.value = s.water.serving
     waterRemind.value = s.water.remind
+    waterMessage.value = s.water.message || '饮水提醒，喝一杯水吧！'
   } catch (e) {
     message.error(String(e))
   }
@@ -75,6 +78,7 @@ async function save(partial: Record<string, unknown>) {
       waterStart: waterStart.value,
       waterEnd: waterEnd.value,
       waterRemind: waterRemind.value,
+      waterMessage: waterMessage.value,
       ...partial,
     })
     store.value = next
@@ -100,6 +104,11 @@ function onRemind(v: boolean) {
   void save({ waterRemind: v })
 }
 
+/** 文案在失焦/回车时写回（a-input 的 change 语义），避免逐字广播 */
+function onMessage() {
+  void save({ waterMessage: waterMessage.value })
+}
+
 onMounted(load)
 </script>
 
@@ -107,10 +116,10 @@ onMounted(load)
   <div>
     <SettingsSection
       title="专注与休息"
-      desc="灵动岛「更多 → 专注」的番茄钟时长。改完立即生效（计时中不改当前轮，下一轮按新时长）。"
+      desc="灵动岛「更多 → 专注」的专注计时时长。改完立即生效（计时中不改当前轮，下一轮按新时长）。"
       anchor="专注与休息"
     >
-      <SettingsRow title="专注时长" subtitle="番茄钟一次专注多少分钟（1–180）">
+      <SettingsRow title="专注时长" subtitle="一次专注多少分钟（1–180）">
         <a-input-number
           :value="focusMinutes"
           :min="1"
@@ -133,12 +142,21 @@ onMounted(load)
     </SettingsSection>
 
     <SettingsSection
-      title="喝水提醒"
-      desc="到点在灵动岛弹横幅提示，停留 12 秒；可在岛内「更多 → 喝水」记一杯或撤销。"
-      anchor="喝水提醒"
+      title="饮水提醒"
+      desc="到点在灵动岛弹横幅提示，停留 12 秒；可在岛内「更多 → 饮水」记一杯或撤销。"
+      anchor="饮水提醒"
     >
-      <SettingsRow title="开启喝水提醒" subtitle="关掉后到点不弹横幅，仍可手动记录喝水">
+      <SettingsRow title="开启饮水提醒" subtitle="关掉后到点不弹横幅，仍可手动记录饮水">
         <a-switch :checked="waterRemind" @change="onRemind" />
+      </SettingsRow>
+      <SettingsRow title="提醒文案" subtitle="到点横幅显示的内容，留空恢复默认">
+        <a-input
+          v-model:value="waterMessage"
+          maxlength="60"
+          placeholder="饮水提醒，喝一杯水吧！"
+          style="width: 240px; flex: none"
+          @change="onMessage"
+        />
       </SettingsRow>
       <SettingsRow title="提醒间隔" subtitle="每隔多少分钟提醒一次（1–240）">
         <a-input-number
@@ -192,7 +210,7 @@ onMounted(load)
         title="当前进度"
         :subtitle="store ? `今日 ${store.water.drunk} / ${store.water.goal} ml` : '—'"
       >
-        <span class="hint">数据在灵动岛「更多 → 喝水」里查看</span>
+        <span class="hint">数据在灵动岛「更多 → 饮水」里查看</span>
       </SettingsRow>
     </SettingsSection>
   </div>

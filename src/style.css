@@ -1,3 +1,5 @@
+@import './shared/a11y.css';
+
 /* ---- 可选界面字体（public/fonts 里只有拉丁字形，中文回退系统字体）---- */
 @font-face {
   font-family: 'Inter';
@@ -33,42 +35,61 @@
   color-scheme: dark;
 
   /* 面（半透明玻璃层，衬在极光墙之上） */
-  --bg-window: #0a0a0d;
-  --bg-nav: rgba(18, 18, 24, 0.55);
-  --bg-panel: rgba(20, 20, 27, 0.52);
-  --bg-panel-strong: rgba(20, 20, 27, 0.84);
-  --bg-row: rgba(255, 255, 255, 0.055);
-  --bg-row-hover: rgba(255, 255, 255, 0.09);
-  --bg-inset: rgba(255, 255, 255, 0.1);
+  --bg-window: #14171c;
+  --bg-nav: rgba(35, 39, 46, 0.55);
+  --bg-panel: rgba(35, 39, 46, 0.38);
+  --bg-panel-strong: rgba(40, 45, 54, 0.78);
+  --bg-row: rgba(196, 204, 216, 0.055);
+  --bg-row-hover: rgba(196, 204, 216, 0.1);
+  --bg-inset: rgba(196, 204, 216, 0.08);
 
   /* 线 */
   --line: rgba(255, 255, 255, 0.09);
   --line-strong: rgba(255, 255, 255, 0.16);
 
   /* 字 */
-  --fg: #f3f3f5;
-  --fg-2: rgba(243, 243, 245, 0.62);
-  --fg-3: rgba(243, 243, 245, 0.4);
+  --fg: #f2f4f8;
+  --fg-2: #c4ccd8;
+  --fg-3: #97a2b3;
 
-  /* 强调色（DeskBox 的紫） */
-  --accent: #a855f7;
-  --accent-2: #c084fc;
-  --accent-soft: rgba(168, 85, 247, 0.16);
+  /* 强调色（参考稿：冷板岩 + 靛蓝；暗底用最亮一档 #8f8bf5 保对比度） */
+  --accent: #8f8bf5;
+  --accent-2: #a5a1ff;
+  --accent-soft: rgba(143, 139, 245, 0.14);
+  --accent-line: rgba(143, 139, 245, 0.3);
+  --on-accent: #14171c;
 
-  --danger: #f87171;
+  --danger: #f07a7a;
+  --up: #5bc79c;
+  --warn: #e0a758;
+
+  /* ---- 派生令牌：设置页卡片体系（跟随上面各主题自动换肤） ---- */
+  --card-bg: var(--bg-panel-strong);
+  --card-border: var(--line);
+  --card-shadow: var(--glass-shadow-sm);
+  --tile-bg: var(--accent-soft);
+  --tile-ink: var(--accent-2);
+  --row-line: var(--line);
+  --field-bg: var(--bg-row);
+  --field-border: var(--line-strong);
+  --ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+  --dur: 0.28s;
+  --r-card: 18px;
+  --r-card-sm: 12px;
+  --r-card-lg: 26px;
 
   /* 玻璃反光 / 投影 / 模糊 */
   --glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  --glass-shadow: 0 2px 10px rgba(0, 0, 0, 0.35), 0 14px 40px rgba(0, 0, 0, 0.45);
-  --glass-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3), 0 4px 12px rgba(0, 0, 0, 0.3);
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.16), 0 16px 40px -22px rgba(0, 0, 0, 0.65);
+  --glass-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.12), 0 12px 32px -18px rgba(0, 0, 0, 0.42);
   --blur: 24px;
 
   /* 极光墙 */
   --wall:
-    radial-gradient(900px 620px at 6% -6%, rgba(168, 85, 247, 0.3), transparent 62%),
-    radial-gradient(820px 560px at 104% 4%, rgba(56, 189, 248, 0.2), transparent 58%),
-    radial-gradient(760px 520px at 52% 112%, rgba(236, 72, 153, 0.18), transparent 60%),
-    #0a0a0d;
+    radial-gradient(520px 520px at -6% -10%, rgba(143, 139, 245, 0.26), transparent 70%),
+    radial-gradient(480px 480px at 104% 106%, rgba(143, 201, 232, 0.18), transparent 70%),
+    radial-gradient(380px 380px at 52% 42%, rgba(240, 184, 200, 0.1), transparent 70%),
+    #14171c;
 
   --r-panel: 16px;
   --r-row: 12px;
@@ -79,36 +100,41 @@
 :root[data-theme='light'] {
   color-scheme: light;
 
-  --bg-window: #eaeef6;
-  --bg-nav: rgba(255, 255, 255, 0.55);
-  --bg-panel: rgba(255, 255, 255, 0.58);
-  --bg-panel-strong: rgba(255, 255, 255, 0.92);
-  --bg-row: rgba(255, 255, 255, 0.62);
-  --bg-row-hover: rgba(255, 255, 255, 0.92);
-  --bg-inset: rgba(20, 20, 30, 0.06);
+  --bg-window: #eef1f7;
+  --bg-nav: rgba(255, 255, 255, 0.58);
+  --bg-panel: rgba(255, 255, 255, 0.66);
+  --bg-panel-strong: rgba(255, 255, 255, 0.88);
+  --bg-row: rgba(148, 160, 184, 0.07);
+  --bg-row-hover: rgba(148, 160, 184, 0.12);
+  --bg-inset: rgba(35, 39, 46, 0.05);
 
   --line: rgba(20, 20, 30, 0.08);
   --line-strong: rgba(20, 20, 30, 0.15);
 
-  --fg: #17171d;
-  --fg-2: rgba(23, 23, 29, 0.62);
-  --fg-3: rgba(23, 23, 29, 0.42);
+  --fg: #23272f;
+  --fg-2: #4a5568;
+  /* 参考稿用 #8b95a6，11.5px 小字在白底只有 3:1；加深到 4.7:1 过 WCAG AA */
+  --fg-3: #6b7484;
 
-  --accent: #7c3aed;
-  --accent-2: #a855f7;
-  --accent-soft: rgba(124, 58, 237, 0.14);
+  --accent: #4a46c9;
+  --accent-2: #5f5bd6;
+  --accent-soft: rgba(74, 70, 201, 0.1);
+  --accent-line: rgba(74, 70, 201, 0.22);
+  --on-accent: #ffffff;
 
-  --danger: #d92d20;
+  --danger: #c04545;
+  --up: #2f8f6b;
+  --warn: #b3752a;
 
   --glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.95);
   --glass-shadow: 0 2px 10px rgba(30, 40, 70, 0.1), 0 14px 40px rgba(30, 40, 70, 0.16);
   --glass-shadow-sm: 0 1px 3px rgba(30, 40, 70, 0.08), 0 4px 12px rgba(30, 40, 70, 0.1);
 
   --wall:
-    radial-gradient(900px 620px at 4% -8%, rgba(168, 85, 247, 0.22), transparent 62%),
-    radial-gradient(820px 560px at 104% 2%, rgba(56, 189, 248, 0.2), transparent 58%),
-    radial-gradient(760px 520px at 52% 114%, rgba(251, 146, 60, 0.18), transparent 60%),
-    #eaeef6;
+    radial-gradient(520px 520px at -6% -10%, rgba(169, 164, 245, 0.42), transparent 70%),
+    radial-gradient(480px 480px at 104% 106%, rgba(143, 201, 232, 0.36), transparent 70%),
+    radial-gradient(380px 380px at 52% 42%, rgba(240, 184, 200, 0.3), transparent 70%),
+    #eef1f7;
 }
 
 /* ---------------- 新增设计语言主题 ----------------
@@ -116,6 +142,14 @@
  * 只影响设置中心（主窗）；独立窗口（岛/Dock/挂件）用 glass-dark.css 保持各自样式。
  * apple 覆盖 light 的旧紫色基调；linear/superhuman/mastercard 为全新主题。
  */
+/* 四套独立设计语言：补上派生色，避免继承暗色基线的靛蓝 line / on-accent */
+:root[data-theme='apple'],
+:root[data-theme='linear'],
+:root[data-theme='superhuman'],
+:root[data-theme='mastercard'] {
+  --up: #2f8f6b;
+  --warn: #b3752a;
+}
 :root[data-theme='apple'] {
   color-scheme: light;
   --bg-window: #f5f5f7;
@@ -133,6 +167,8 @@
   --accent: #0066cc;
   --accent-2: #0071e3;
   --accent-soft: rgba(0, 102, 204, 0.09);
+  --accent-line: rgba(0, 102, 204, 0.25);
+  --on-accent: #ffffff;
   --danger: #d92d20;
   --glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.95);
   --glass-shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 30px rgba(0,0,0,.05);
@@ -160,6 +196,8 @@
   --accent: #5e6ad2;
   --accent-2: #828fff;
   --accent-soft: rgba(94, 106, 210, 0.16);
+  --accent-line: rgba(94, 106, 210, 0.34);
+  --on-accent: #ffffff;
   --danger: #f87171;
   --glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --glass-shadow: 0 8px 30px rgba(0,0,0,.5);
@@ -187,6 +225,8 @@
   --accent: #c9b4fa;
   --accent-2: #ded0ff;
   --accent-soft: rgba(201, 180, 250, 0.14);
+  --accent-line: rgba(201, 180, 250, 0.32);
+  --on-accent: #1b1938;
   --danger: #f87171;
   --glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --glass-shadow: 0 10px 40px rgba(8,6,24,.55);
@@ -214,6 +254,8 @@
   --accent: #cf4500;
   --accent-2: #f37338;
   --accent-soft: rgba(207, 69, 0, 0.09);
+  --accent-line: rgba(207, 69, 0, 0.25);
+  --on-accent: #ffffff;
   --danger: #c0392b;
   --glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --glass-shadow: 0 12px 44px rgba(80,70,60,.09);

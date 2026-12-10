@@ -7,7 +7,6 @@ import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
 import ValueSlider from '@/components/settings/ValueSlider.vue'
 import { winListen } from '@/shared/events'
-import { cachedTheme, setTheme, type ThemeMode } from '@/shared/theme'
 import { ICON_THEME_OPTIONS } from '@/dock/dock-icon-theme'
 import { FONT_OPTIONS, cachedFont, setFont, type FontId } from '@/shared/font'
 
@@ -54,34 +53,7 @@ function onFont(v: FontId) {
 
 
 
-/* ---------------- 外观：主设置主题（亮 / 暗） ----------------
- * 单一事实来源是 Rust 的 app.settings.json；这里只负责切换主设置界面。
- * 桌面挂件（Dock / 桌面整理 / 格子 / 随记 / 时钟）各自固定样式，
- * 不再监听 theme-changed。 */
-const themeMode = ref<ThemeMode>(cachedTheme())
-const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; swatch: string }> = [
-  { value: 'apple', label: 'Apple', swatch: 'linear-gradient(135deg,#f5f5f7 50%,#0066cc 50%)' },
-  { value: 'linear', label: 'Linear', swatch: 'linear-gradient(135deg,#0f1011 50%,#5e6ad2 50%)' },
-  { value: 'superhuman', label: 'Superhuman', swatch: 'linear-gradient(135deg,#1b1938 50%,#c9b4fa 50%)' },
-  { value: 'mastercard', label: 'Mastercard', swatch: 'linear-gradient(135deg,#f3f0ee 50%,#cf4500 50%)' },
-  { value: 'dark', label: '经典暗色', swatch: '#0a0a0d' },
-]
-
-async function loadTheme() {
-  try {
-    const s = await invoke<{ theme?: string }>('load_app_settings')
-    const v = s?.theme
-    themeMode.value = THEME_OPTIONS.some((o) => o.value === v) ? (v as ThemeMode) : 'dark'
-  } catch (e) {
-    console.error('[settings] load theme failed', e)
-  }
-}
-
-async function onTheme(v: ThemeMode) {
-  themeMode.value = v
-  await setTheme(v)
-  message.success(`已切换到「${THEME_OPTIONS.find((o) => o.value === v)?.label ?? v}」主题`)
-}
+/* 主题切换已统一到工具栏右上角的亮/暗按钮（App.vue），此处不再重复一份入口 */
 
 /* ---------------- 关闭系统默认任务栏 ----------------
  * `ShowWindow(SW_HIDE)` 掉 Shell_TrayWnd / Shell_SecondaryTrayWnd（见 src-tauri/src/taskbar.rs）。
@@ -378,7 +350,6 @@ onMounted(async () => {
     console.error('[settings] listen taskbar-hidden-changed failed', e)
   }
   await Promise.all([
-    loadTheme(),
     loadAutostart(),
     loadIcons(),
     loadTaskbar(),
@@ -400,23 +371,6 @@ onUnmounted(() => {
       desc="只影响设置窗与主界面；Dock / 桌面整理 / 格子 / 随记 / 时钟保持各自固定样式。"
       anchor="外观"
     >
-      <SettingsRow title="页面主题" subtitle="设置窗与主设置界面的亮暗；桌面挂件保持各自固定样式">
-        <template #lead><span class="g-lead">🌗</span></template>
-        <div class="theme-picker">
-          <button
-            v-for="o in THEME_OPTIONS"
-            :key="o.value"
-            type="button"
-            class="theme-opt"
-            :class="{ on: themeMode === o.value }"
-            @click="onTheme(o.value)"
-          >
-            <span class="sw" :style="{ background: o.swatch }" />
-            <span>{{ o.label }}</span>
-          </button>
-        </div>
-      </SettingsRow>
-
       <SettingsRow title="磁贴主题" subtitle="整套外观：玻璃材质 + 图标造型（微软磨砂 / 深灰拟物 / 暗夜霓虹 / iOS 深色磨砂）">
         <template #lead><span class="g-lead">🧊</span></template>
         <a-select
@@ -588,19 +542,6 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.theme-picker { display: flex; gap: 7px; flex-wrap: wrap; padding: 3px 0; }
-.theme-opt {
-  display: flex; align-items: center; gap: 6px;
-  height: 30px; padding: 0 10px;
-  border: 1px solid var(--line); border-radius: 8px;
-  background: var(--bg-row); color: var(--fg-2);
-  font: inherit; font-size: 11px; cursor: pointer;
-  transition: border-color .14s, background .14s, color .14s;
-}
-.theme-opt:hover { background: var(--bg-row-hover); color: var(--fg); }
-.theme-opt.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-2); }
-.theme-opt .sw { width: 13px; height: 13px; border-radius: 4px; border: 1px solid var(--line); flex: none; }
-
 .g-lead {
   font-size: 18px;
   line-height: 1;

@@ -7,6 +7,7 @@
  * 每个格子右上角「⋯ → 编辑」改自己的配置，关闭后设置页可再打开。
  */
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import dayjs from 'dayjs'
 import { invoke } from '@tauri-apps/api/core'
 import { App as AntApp } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
@@ -49,8 +50,8 @@ const clock = ref<ClockSettings>({
 const clockBusy = ref(false)
 
 interface CityHit {
-  code: string
-  name: string
+  station: string
+  city: string
 }
 const cityOptions = ref<{ value: string; label: string }[]>([])
 let cityTimer: number | undefined
@@ -61,7 +62,11 @@ function searchCities(q: string) {
   cityTimer = window.setTimeout(async () => {
     try {
       const list = await invoke<CityHit[]>('weather_search', { query })
-      cityOptions.value = list.map((c) => ({ value: `${c.name}|${c.code}`, label: c.name }))
+      // 小米 locationKey 形如 weathercn:101010100 → 取数字码给时钟（统一走小米天气）
+      cityOptions.value = list.map((c) => ({
+        value: `${c.city}|${c.station.replace('weathercn:', '')}`,
+        label: c.city,
+      }))
     } catch (e) {
       console.error('[widgets] weather_search failed', e)
     }
@@ -149,9 +154,8 @@ const WIDGETS: WidgetDef[] = [
   { kind: 'clock', label: '桌面时钟', emoji: '🕐', desc: '五套皮肤（极简/暖纸/玻璃/新拟物/霓虹）× 亮暗双主题，可设天气地点', single: true },
   { kind: 'incentive', label: '工作激励', emoji: '🎯', desc: '今日已挣 · 下一个小目标 · 大件心愿单', single: true },
   { kind: 'countdown', label: '倒数日', emoji: '📆', desc: '标题 · 剩余天数 · 目标日期 · 进度条' },
-  { kind: 'weather', label: '天气', emoji: '🌤️', desc: '晴 / 大风 / 暴雨 / 暴雪 四张动效卡 + 中国气象局 7 天预报' },
+  { kind: 'weather', label: '天气', emoji: '🌤️', desc: '晴 / 大风 / 暴雨 / 暴雪 四张动效卡 + 小米天气逐日预报' },
   { kind: 'album', label: '相册', emoji: '🖼️', desc: '选一个文件夹，照片轮流播放' },
-  { kind: 'apps', label: '应用管理', emoji: '▦', desc: '左侧分类 · 顶部搜索 · 应用网格 · 星标收藏' },
 ]
 
 const isSingle = (kind: string) => !!WIDGETS.find((w) => w.kind === kind)?.single
@@ -170,7 +174,18 @@ async function loadCells() {
 
 async function addWidget(kind: string, label: string) {
   try {
-    await invoke('add_cell', { kind })
+    // 相册：新增时先选照片文件夹，选完直接写进配置（取消则不创建）
+    let albumData: Record<string, unknown> | null = null
+    if (kind === 'album') {
+      const dir = await invoke<string | null>('pick_directory', { title: '选择照片文件夹' })
+      if (!dir) return
+      const info = await invoke<{ name: string; created: string }>('album_folder_info', { dir })
+      albumData = { folder: dir, folderName: info.name, folderCreated: info.created, interval: 8 }
+    }
+    const cell = await invoke<Cell>('add_cell', { kind })
+    if (albumData) {
+      await invoke('cell_set_data', { id: cell.id, data: JSON.stringify(albumData) })
+    }
     await loadCells()
     message.success(`已添加「${label}」到桌面`)
   } catch (e) {
@@ -210,28 +225,33 @@ const modalCellId = ref('')
 const modalData = ref('')
 const modalCells = computed(() => cells.value.filter((c) => c.kind === modalKind.value))
 const modalLabel = computed(() => WIDGETS.find((w) => w.kind === modalKind.value)?.label ?? '')
-
-/** 相册比例预设 → 卡片宽高（与 cells.rs 的 album_size 保持一致） */
-const RATIOS = [
-  { value: '1:1', label: '正方形 1:1（300 × 300）' },
-  { value: '4:3', label: '横版 4:3（320 × 240）' },
-  { value: '3:4', label: '竖版 3:4（240 × 320）' },
-  { value: '16:9', label: '宽屏 16:9（360 × 203）' },
-  { value: '9:16', label: '竖屏 9:16（203 × 360）' },
-  { value: '3:2', label: '照片 3:2（330 × 220）' },
-] as const
-const RATIO_SIZE: Record<string, [number, number]> = {
-  '1:1': [300, 300],
-  '4:3': [320, 240],
-  '3:4': [240, 320],
-  '16:9': [360, 203],
-  '9:16': [203, 360],
-  '3:2': [330, 220],
+/** 倒数日用自己的标题当弹窗名，一眼看出正在编辑哪一个 */
+const modalTitle = computed(() =>
+  modalKind.value === 'countdown' && form.title ? form.title : modalLabel.value,
+)
+/** 实例列表：优先用格子自定义名；倒数日没改名就用它配置里的标题，别只显示序号 */
+function displayNameOf(c: Cell, label: string, i: number): string {
+  if (c.name) return c.name
+  if (c.kind === 'countdown') {
+    const t = parseData(c.data).title
+    if (typeof t === 'string' && t) return t
+  }
+  return `${label} ${i + 1}`
 }
+
+/** 倒数日三种展示样式（互斥，用户选一种） */
+const COUNTDOWN_STYLES = [
+  { value: 'flip', label: '翻页数字（推荐）' },
+  { value: 'dots', label: '点阵数字' },
+  { value: 'ring', label: '环形进度' },
+] as const
 
 const form = reactive({
   title: '', target: undefined as unknown, start: undefined as unknown,
-  folder: '', interval: 8, ratio: '4:3',
+  countdownStyle: 'flip',
+  folder: '', interval: 8, folderName: '', folderCreated: '',
+  captionTitleSize: 10, captionDateSize: 7.5, albumTheme: 'light',
+  countdownTheme: 'light',
   timeSize: 64, showSeconds: true, showWeather: true, cityName: '北京', cityCode: '101010100',
   style: 'minimal', theme: 'dark',
 })
@@ -293,9 +313,15 @@ async function openEditor(kind: string, id: string) {
     title: '',
     target: undefined,
     start: undefined,
+    countdownStyle: 'flip',
     folder: '',
     interval: 8,
-    ratio: '4:3',
+    folderName: '',
+    folderCreated: '',
+    captionTitleSize: 10,
+    captionDateSize: 7.5,
+    albumTheme: 'light',
+    countdownTheme: 'light',
     timeSize: 64,
     showSeconds: true,
     showWeather: true,
@@ -306,9 +332,19 @@ async function openEditor(kind: string, id: string) {
   if (typeof d.title === 'string') form.title = d.title
   if (typeof d.folder === 'string') form.folder = d.folder
   if (typeof d.interval === 'number') form.interval = d.interval
-  if (typeof d.ratio === 'string') form.ratio = d.ratio
-  if (typeof d.start === 'string' && d.start) form.start = d.start as never
-  if (typeof d.target === 'string' && d.target) form.target = d.target as never
+  if (typeof d.folderName === 'string') form.folderName = d.folderName
+  if (typeof d.folderCreated === 'string') form.folderCreated = d.folderCreated
+  if (typeof d.captionTitleSize === 'number') form.captionTitleSize = d.captionTitleSize
+  if (typeof d.captionDateSize === 'number') form.captionDateSize = d.captionDateSize
+  if (d.theme === 'dark') {
+    if (kind === 'album') form.albumTheme = 'dark'
+    if (kind === 'countdown') form.countdownTheme = 'dark'
+  }
+  if (typeof d.countdownStyle === 'string') form.countdownStyle = d.countdownStyle
+  // antdv4 的 a-date-picker 只吃 dayjs 对象；直接塞 JSON 里的日期字符串会让
+  // 弹窗在渲染阶段抛错（表现为点「编辑」没反应）。这里必须转成 dayjs。
+  if (typeof d.start === 'string' && d.start) form.start = dayjs(d.start)
+  if (typeof d.target === 'string' && d.target) form.target = dayjs(d.target)
   if (kind === 'clock') {
     form.timeSize = clock.value.timeSize
     form.showSeconds = clock.value.showSeconds
@@ -389,7 +425,12 @@ async function onProvinceChange(code: string) {
 async function pickFolder() {
   try {
     const dir = await invoke<string | null>('pick_directory', { title: '选择照片文件夹' })
-    if (dir) form.folder = dir
+    if (dir) {
+      form.folder = dir
+      const info = await invoke<{ name: string; created: string }>('album_folder_info', { dir })
+      form.folderName = info.name
+      form.folderCreated = info.created
+    }
   } catch (e) {
     formError.value = String(e)
   }
@@ -457,16 +498,31 @@ async function saveConfig() {
       formError.value = '请选择目标日期'
       return
     }
-    data = { title: form.title, target, start: dayText(form.start) }
+    data = {
+      title: form.title,
+      target,
+      start: dayText(form.start),
+      countdownStyle: form.countdownStyle,
+      theme: form.countdownTheme,
+    }
   } else if (modalKind.value === 'album') {
     if (!form.folder) {
       formError.value = '请选择照片文件夹'
       return
     }
+    // 创建时间/名字重新取一次，避免文件夹被改名后仍是旧值
+    let info = { name: form.folderName, created: form.folderCreated }
+    try {
+      info = await invoke<{ name: string; created: string }>('album_folder_info', { dir: form.folder })
+    } catch { /* 取不到就沿用表单里的值 */ }
     data = {
       folder: form.folder,
       interval: Math.max(2, Number(form.interval) || 8),
-      ratio: form.ratio,
+      folderName: info.name,
+      folderCreated: info.created,
+      captionTitleSize: Math.max(6, Math.min(24, Number(form.captionTitleSize) || 10)),
+      captionDateSize: Math.max(6, Math.min(24, Number(form.captionDateSize) || 7.5)),
+      theme: form.albumTheme,
     }
   } else if (modalKind.value === 'weather') {
     const hit = cities.value.find((c) => c.station === city.value)
@@ -482,10 +538,12 @@ async function saveConfig() {
   }
   try {
     await invoke('cell_set_data', { id: modalCellId.value, data: JSON.stringify(data) })
-    // 相册按比例给窗口定死宽高（Rust 侧会同步落盘并立刻改窗口尺寸）
-    if (modalKind.value === 'album') {
-      const size = RATIO_SIZE[form.ratio] ?? RATIO_SIZE['4:3']
-      await invoke('cell_apply_size', { id: modalCellId.value, w: size[0], h: size[1] })
+    // 倒数日的标题同时当格子名：列表和桌面格子都显示它，不再是「倒数日 1/2」
+    if (modalKind.value === 'countdown') {
+      const title = form.title.trim() || modalLabel.value
+      await invoke('cell_rename', { id: modalCellId.value, name: title })
+      const cell = cells.value.find((c) => c.id === modalCellId.value)
+      if (cell) cell.name = title
     }
     modalOpen.value = false
     message.success('设置已保存')
@@ -499,8 +557,10 @@ onMounted(async () => {
   await Promise.all([loadClock(), loadCells(), loadPayWidget(), searchCities('')])
   try {
     offWidgetEdit = await winListen<{ id: string; kind: string }>('widget-open-settings', (e) => {
-      void invoke('widget_clear_pending').catch(() => {})
-      void openEditor(e.payload.kind, e.payload.id)
+      // 先确保配置面板真的打开，再清 pending；失败时留着下次还能取，不会「点一下就没了」
+      void openEditor(e.payload.kind, e.payload.id).then(() => {
+        void invoke('widget_clear_pending').catch(() => {})
+      })
     })
   } catch {
     /* 浏览器预览 */
@@ -534,7 +594,13 @@ onUnmounted(() => offWidgetEdit?.())
           </header>
 
           <!-- 组件预览：和实际放到桌面上是同一套渲染 -->
-          <div class="wc-preview">
+          <div
+            class="wc-preview"
+            :class="{
+              'wc-preview--bare': w.kind === 'album' || w.kind === 'countdown',
+              'wc-preview--poster': w.kind === 'album',
+            }"
+          >
             <div v-if="w.kind === 'clock'" class="pw-clock">
               <div class="pwc-time" :style="{ fontSize: `${Math.min(38, Math.max(22, clock.timeSize / 2))}px` }">10:24</div>
               <div class="pwc-date">11 月 17 日 星期二 · 农历十月初八</div>
@@ -546,7 +612,7 @@ onUnmounted(() => offWidgetEdit?.())
             </div>
             <CountdownWidget
               v-else-if="w.kind === 'countdown'"
-              data='{"title":"结婚纪念日","target":"2026-12-24"}'
+              data='{"title":"结婚纪念日","target":"2026-12-24","countdownStyle":"flip"}'
               title="结婚纪念日"
             />
             <div v-else-if="w.kind === 'weather'" class="pw-fixed">
@@ -571,7 +637,7 @@ onUnmounted(() => offWidgetEdit?.())
     <!-- 组件配置弹窗 -->
     <a-modal
       v-model:open="modalOpen"
-      :title="`设置 · ${modalLabel}`"
+      :title="`设置 · ${modalTitle}`"
       ok-text="保存"
       cancel-text="取消"
       :confirm-loading="false"
@@ -637,12 +703,25 @@ onUnmounted(() => offWidgetEdit?.())
         <template v-else-if="modalKind === 'countdown'">
           <label class="cfg-row"><span>标题</span><a-input v-model:value="form.title" maxlength="24" placeholder="例如：结婚纪念日" /></label>
           <label class="cfg-row">
+            <span>展示样式</span>
+            <a-select v-model:value="form.countdownStyle" style="width: 100%">
+              <a-select-option v-for="s in COUNTDOWN_STYLES" :key="s.value" :value="s.value">{{ s.label }}</a-select-option>
+            </a-select>
+          </label>
+          <label class="cfg-row">
             <span>目标日期</span>
             <a-date-picker v-model:value="form.target as any" style="width: 100%" placeholder="选择日期" format="YYYY年M月D日" />
           </label>
           <label class="cfg-row">
             <span>起始日期</span>
             <a-date-picker v-model:value="form.start as any" style="width: 100%" placeholder="可不填" format="YYYY年M月D日" />
+          </label>
+          <label class="cfg-row">
+            <span>外观</span>
+            <a-select v-model:value="form.countdownTheme" style="width: 100%">
+              <a-select-option value="light">浅色玻璃</a-select-option>
+              <a-select-option value="dark">黑色玻璃（深色）</a-select-option>
+            </a-select>
           </label>
           <p class="cfg-hint">起始日期只用于进度条；不填则按「今天往前 30 天」计算。</p>
         </template>
@@ -665,17 +744,11 @@ onUnmounted(() => offWidgetEdit?.())
 
         <template v-else-if="modalKind === 'album'">
           <label class="cfg-row">
-            <span>展示比例</span>
-            <a-select v-model:value="form.ratio" style="width: 100%">
-              <a-select-option v-for="r in RATIOS" :key="r.value" :value="r.value">{{ r.label }}</a-select-option>
-            </a-select>
-          </label>
-          <p class="cfg-hint">尺寸随比例固定（不可拖拽缩放），图片按 cover 铺满整个盒子并居中。</p>
-          <label class="cfg-row">
             <span>照片文件夹</span>
             <a-input :value="form.folder" readonly placeholder="未选择" />
           </label>
           <a-button size="small" style="margin-bottom: 10px" @click="pickFolder">选择文件夹</a-button>
+          <p class="cfg-hint">海报下方显示文件夹名与创建时间；整张卡铺满窗口，无外框。</p>
           <label class="cfg-row">
             <span>切换间隔（秒）</span>
             <!-- 不能给 100%：`.cfg-row` 是 flex 行，行内 100% 是**整行宽**（前面还有 84px 标签），
@@ -687,6 +760,34 @@ onUnmounted(() => offWidgetEdit?.())
               size="small"
               style="width: 132px; flex: none"
             />
+          </label>
+          <label class="cfg-row">
+            <span>文件夹名字号</span>
+            <a-input-number
+              v-model:value="form.captionTitleSize"
+              :min="6"
+              :max="24"
+              size="small"
+              style="width: 132px; flex: none"
+            />
+          </label>
+          <label class="cfg-row">
+            <span>创建时间字号</span>
+            <a-input-number
+              v-model:value="form.captionDateSize"
+              :min="6"
+              :max="24"
+              :step="0.5"
+              size="small"
+              style="width: 132px; flex: none"
+            />
+          </label>
+          <label class="cfg-row">
+            <span>外观</span>
+            <a-select v-model:value="form.albumTheme" style="width: 100%">
+              <a-select-option value="light">浅色玻璃</a-select-option>
+              <a-select-option value="dark">黑色玻璃（深色）</a-select-option>
+            </a-select>
           </label>
         </template>
 
@@ -703,7 +804,7 @@ onUnmounted(() => offWidgetEdit?.())
     >
       <div class="list-body">
         <div v-for="(c, i) in listCells" :key="c.id" class="list-row">
-          <span class="lr-name">{{ c.name || `${listLabel} ${i + 1}` }}</span>
+          <span class="lr-name" :title="displayNameOf(c, listLabel, i)">{{ displayNameOf(c, listLabel, i) }}</span>
           <span class="lr-state">{{ c.visible ? '显示中' : '已隐藏' }}</span>
           <a-button size="small" type="primary" @click="listEdit(c)">编辑</a-button>
           <a-button v-if="!isSingle(listKind)" size="small" @click="toggleVisible(c)">
@@ -798,6 +899,28 @@ onUnmounted(() => offWidgetEdit?.())
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+/* 相册 / 倒数日：组件自己就是整张玻璃卡，预览不再套一层黑底格子 */
+.wc-preview--bare {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  /* 模拟一点壁纸色，让半透明玻璃能透出东西而不是一片死黑 */
+  background-image:
+    radial-gradient(circle at 20% 16%, rgba(126, 160, 232, .46), transparent 56%),
+    radial-gradient(circle at 82% 80%, rgba(226, 164, 120, .4), transparent 52%);
+}
+/* 相册预览按竖版 3:4 展示，不能被预览框拉成横扁 */
+.wc-preview--poster {
+  align-items: center;
+  justify-content: center;
+}
+.wc-preview--poster > * {
+  flex: none;
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  aspect-ratio: 3 / 4;
 }
 /* 固定尺寸组件：预览里按真实宽高比缩，不跟着预览框被拉扁 */
 .pw-fixed {
@@ -925,6 +1048,16 @@ onUnmounted(() => offWidgetEdit?.())
 }
 .cfg-row > .ant-slider {
   width: 100%;
+}
+.cfg-color {
+  flex: none;
+  width: 46px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid rgba(127, 127, 127, .38);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
 }
 .cfg-hint {
   margin: 0;

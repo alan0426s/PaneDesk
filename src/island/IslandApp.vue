@@ -15,6 +15,10 @@ import qqIcon from '@/assets/brands/qq.png'
 import wechatIcon from '@/assets/brands/wechat.png'
 import notifyIcon from '@/assets/brands/notify.svg'
 import dayjs from 'dayjs'
+import zhCN from 'ant-design-vue/es/locale/zh_CN'
+import { theme as antdTheme } from 'ant-design-vue'
+// TimePicker 底层是 dayjs，必须让 zh-cn locale 生效（ConfigProvider 的 locale 管不到星期/按钮）
+import '@/shared/antd-zh'
 import { repeatLabel } from '@/workbench/use-workbench'
 import type { WbSettings, WbTodo } from '@/workbench/use-workbench'
 
@@ -81,6 +85,24 @@ const cfg = ref<IslandSettings>({
   autoHide: true,
   showSysmon: true,
 })
+/** antd 浮层（TimePicker 面板）跟随岛的深/浅玻璃主题：黑岛=暗色面板，不再白底刺眼 */
+const islandAntdTheme = computed(() => {
+  const dark = cfg.value.glass !== 'light'
+  return {
+    algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
+    token: {
+      colorPrimary: dark ? '#ff6b6b' : '#c2410c',
+      colorBgContainer: dark ? '#1c1c20' : '#ffffff',
+      colorBgElevated: dark ? '#242428' : '#ffffff',
+      colorText: dark ? '#f0f0f3' : '#1b1b22',
+      colorTextPlaceholder: dark ? '#8a8a94' : '#9aa0aa',
+      colorBorder: dark ? '#3a3a42' : '#e2e4ea',
+      colorFillAlter: dark ? '#2a2a30' : '#f5f6f8',
+      borderRadius: 9,
+      controlHeight: 30,
+    },
+  }
+})
 /** 是否收起在屏幕顶部之外（Rust 光标看守控制） */
 const hidden = ref(true)
 const ready = ref(false)
@@ -96,10 +118,22 @@ async function loadGameAvoid() {
 async function toggleGameAvoid() {
   try { gameAvoidOn.value = await invoke<boolean>('dock_game_toggle') } catch { /* 忽略 */ }
 }
-const page = ref<'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' | 'focus' | 'water' | 'alarm'>('todo')
+/** 初始页：支持 ?page=focus|water|alarm 深链（验收/调试用），缺省待办 */
+const initialPage = (() => {
+  try {
+    const p = new URLSearchParams(location.search).get('page')
+    if (p && ['todo', 'clip', 'msg', 'music', 'memo', 'weather', 'focus', 'water', 'alarm', 'monitor'].includes(p))
+      return p as 'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' | 'focus' | 'water' | 'alarm' | 'monitor'
+  } catch { /* 非浏览器环境 */ }
+  return 'todo' as const
+})()
+type IslandPage = 'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' | 'focus' | 'water' | 'alarm' | 'monitor'
+const page = ref<IslandPage>(initialPage)
 
 /** 「更多」二级面板：左侧菜单 + 右侧内容。点顶部其它 tab 会退出更多面板。 */
 const moreOpen = ref(false)
+/** 深链指向更多面板时默认展开二级菜单；监控已是主 Tab，不走二级菜单 */
+if (['focus', 'water', 'alarm'].includes(initialPage)) moreOpen.value = true
 let moreBack: 'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' = 'todo'
 
 function goPage(p: typeof page.value) {
@@ -127,11 +161,13 @@ function moreDot(id: 'focus' | 'water' | 'alarm'): boolean {
   return false
 }
 
-/* ---------------- 专注 + 喝水 ---------------- */
+/* ---------------- 专注 + 饮水 ---------------- */
 interface Pomo {
   phase: 'focus' | 'rest'
   remaining: number
   running: boolean
+  focusMinutes: number
+  restMinutes: number
 }
 interface Water {
   date: string
@@ -142,6 +178,8 @@ interface Water {
   startHour: number
   endHour: number
   remind: boolean
+  lastReminderMin?: number
+  message?: string
 }
 interface FocusWaterState {
   pomo: Pomo
@@ -160,6 +198,8 @@ interface IslandAlarm {
 const alarms = ref<IslandAlarm[]>([])
 const alarmDraftTitle = ref('该起床了')
 const alarmDraftTime = ref(dayjs('08:00', 'HH:mm'))
+/** 时间选择面板受控开合：岛收起/隐藏时必须关掉，否则浮层挂在 body 上残留 */
+const alarmPickerOpen = ref(false)
 const alarmDraftDays = ref<number[]>([1, 2, 3, 4, 5, 6, 7])
 const ALARM_DAYS = ['一', '二', '三', '四', '五', '六', '日']
 const alarmMode = ref<'popup' | 'island'>('popup')
@@ -215,8 +255,8 @@ function alarmDaysText(a: IslandAlarm) {
 }
 
 const fw = ref<FocusWaterState>({
-  pomo: { phase: 'focus', remaining: 1500, running: false },
-  water: { date: '', drunk: 0, goal: 2000, serving: 250, interval: 45, startHour: 9, endHour: 22, remind: true },
+  pomo: { phase: 'focus', remaining: 1500, running: false, focusMinutes: 25, restMinutes: 5 },
+  water: { date: '', drunk: 0, goal: 2000, serving: 250, interval: 45, startHour: 9, endHour: 22, remind: true, lastReminderMin: 0, message: '饮水提醒，喝一杯水吧！' },
 })
 async function loadFocusWater() {
   try { fw.value = await invoke<FocusWaterState>('focus_water_state') } catch { /* 非 Tauri */ }
@@ -224,6 +264,26 @@ async function loadFocusWater() {
 async function fwCmd(cmd: string) {
   try { fw.value = await invoke<FocusWaterState>(cmd) } catch { /* 忽略 */ }
 }
+/** 饮水提醒开关：走 focus_water_settings 的 water_remind 参数 */
+async function toggleWaterRemind() {
+  const next = !fw.value.water.remind
+  fw.value.water.remind = next
+  try {
+    fw.value = await invoke<FocusWaterState>('focus_water_settings', { waterRemind: next })
+  } catch {
+    fw.value.water.remind = !next
+  }
+}
+
+/** 下次饮水时间：按上次提醒/当前时间 + 间隔推算 */
+const nextWaterAt = computed(() => {
+  const w = fw.value.water
+  const base = w.lastReminderMin && w.lastReminderMin > 0
+    ? dayjs(w.lastReminderMin * 60_000)
+    : dayjs()
+  return base.add(w.interval, 'minute').format('HH:mm')
+})
+
 async function togglePhase() {
   try {
     fw.value = await invoke<FocusWaterState>('focus_set_phase', {
@@ -237,6 +297,17 @@ let focusTimer = 0
 watch(() => [fw.value.pomo.remaining, fw.value.pomo.running] as const, ([rem]) => { focusLeft.value = Math.ceil(rem) }, { immediate: true })
 const fmtMin = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
 const waterPct = computed(() => Math.min(100, Math.round((fw.value.water.drunk / Math.max(1, fw.value.water.goal)) * 100)))
+
+/** 顶部实时时钟：展开面板右上角显示日期 / 星期 / 时间 */
+const now = ref(dayjs())
+/** 圆环进度按剩余时间占比画（设置页改时长后自动跟随，不再写死 25/5） */
+const focusTotal = computed(() =>
+  (fw.value.pomo.phase === 'focus' ? fw.value.pomo.focusMinutes : fw.value.pomo.restMinutes) * 60,
+)
+const focusRatio = computed(() =>
+  Math.max(0, Math.min(1, focusLeft.value / Math.max(1, focusTotal.value))),
+)
+const weekdayText = computed(() => `周${'日一二三四五六'[now.value.day()]}`)
 
 /* ---------------- 待办（工作台同一份） ---------------- */
 const todos = ref<WbTodo[]>([])
@@ -254,17 +325,124 @@ function scheduledToday(t: WbTodo): boolean {
   const r = t.repeat ?? 0
   return r === 0 ? !(t.date && t.date !== todayKey) : (r & (1 << todayWeekday)) !== 0
 }
-/** 今天是否算完成（岛仔 model.rs::done_for：重复待办按 doneOn==今天，次日自动重置） */
+/** 指定日期是否算完成：一次性看 done；重复按 doneDates 集合（兼容旧 doneOn） */
+function doneOnDate(t: WbTodo, key: string): boolean {
+  if ((t.repeat ?? 0) === 0) return t.done
+  // 新数据带 doneDates 数组时以它为准（空数组=没有任何一天完成）；
+  // 只有旧数据缺字段才回退 doneOn，避免取消后 doneOn 还在导致「取消不掉」。
+  if (Array.isArray(t.doneDates)) return t.doneDates.includes(key)
+  return t.doneOn === key
+}
+/** 今天是否算完成（岛仔 model.rs::done_for，次日自动重置） */
 function doneToday(t: WbTodo): boolean {
-  return (t.repeat ?? 0) === 0 ? t.done : t.doneOn === todayKey
+  return doneOnDate(t, todayKey)
 }
 const todayTodos = computed(() =>
   todos.value
     .filter(scheduledToday)
     .sort((a, b) => Number(doneToday(a)) - Number(doneToday(b)) || a.time.localeCompare(b.time)),
 )
+/**
+ * 待办周视图：锚点日 ±3 共 7 列（仿桌面待办格子 TodoCardApp）。
+ * 一次性的按 date 归列；重复待办按位掩码判断那天是否执行。
+ */
+const weekColumns = computed(() => {
+  const out: Array<{
+    key: string
+    md: string
+    wd: string
+    isToday: boolean
+    items: WbTodo[]
+  }> = []
+  const base = new Date()
+  for (let i = -3; i <= 3; i++) {
+    const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i)
+    const p = (n: number) => String(n).padStart(2, '0')
+    const key = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+    const weekday = (d.getDay() + 6) % 7 // 周一=0
+    const items = todos.value
+      .filter((t) => {
+        const r = t.repeat ?? 0
+        if (r === 0) return (t.date || todayKey) === key
+        return (r & (1 << weekday)) !== 0
+      })
+      .sort((a, b) => Number(doneOnDate(a, key)) - Number(doneOnDate(b, key)) || a.time.localeCompare(b.time))
+    out.push({
+      key,
+      md: `${d.getMonth() + 1}/${d.getDate()}`,
+      wd: '日一二三四五六'[d.getDay()],
+      isToday: i === 0,
+      items,
+    })
+  }
+  return out
+})
+
 const repeatDraft = ref(0)
 const REPEAT_CYCLE = [0, 0b1111111, 0b0011111, 0b1100000, 0b1010101, 0b0101010]
+
+/* ---------------- Planner：月历 + 某一天待办（照 BrimDeck，只支持单日） ---------------- */
+/** 月历当前显示的月份（dayjs 月初），选中日 YYYY-MM-DD */
+const plannerMonth = ref(dayjs().startOf('month'))
+const plannerDate = ref(dayjs().format('YYYY-MM-DD'))
+const plannerDraft = ref('')
+
+/** 6 周 × 7 天，前后月份补齐（BrimDeck 月历固定 6 周） */
+const plannerCells = computed(() => {
+  const first = plannerMonth.value
+  // 周一为一周起点：first.day() 是周日=0，转成周一=0 的偏移
+  const offset = (first.day() + 6) % 7
+  const start = first.subtract(offset, 'day')
+  const out: Array<{ key: string; d: number; inMonth: boolean; isToday: boolean; isSelected: boolean; count: number; done: number }> = []
+  for (let i = 0; i < 42; i++) {
+    const day = start.add(i, 'day')
+    const key = day.format('YYYY-MM-DD')
+    // 重复规则已移除：历史重复待办也按其归属日显示，勾选/取消只作用于选中那天
+    const dayTodos = todos.value.filter((t) => (t.date || todayKey) === key)
+    out.push({
+      key,
+      d: day.date(),
+      inMonth: day.month() === first.month(),
+      isToday: key === todayKey,
+      isSelected: key === plannerDate.value,
+      count: dayTodos.length,
+      done: dayTodos.filter((t) => doneOnDate(t, key)).length,
+    })
+  }
+  return out
+})
+
+/** 选中日的待办（date 为空视为今天；历史重复待办同样按归属日显示，勾选/取消只作用于那天） */
+const plannerTodos = computed(() =>
+  todos.value
+    .filter((t) => (t.date || todayKey) === plannerDate.value)
+    .sort((a, b) => Number(doneOnDate(a, plannerDate.value)) - Number(doneOnDate(b, plannerDate.value)) || a.time.localeCompare(b.time)),
+)
+
+function plannerPick(key: string) {
+  plannerDate.value = key
+}
+function plannerShiftMonth(delta: number) {
+  plannerMonth.value = plannerMonth.value.add(delta, 'month')
+}
+function plannerToday() {
+  plannerMonth.value = dayjs().startOf('month')
+  plannerDate.value = todayKey
+}
+/** 在选中日新增待办：time 用当前时分，due 不设，repeat=0（永远只属于这一天） */
+function plannerAdd() {
+  const text = plannerDraft.value.trim()
+  if (!text) return
+  const hhmm = dayjs().format('HH:mm')
+  void applyTodos(invoke<WbTodo[]>('todo_add', {
+    date: plannerDate.value,
+    text,
+    time: hhmm,
+    due: null,
+    repeat: 0,
+  }))
+  plannerDraft.value = ''
+}
 
 async function loadTodos() {
   try {
@@ -285,8 +463,9 @@ async function applyTodos(p: Promise<WbTodo[]>) {
   }
 }
 
-function toggleTodo(t: WbTodo) {
-  void applyTodos(invoke<WbTodo[]>('todo_toggle', { id: t.id }))
+/** date 缺省=今天；周视图传对应列日期，让重复待办每天独立勾选 */
+function toggleTodo(t: WbTodo, date?: string) {
+  void applyTodos(invoke<WbTodo[]>('todo_toggle', { id: t.id, date: date ?? null }))
 }
 
 /** 点闹钟按钮：循环切换重复规则（岛仔 7 个星期 chip 的紧凑版） */
@@ -304,7 +483,7 @@ function cycleRepeat(t: WbTodo) {
   )
 }
 
-/** 专注/喝水/待办到点：统一用岛的横幅提示（4.5s 自动收起） */
+/** 专注/饮水/待办到点：统一用岛的横幅提示（4.5s 自动收起） */
 function notifyOnce(text: string) {
   showBanner({
     id: `fw-${Date.now()}`,
@@ -707,6 +886,7 @@ async function pollMedia() {
   try {
     const prevKey = `${media.value.title}|${media.value.artist}`
     media.value = await invoke<MediaSnapshot>('media_snapshot')
+    syncLiked()
     settleSeekHold()
     // 静默期内不拿旧位置覆盖目标
     if (!seekHolding()) playPos.value = media.value.position
@@ -737,7 +917,30 @@ function tickProgress() {
   playPos.value = p
 }
 
-async function mediaAct(action: 'prev' | 'toggle' | 'next' | 'seek' | 'volume', value?: number) {
+/** 循环模式（off / all / one）与收藏：SMTC 无对应命令，做成本地状态，仅影响岛内显示 */
+const repeatMode = ref<'off' | 'all' | 'one'>('off')
+const liked = ref(false)
+const likedKey = ref('')
+
+function syncLiked() {
+  const key = `${media.value.app}|${media.value.title}|${media.value.artist}`
+  if (key !== likedKey.value) {
+    likedKey.value = key
+    try { liked.value = localStorage.getItem(`island:like:${key}`) === '1' } catch { liked.value = false }
+  }
+}
+
+async function mediaAct(action: 'prev' | 'toggle' | 'next' | 'seek' | 'volume' | 'repeat' | 'like', value?: number) {
+  // SMTC 没有循环 / 收藏的写命令：这里的两个按钮只切岛内状态，不错误地触发播放/暂停
+  if (action === 'repeat') {
+    repeatMode.value = repeatMode.value === 'off' ? 'all' : repeatMode.value === 'all' ? 'one' : 'off'
+    return
+  }
+  if (action === 'like') {
+    liked.value = !liked.value
+    try { localStorage.setItem(`island:like:${likedKey.value}`, liked.value ? '1' : '0') } catch { /* 忽略 */ }
+    return
+  }
   try {
     await invoke('media_action', { action, value: value ?? null })
     window.setTimeout(() => void pollMedia(), 120)
@@ -821,6 +1024,14 @@ interface SysSnapshot {
 
 const sysmon = ref<SysSnapshot | null>(null)
 
+/** 网速格式化：字节/秒 → 自适应单位 */
+function netText(bytes?: number): string {
+  const b = Math.max(0, Number(bytes) || 0)
+  if (b >= 1024 * 1024) return `${(b / 1048576).toFixed(1)} MB/s`
+  if (b >= 1024) return `${(b / 1024).toFixed(0)} KB/s`
+  return `${b.toFixed(0)} B/s`
+}
+
 async function loadSysmon() {
   try {
     sysmon.value = await invoke<SysSnapshot | null>('sysmon_snapshot')
@@ -831,6 +1042,44 @@ async function loadSysmon() {
 
 function pct(v?: number): string {
   return `${Math.round(v ?? 0)}%`
+}
+
+/** 进程排行（照 BrimDeck 监控页：内存占用 / 网络排行 Top10） */
+interface ProcRank {
+  name: string
+  pid: number
+  memMb: number
+  netKb: number
+  icon?: string | null
+}
+const genericAppIcon =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#8aa0b8" stroke-width="1.6"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M8 12h8M12 8v8"/></svg>',
+  )
+const procRank = ref<{ byMemory: ProcRank[]; byNet: ProcRank[]; netAvailable: boolean }>({
+  byMemory: [],
+  byNet: [],
+  netAvailable: true,
+})
+const rankTab = ref<'memory' | 'net'>('net')
+async function loadRanking() {
+  try {
+    procRank.value = await invoke<{
+      byMemory: ProcRank[]
+      byNet: ProcRank[]
+      netAvailable: boolean
+    }>('process_ranking', { top: 10 })
+  } catch {
+    /* 非 Tauri 环境 */
+  }
+}
+/** 排行条宽：按当前列表第一行归一化 */
+function rankPct(r: ProcRank, _i: number): number {
+  const list = rankTab.value === 'memory' ? procRank.value.byMemory : procRank.value.byNet
+  const max = list[0] ? (rankTab.value === 'memory' ? list[0].memMb : list[0].netKb) : 0
+  const v = rankTab.value === 'memory' ? r.memMb : r.netKb
+  return max > 0 ? Math.max(4, v / max * 100) : 0
 }
 
 /** 网速：字节/秒 → B / K / M / G，折叠条里只留数值，单位靠 ↑↓ 区分方向 */
@@ -878,22 +1127,40 @@ const messenger = ref<MessengerState>({
   wechat: { enabled: true, status: 'waiting', pending: false },
   wechatShow: true,
 })
-const msgBrand = ref<'notify' | 'wechat' | 'qq'>('notify')
+const msgFilter = ref<'all' | 'unread'>('all')
 const seenQq = ref<Set<string>>(new Set())
 
 const isQqItem = (m: NotifyItem) => /qq/i.test(`${m.aumid || ''} ${m.app || ''}`)
 const allNotifyItems = computed(() => messenger.value.notifications.items)
-const qqItems = computed(() => allNotifyItems.value.filter(isQqItem))
+/** 通知详情流：全部通知，按时间倒序（应用名 + 标题 + 多行正文） */
+const filteredNotices = computed(() => {
+  const list = msgFilter.value === 'unread'
+    ? allNotifyItems.value.filter((i) => !seenQq.value.has(i.id) || i.id === selectedNoticeId.value)
+    : allNotifyItems.value
+  return [...list].sort((a, b) => b.createdAt - a.createdAt)
+})
 const notifyItems = computed(() => allNotifyItems.value.filter((m) => !isQqItem(m)))
 const notifyUnread = computed(
   () => notifyItems.value.filter((i) => !seenQq.value.has(i.id)).length,
 )
 const qqUnread = computed(
-  () => qqItems.value.filter((i) => !seenQq.value.has(i.id)).length,
+  () => allNotifyItems.value.filter((i) => isQqItem(i) && !seenQq.value.has(i.id)).length,
 )
 const msgUnread = computed(
   () => notifyUnread.value + qqUnread.value + (messenger.value.wechatShow && messenger.value.wechat.pending ? 1 : 0),
 )
+
+/** 通知双栏：左详情、右列表。选中即标已读；未读筛选里保留当前选中项，避免点一下就从列表消失 */
+const selectedNoticeId = ref('')
+const selectedNotice = computed(() => filteredNotices.value.find((i) => i.id === selectedNoticeId.value) ?? filteredNotices.value[0] ?? null)
+function selectNotice(m: NotifyItem) {
+  selectedNoticeId.value = m.id
+  if (!seenQq.value.has(m.id)) {
+    const next = new Set(seenQq.value)
+    next.add(m.id)
+    seenQq.value = next
+  }
+}
 
 /** 弹窗左侧图标：QQ / 微信用应用默认图标，其余用通知自带图标 */
 function bannerIcon(item: NotifyItem | null): string {
@@ -991,7 +1258,7 @@ function showBanner(item: NotifyItem, ms = 4500) {
   requestAnimationFrame(() => {
     bannerShown.value = true
   })
-  // action=alarm 常驻不自动收；喝水等提醒给更长时间
+  // action=alarm 常驻不自动收；饮水等提醒给更长时间
   if (item.action !== 'alarm') {
     bannerTimer = window.setTimeout(() => hideBanner(false), ms)
   }
@@ -1068,7 +1335,6 @@ async function openSource(m: NotifyItem, fromBanner = false) {
     if (fromBanner) {
       // 打不开应用时退回通知列表，至少能看到内容
       page.value = 'msg'
-      msgBrand.value = isQqItem(m) ? 'qq' : 'notify'
       expand()
     }
   }
@@ -1127,6 +1393,7 @@ function expand() {
 }
 
 function collapse() {
+  alarmPickerOpen.value = false
   if (!expanded.value) return
   expanded.value = false
   void invoke('island_set_mode', { mode: 'collapsed' }).catch(() => {})
@@ -1134,6 +1401,7 @@ function collapse() {
 
 function applyMode(mode: string) {
   expanded.value = mode === 'expanded'
+  if (!expanded.value) alarmPickerOpen.value = false
 }
 
 let moveOff: (() => void) | undefined
@@ -1170,6 +1438,12 @@ function openSettings() {
   collapse()
 }
 
+/** 饮水页「设置」：直达「提醒 → 饮水提醒」，不再跳到灵动岛设置 */
+function openWaterSettings() {
+  void invoke('island_open_water_settings').catch(() => {})
+  collapse()
+}
+
 /** 岛内直开工作台：先收起岛（它是置顶窗，留着会盖住工作台顶部） */
 /** 岛上不再内嵌新增表单：直接切到主窗「待办」设置页 */
 function openTodoSettings() {
@@ -1190,14 +1464,67 @@ function onKey(e: KeyboardEvent) {
 }
 
 /* ---------------- 折叠态文案 ---------------- */
-const pendingTodo = computed(() => todayTodos.value.filter((t) => !t.done).length)
+const pendingTodo = computed(() => todayTodos.value.filter((t) => !doneToday(t)).length)
+const doneTodo = computed(() => todayTodos.value.filter((t) => doneToday(t)).length)
 
-const collapsedTitle = computed(() => {
-  if (messenger.value.wechat.pending) return '微信有新提醒'
-  if (notifyUnread.value > 0) return `${notifyUnread.value} 条通知`
-  if (media.value.available && media.value.title) return media.value.title
-  return pendingTodo.value ? `${pendingTodo.value} 项待办` : '暂无待办'
+/**
+ * 折叠态活动聚合（HIG Live Activities / Compact）：
+ * 一次只让一个活动做 leading，其余降成 trailing 的一个状态值。
+ * 优先级：通知 > 微信 > 专注 > 音乐 > 待办；全空时是「桌面待机」。
+ */
+type ActivityKind = 'alert' | 'music' | 'focus' | 'water' | 'todo' | 'idle'
+interface CompactActivity {
+  kind: ActivityKind
+  label: string
+  title: string
+  sub: string
+  /** trailing 主数值（高对比、大字重） */
+  stat: string
+  /** trailing 辅助单位 */
+  unit: string
+  /** 0–100，有值时画迷你进度 */
+  progress: number | null
+}
+const activity = computed<CompactActivity>(() => {
+  if (messenger.value.wechat.pending)
+    return {
+      kind: 'alert', label: '微信', title: '微信有新提醒', sub: '点开查看消息',
+      stat: '新', unit: '提醒', progress: null,
+    }
+  if (notifyUnread.value > 0)
+    return {
+      kind: 'alert', label: '通知', title: `${notifyUnread.value} 条通知`, sub: '来自系统通知中心',
+      stat: String(notifyUnread.value), unit: '条', progress: null,
+    }
+  if (fw.value.pomo.running && focusLeft.value > 0) {
+    const m = Math.floor(focusLeft.value / 60)
+    const s = focusLeft.value % 60
+    return {
+      kind: 'focus', label: '专注', title: '专注中', sub: fw.value.pomo.phase === 'rest' ? '休息一下' : '保持节奏',
+      stat: `${m}:${String(s).padStart(2, '0')}`, unit: '剩余', progress: null,
+    }
+  }
+  if (media.value.available && media.value.title) {
+    const pct = media.value.duration ? Math.round((media.value.position / media.value.duration) * 100) : 0
+    return {
+      kind: 'music', label: '音乐', title: media.value.title, sub: media.value.artist || '正在播放',
+      stat: media.value.playing ? String(Math.max(0, pct)) : '‖', unit: media.value.playing ? '%' : '已暂停',
+      progress: media.value.playing ? Math.min(100, Math.max(0, pct)) : null,
+    }
+  }
+  if (pendingTodo.value)
+    return {
+      kind: 'todo', label: '待办', title: `${pendingTodo.value} 项待办`, sub: '今天还没完成',
+      stat: String(pendingTodo.value), unit: '项', progress: null,
+    }
+  return {
+    kind: 'idle', label: '桌面', title: '桌面待机', sub: '点开使用灵动岛',
+    stat: '·', unit: '', progress: null,
+  }
 })
+
+const collapsedTitle = computed(() => activity.value.title)
+
 const footerText = computed(() => {
   const parts = [
     `${pendingTodo.value} 项待办`,
@@ -1216,13 +1543,15 @@ const stageStyle = computed(() => ({
   '--collapsed-w': cfg.value.showSysmon ? '620px' : '380px',
 }))
 
-/* ---------------- 天气（中国气象网 nmc） ----------------
+/* ---------------- 天气（小米天气） ----------------
  * 地区列表存在 weather.json（Rust 侧管理，最多 5 个），岛上只负责展示与切换。
  * 每个地区一条 3 天预报；后端对同一站点有 20 分钟缓存，切来切去不会重复打接口。 */
 interface WRegion {
   station: string
   city: string
   province?: string
+  lat?: number
+  lng?: number
 }
 interface WDay {
   date: string
@@ -1234,6 +1563,18 @@ interface WDay {
   wind: string
   dayIcon: string
   nightIcon: string
+  pop?: string
+}
+interface WHour {
+  time: string
+  temp: string
+  code: string
+  icon: string
+}
+interface WWarning {
+  title: string
+  level: string
+  text: string
 }
 interface WNow {
   city: string
@@ -1245,6 +1586,9 @@ interface WNow {
   updated: string
   icon: string
   days: WDay[]
+  hours?: WHour[]
+  warnings?: WWarning[]
+  aqi?: string
 }
 
 const wRegions = ref<WRegion[]>([])
@@ -1261,6 +1605,73 @@ const wToday = computed(() => (wNow.value?.days ?? [])[0] ?? null)
 const wNext = computed(() => (wNow.value?.days ?? []).slice(1, 4))
 /** 展开中的那一天（date）；空串 = 都收起 */
 const wOpen = ref('')
+/** 天气右栏切换：照 BrimDeck 小时 / 多日 / 详情三页 */
+const wxPane = ref<'hours' | 'days' | 'details'>('hours')
+
+/* 逐小时折线图：照 BrimDeck WeatherView.Hours —— 天气图标在上、平滑温度曲线 + 圆点数值、
+ * 小时标签在下、当前小时竖线；整条时间轴可横向滚动。小米接口只有 24 小时数据，无降水概率列。 */
+const wxChartScroll = ref<HTMLElement | null>(null)
+const wxHourRows = computed(() => (wNow.value?.hours ?? []).map((h, i) => {
+  const n = Number(h.temp)
+  return {
+    i,
+    time: h.time,
+    icon: h.icon,
+    label: h.time.slice(11, 16),
+    raw: Number.isFinite(n) ? n : 0,
+    hasData: !!h.temp && Number.isFinite(n),
+  }
+}))
+const wxHourNow = computed(() => {
+  const rows = wxHourRows.value
+  if (!rows.length) return 0
+  const hh = new Date().getHours()
+  const idx = rows.findIndex((r) => Number(r.label.slice(0, 2)) >= hh)
+  return idx < 0 ? rows.length - 1 : idx
+})
+const wxChart = computed(() => {
+  const rows = wxHourRows.value
+  if (!rows.length) return null
+  const slot = 46, height = 176, top = 40, bottom = 132
+  const values = rows.map((r, i) => {
+    // 当前小时与左栏实况温度保持一致（BrimDeck 同样处理）
+    if (i === wxHourNow.value) {
+      const live = Number(wNow.value?.temp)
+      if (Number.isFinite(live) && live >= -80 && live <= 60) return live
+    }
+    return r.raw
+  })
+  const max = Math.max(...values), min = Math.min(...values)
+  const span = Math.max(1, max - min)
+  const points = rows.map((r, i) => ({
+    ...r,
+    x: (i + 0.5) * slot,
+    y: top + (max - values[i]) / span * (bottom - top),
+    value: Math.round(values[i]),
+  }))
+  const smooth = (list: typeof points): string => {
+    if (!list.length) return ''
+    let d = `M ${list[0].x.toFixed(1)} ${list[0].y.toFixed(1)}`
+    for (let i = 1; i < list.length; i++) {
+      const a = list[i - 1], b = list[i], dx = (b.x - a.x) / 3
+      d += ` C ${(a.x + dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`
+    }
+    return d
+  }
+  const now = Math.min(wxHourNow.value, points.length - 1)
+  const before = smooth(points.slice(0, now + 1))
+  const after = smooth(points.slice(now))
+  const anchor = points[now], last = points[points.length - 1]
+  const area = after ? `${after} L ${last.x.toFixed(1)} ${bottom + 18} L ${anchor.x.toFixed(1)} ${bottom + 18} Z` : ''
+  return { width: slot * rows.length, height, slot, nowX: anchor.x, points, before, after, area }
+})
+function scrollWxChart() {
+  nextTick(() => {
+    const el = wxChartScroll.value
+    if (el && wxChart.value) el.scrollLeft = Math.max(0, (wxHourNow.value - 2) * wxChart.value.slot)
+  })
+}
+watch([wxPane, () => wNow.value?.updated], scrollWxChart)
 
 /** 「阴转多云」：白天和夜间现象不同时才拼「转」 */
 function rangeText(day?: { dayText: string; nightText: string } | null): string {
@@ -1333,7 +1744,14 @@ watch(page, (p) => {
   if (p === 'weather') {
     void loadWeatherRegions().then(() => loadWeather())
   }
+  if (p === 'monitor') {
+    void loadSysmon()
+    void loadRanking()
+  }
 })
+
+/** 监控页每 2s 刷新排行（PDH 速率需要基线） */
+let rankTimer = 0
 
 /* ---------------- 生命周期 ---------------- */
 const unlisteners: Array<() => void> = []
@@ -1387,14 +1805,19 @@ onMounted(async () => {
         if (page.value === 'weather') void loadWeather()
       }),
     )
-    unlisteners.push(await winListen('island-mode', (e) => applyMode(String(e.payload))))
+    unlisteners.push(await winListen('island-mode', (e) => {
+      applyMode(String(e.payload))
+      if (String(e.payload) !== 'expanded') alarmPickerOpen.value = false
+    }))
     unlisteners.push(await winListen('island-avoid-changed', (e) => {
       avoiding.value = Boolean(e.payload)
-      if (avoiding.value) expanded.value = false
+      if (avoiding.value) { expanded.value = false; alarmPickerOpen.value = false }
     }))
     unlisteners.push(
       await winListen('island-visibility', (e) => {
         hidden.value = String(e.payload) === 'hidden'
+        // 浮层是 teleport 到 body 的，岛隐藏时不会自动关 → 必须手动收起，否则留在屏幕上
+        if (hidden.value) alarmPickerOpen.value = false
       }),
     )
     unlisteners.push(
@@ -1408,12 +1831,16 @@ onMounted(async () => {
   mediaTimer = window.setInterval(() => {
     if (!document.hidden) void pollMedia()
   }, 2000)
+  rankTimer = window.setInterval(() => {
+    if (!document.hidden && page.value === 'monitor') void loadRanking()
+  }, 2000)
   // 音乐页 250ms 本地推进进度（不请求后端）；其它页 1s 推进即可
   lyricTick = window.setInterval(() => {
     if (!document.hidden && (page.value === 'music' || media.value.playing)) tickProgress()
   }, 250)
   focusTimer = window.setInterval(() => {
     if (document.hidden) return
+    now.value = dayjs()
     if (fw.value.pomo.running && focusLeft.value > 0) focusLeft.value--
   }, 1000)
   try {
@@ -1424,14 +1851,14 @@ onMounted(async () => {
       gameAvoidOn.value = !!e.payload
     }))
     unlisteners.push(await winListen<string>('water-due', (e) => {
-      // 喝水提醒停留久一点（12s），普通通知仍 4.5s
+      // 饮水提醒停留久一点（12s），普通通知仍 4.5s
       showBanner(
         {
           id: `water:${Date.now()}`,
           aumid: '',
-          app: '喝水提醒',
+          app: '饮水提醒',
           icon: '',
-          title: String(e.payload ?? '喝水时间到了'),
+          title: String(e.payload ?? '饮水时间到了'),
           body: '',
           createdAt: Date.now(),
         },
@@ -1467,6 +1894,7 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
   window.clearInterval(mediaTimer)
+  window.clearInterval(rankTimer)
   window.clearInterval(lyricTick)
   window.clearInterval(focusTimer)
   window.clearTimeout(clipToastTimer)
@@ -1521,39 +1949,53 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 折叠条（与横幅交叉淡入淡出） -->
+      <!-- 折叠条（与横幅交叉淡入淡出）
+           HIG Compact：leading 图标底座 + 主/副两行，trailing 一个高对比状态值。
+           两端都落在同一个按钮上 → 点哪儿都能展开。 -->
       <button
         type="button"
         class="bar"
-        :class="{ out: expanded || bannerShown }"
+        :class="[`act-${activity.kind}`, { out: expanded || bannerShown }]"
+        :aria-label="`${activity.label}：${activity.title}，点击展开灵动岛`"
         @click="expand"
       >
-        <span class="dot" aria-hidden="true" />
-        <span class="bar-text">
-          <span class="bar-title">{{ collapsedTitle }}</span>
+        <span class="bar-lead">
+          <span class="act-tile" aria-hidden="true">
+            <!-- 活动线性图标：按 kind 切换 -->
+            <svg v-if="activity.kind === 'alert'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
+            <svg v-else-if="activity.kind === 'music'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="17" r="2.5"/><circle cx="17" cy="15" r="2.5"/><path d="M8.5 17V6l11-2v11"/></svg>
+            <svg v-else-if="activity.kind === 'focus'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><path d="M12 8v4l2.6 1.6M6 2.5h12"/></svg>
+            <svg v-else-if="activity.kind === 'water'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c2.6 3 4.5 5.2 4.5 7.4A4.5 4.5 0 0 1 12 15a4.5 4.5 0 0 1-4.5-4.6C7.5 8.2 9.4 6 12 3z"/></svg>
+            <svg v-else-if="activity.kind === 'todo'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8 12 2.8 2.8L16.5 9"/></svg>
+            <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7v10l8 5 8-5V7z"/><path d="m4 7 8 5 8-5"/></svg>
+          </span>
+          <span class="bar-text">
+            <span class="bar-title">{{ activity.title }}</span>
+          </span>
         </span>
+
         <span class="bar-side">
-          <span v-if="cfg.showSysmon && sysmon" class="mon" aria-label="系统监控">
-            <span class="mon-item"><i>CPU</i><span class="v">{{ pct(sysmon.cpu) }}</span></span>
-            <span class="mon-item"><i>内存</i><span class="v">{{ pct(sysmon.memPercent) }}</span></span>
-            <span class="mon-item"><i>磁盘</i><span class="v">{{ pct(sysmon.diskPercent) }}</span></span>
-            <span class="mon-item"><i>GPU</i><span class="v">{{ pct(sysmon.gpu) }}</span></span>
-            <span class="mon-item"><i>↓</i><span class="v">{{ rate(sysmon.netIn) }}</span></span>
-            <span class="mon-item"><i>↑</i><span class="v">{{ rate(sysmon.netOut) }}</span></span>
+          <!-- 系统监控：收敛成 CPU / 内存两项带迷你条形，避免六串数字 -->
+          <span v-if="cfg.showSysmon && sysmon" class="mon" role="group" aria-label="系统监控">
+            <span class="mon-item" :aria-label="`CPU ${pct(sysmon.cpu)}`">
+              <i>CPU</i><span class="v">{{ pct(sysmon.cpu) }}</span>
+              <span class="mon-bar"><b :style="{ width: `${Math.min(100, sysmon.cpu)}%` }" /></span>
+            </span>
+            <span class="mon-item" :aria-label="`内存 ${pct(sysmon.memPercent)}`">
+              <i>内存</i><span class="v">{{ pct(sysmon.memPercent) }}</span>
+              <span class="mon-bar"><b :style="{ width: `${Math.min(100, sysmon.memPercent)}%` }" /></span>
+            </span>
           </span>
-          <span v-if="media.playing" class="eq" aria-hidden="true"><i /><i /><i /></span>
-          <span v-if="msgUnread" class="chip msg" title="未读消息">{{ msgUnread }}</span>
-          <span class="chevron" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none">
-              <path
-                d="M6 9.5 12 15.5 18 9.5"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+          <!-- trailing：唯一高对比状态值 -->
+          <span class="stat" :aria-label="`${activity.stat} ${activity.unit}`">
+            <span class="stat-v">{{ activity.stat }}</span>
+            <span v-if="activity.unit" class="stat-u">{{ activity.unit }}</span>
+            <span v-if="activity.progress !== null" class="stat-prog">
+              <b :style="{ width: `${activity.progress}%` }" />
+            </span>
           </span>
+          <span v-if="activity.kind === 'music' && media.playing" class="eq" aria-hidden="true"><i /><i /><i /></span>
+          <span v-if="msgUnread" class="chip msg" role="status" :aria-label="`${msgUnread} 条未读消息`">{{ msgUnread }}</span>
         </span>
       </button>
 
@@ -1561,41 +2003,40 @@ onUnmounted(() => {
       <div class="panel" :class="{ in: expanded }" :inert="!expanded">
         <header class="head island-drag" data-tauri-drag-region @pointerdown="onDragDown">
           <span class="dot" aria-hidden="true" />
-          <nav class="tabs">
-            <button type="button" :class="{ on: page === 'todo' }" @click="goPage('todo')">
+          <!-- Tab 只留图标：参考深色胶囊条，选中是圆角方块玻璃气泡； title 提供可访问名 -->
+          <nav class="tabs" aria-label="灵动岛功能">
+            <button type="button" title="待办" aria-label="待办" :class="{ on: page === 'todo' }" @click="goPage('todo')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="3.2" width="10.8" height="9.6" rx="2.2"/><path d="M5.4 7.4l1.3 1.3 2.5-2.6"/></svg>
-              待办
-              <em v-if="pendingTodo">{{ pendingTodo }}</em>
+              <i v-if="pendingTodo" class="tab-badge" />
             </button>
-            <button type="button" :class="{ on: page === 'clip' }" @click="goPage('clip')">
+            <button type="button" title="剪贴板" aria-label="剪贴板" :class="{ on: page === 'clip' }" @click="goPage('clip')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="3" width="9.2" height="10.6" rx="1.8"/><path d="M6 3V2.2h4V3M5.8 6.8h4.4M5.8 9.4h4.4"/></svg>
-              剪贴板
-              <em v-if="clips.length">{{ clips.length }}</em>
             </button>
-            <button type="button" :class="{ on: page === 'memo' }" @click="goPage('memo')">
+            <button type="button" title="随记" aria-label="随记" :class="{ on: page === 'memo' }" @click="goPage('memo')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 2.6h9.2v10.8H3.4z"/><path d="M5.8 6h4.4M5.8 8.6h4.4M5.8 11.2h2.6"/></svg>
-              随记
-              <em v-if="memos.length">{{ memos.length }}</em>
             </button>
-            <button type="button" :class="{ on: page === 'msg' }" @click="goPage('msg')">
+            <button type="button" title="消息" aria-label="消息" :class="{ on: page === 'msg' }" @click="goPage('msg')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 4.2h10.8v7.2H6.8l-3 2.2v-2.2H2.6z"/></svg>
-              消息
-              <em v-if="msgUnread">{{ msgUnread }}</em>
+              <i v-if="msgUnread" class="tab-badge" />
             </button>
-            <button type="button" :class="{ on: page === 'music' }" @click="goPage('music')">
+            <button type="button" title="音乐" aria-label="音乐" :class="{ on: page === 'music' }" @click="goPage('music')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="11.4" r="1.9"/><circle cx="11.6" cy="9.6" r="1.9"/><path d="M6.9 11.4V4.2l6.6-1.8v7.2"/></svg>
-              音乐
             </button>
-            <button type="button" :class="{ on: page === 'weather' }" @click="goPage('weather')">
+            <button type="button" title="天气" aria-label="天气" :class="{ on: page === 'weather' }" @click="goPage('weather')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.2" cy="6.6" r="2.6"/><path d="M6.2 1.6v1.2M6.2 10.4v1.2M1.4 6.6h1.2M9.8 6.6h1.2M2.8 3.2l.9.9M8.7 9.1l.9.9M9.6 3.2l-.9.9M3.7 9.1l-.9.9"/><path d="M7.6 12.8a2.2 2.2 0 0 1 4.3-.6 1.9 1.9 0 0 1 2.5 1.8H7.6z"/></svg>
-              天气
-              <em v-if="wNow?.temp">{{ tempText(wNow.temp) }}</em>
             </button>
-            <button type="button" :class="{ on: moreOpen }" title="更多" @click="openMore('focus')">
+            <button type="button" title="系统监控" aria-label="系统监控" :class="{ on: page === 'monitor' }" @click="goPage('monitor')">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 11.4l2.6-3 2.2 2 3.6-5 3.6 6"/><rect x="1.6" y="2.4" width="12.8" height="11.2" rx="2"/></svg>
+            </button>
+            <button type="button" title="更多（专注 / 饮水 / 闹钟）" aria-label="更多" :class="{ on: moreOpen }" @click="openMore('focus')">
               <svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3.4" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.6" cy="8" r="1.25"/></svg>
-              更多
             </button>
           </nav>
+          <span class="head-clock" aria-label="当前日期时间">
+            <b>{{ now.format('M月D日') }}</b>
+            <i>{{ weekdayText }}</i>
+            <em>{{ now.format('HH:mm') }}</em>
+          </span>
         </header>
 
         <section class="body" :class="{ 'more-mode': moreOpen }">
@@ -1606,7 +2047,7 @@ onUnmounted(() => {
             </button>
             <button type="button" :class="{ on: page === 'water' }" @click="openMore('water')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2c2.2 2.6 3.6 4.4 3.6 6.2A3.6 3.6 0 0 1 8 12a3.6 3.6 0 0 1-3.6-3.6c0-1.8 1.4-3.6 3.6-6.2z"/></svg>
-              喝水<i v-if="moreDot('water')" />
+              饮水<i v-if="moreDot('water')" />
             </button>
             <button type="button" :class="{ on: page === 'alarm' }" @click="openMore('alarm')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8.6" r="4.6"/><path d="M8 6.2v2.6l1.8 1.1M4.4 2.2L2.6 3.8M11.6 2.2l1.8 1.6"/></svg>
@@ -1623,24 +2064,67 @@ onUnmounted(() => {
             </button>
           </nav>
           <div class="page-wrap" :key="page" :class="{ 'more-content': moreOpen }">
-          <!-- 待办 -->
-          <div v-if="page === 'todo'" class="page">
-            <button type="button" class="todo-goto" @click="openTodoSettings">
-              <span aria-hidden="true">＋</span> 新增待办（打开设置页，可选时间与重复）
-            </button>
-            <ul class="todos">
-              <li v-for="t in todayTodos" :key="t.id" :class="{ done: doneToday(t) }">
-                <button type="button" class="check" :class="{ on: doneToday(t) }" @click="toggleTodo(t)">
-                  ✓
+          <!-- 计划：照 BrimDeck Planner（左月历 / 右选中日待办），只支持单日待办 -->
+          <div v-if="page === 'todo'" class="page planner-page">
+            <!-- 左：月历 -->
+            <aside class="planner-cal">
+              <div class="planner-cal-head">
+                <button type="button" class="planner-nav" title="上个月" aria-label="上个月" @click="plannerShiftMonth(-1)">‹</button>
+                <b>{{ plannerMonth.format('YYYY年 M月') }}</b>
+                <button type="button" class="planner-nav" title="下个月" aria-label="下个月" @click="plannerShiftMonth(1)">›</button>
+              </div>
+              <div class="planner-weekdays"><span v-for="w in ['一','二','三','四','五','六','日']" :key="w">{{ w }}</span></div>
+              <div class="planner-grid">
+                <button
+                  v-for="c in plannerCells" :key="c.key"
+                  type="button"
+                  class="planner-cell"
+                  :class="{ out: !c.inMonth, today: c.isToday, on: c.isSelected }"
+                  :aria-label="c.key"
+                  @click="plannerPick(c.key)"
+                >
+                  <span>{{ c.d }}</span>
+                  <i v-if="c.count" :class="{ all: c.count === c.done }">{{ c.done }}/{{ c.count }}</i>
                 </button>
-                <span class="txt" :title="t.text">{{ t.text }}</span>
-                <span v-if="repeatLabel(t.repeat)" class="rep">{{ repeatLabel(t.repeat) }}</span>
-                <span v-if="t.due" class="time">{{ (t.due.split(' ').pop() ?? '').slice(0, 5) }}</span>
-                <button type="button" class="alarm" title="设置提醒/重复" @click="cycleRepeat(t)">🔔</button>
-                <button type="button" class="del" title="删除" @click="removeTodo(t)">×</button>
-              </li>
-            </ul>
-            <p v-if="!todayTodos.length" class="empty">今天还没有待办。</p>
+              </div>
+              <button type="button" class="planner-today" @click="plannerToday">回到今天</button>
+            </aside>
+
+            <!-- 右：选中日的待办 -->
+            <div class="planner-side">
+              <div class="planner-side-head">
+                <div>
+                  <b>{{ plannerDate === todayKey ? '今天' : plannerDate.slice(5).replace('-', '月') + '日' }}</b>
+                  <span>{{ plannerDate }}</span>
+                </div>
+                <span class="planner-progress">{{ plannerTodos.filter((t) => doneOnDate(t, plannerDate)).length }}/{{ plannerTodos.length }}</span>
+              </div>
+
+              <div class="planner-list">
+                <div v-for="t in plannerTodos" :key="t.id" class="planner-item" :class="{ done: doneOnDate(t, plannerDate) }">
+                  <button
+                    type="button"
+                    class="planner-check"
+                    :class="{ on: doneOnDate(t, plannerDate) }"
+                    :aria-label="doneOnDate(t, plannerDate) ? '标记未完成' : '标记完成'"
+                    @click="toggleTodo(t, plannerDate)"
+                  >
+                    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.4l2.4 2.3 4.6-4.7"/></svg>
+                  </button>
+                  <span class="planner-text" :title="t.text">{{ t.text }}</span>
+                  <span v-if="t.time" class="planner-time">{{ t.time }}</span>
+                  <button type="button" class="planner-del" title="删除" aria-label="删除待办" @click="removeTodo(t)">×</button>
+                </div>
+                <p v-if="!plannerTodos.length" class="planner-empty">这一天还没有待办</p>
+              </div>
+
+              <form class="planner-compose" @submit.prevent="plannerAdd">
+                <input v-model="plannerDraft" placeholder="添加这一天的待办，回车确认" spellcheck="false" />
+                <button type="submit" title="添加" aria-label="添加待办" :disabled="!plannerDraft.trim()">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
+                </button>
+              </form>
+            </div>
           </div>
 
           <!-- 剪贴板：全部 / 收藏 两个板块；每条内容是一行胶囊，右侧三个操作胶囊 -->
@@ -1739,103 +2223,101 @@ onUnmounted(() => {
             </p>
           </div>
 
-          <!-- 消息 -->
-          <div v-else-if="page === 'msg'" class="page">
-            <div class="msg-bar">
-              <button type="button" :class="{ on: msgBrand === 'notify' }" @click="msgBrand = 'notify'">
-                <img class="msg-tab-icon" :src="notifyIcon" alt="" />
-                通知
-                <em v-if="notifyUnread">{{ notifyUnread }}</em>
-              </button>
-              <button type="button" :class="{ on: msgBrand === 'wechat' }" @click="msgBrand = 'wechat'">
-                <img class="msg-tab-icon" :src="wechatIcon" alt="" />
-                微信
-                <i v-if="messenger.wechatShow && messenger.wechat.pending" class="msg-dot" />
-              </button>
-              <button type="button" :class="{ on: msgBrand === 'qq' }" @click="msgBrand = 'qq'">
-                <img class="msg-tab-icon" :src="qqIcon" alt="" />
-                QQ
-                <em v-if="qqUnread">{{ qqUnread }}</em>
-              </button>
+          <!-- 消息：照 BrimDeck 通知中心——统一详情流，按应用展示标题/正文 -->
+          <div v-else-if="page === 'msg'" class="page notice-page">
+            <div class="notice-bar">
+              <div class="notice-tabs">
+                <button type="button" :class="{ on: msgFilter === 'all' }" @click="msgFilter = 'all'">全部 <em>{{ allNotifyItems.length }}</em></button>
+                <button type="button" :class="{ on: msgFilter === 'unread' }" @click="msgFilter = 'unread'">未读 <em>{{ msgUnread }}</em></button>
+              </div>
               <span class="msg-spacer" />
               <button
-                v-if="msgBrand !== 'wechat' && messenger.notifications.items.length"
+                v-if="allNotifyItems.length"
                 type="button"
                 class="msg-clear"
                 @click="clearQq"
-              >
-                清空
-              </button>
+              >清空</button>
             </div>
 
-            <!-- 通知 / QQ 共用同一张列表，靠上面的三元表达式筛不同来源；微信走独立卡片 -->
-            <template v-if="msgBrand === 'notify' || msgBrand === 'qq'">
-              <div
-                v-if="messenger.notifications.status !== 'listening' || messenger.notifications.error"
-                class="msg-notice"
-              >
-                <span>{{ notifyStatusText }}</span>
-                <span class="msg-notice-actions">
-                  <button
-                    v-if="messenger.notifications.status === 'permissionRequired'"
-                    type="button"
-                    @click="authorizeQq"
-                  >
-                    授权
-                  </button>
-                  <button
-                    v-if="messenger.notifications.status === 'permissionDenied'"
-                    type="button"
-                    @click="openNotifSettings"
-                  >
-                    系统设置
-                  </button>
-                </span>
-              </div>
-              <ul class="msgs">
-                <li v-for="m in (msgBrand === 'qq' ? qqItems : notifyItems)" :key="m.id">
-                  <div class="msg-main" @click="openSource(m)">
-                    <img v-if="bannerIcon(m)" class="msg-appicon" :src="bannerIcon(m)" alt="" />
-                    <span v-else class="msg-icon">{{ (m.app || '?').slice(0, 1) }}</span>
-                    <span class="msg-text">
-                      <span class="msg-app">{{ m.app }}</span>
-                      <span class="msg-title">{{ m.title }}</span>
-                      <span v-if="m.body" class="msg-body">{{ m.body }}</span>
+            <!-- 左详情 / 右消息列表（照 BrimDeck 通知中心两栏） -->
+            <div class="notice-columns">
+              <section class="notice-focus">
+                <template v-if="selectedNotice">
+                  <div class="nf-head">
+                    <img v-if="bannerIcon(selectedNotice)" class="nf-icon" :src="bannerIcon(selectedNotice)" alt="" />
+                    <span v-else class="nf-icon nf-icon-ph">{{ (selectedNotice.app || '?').slice(0, 1) }}</span>
+                    <span class="nf-head-text">
+                      <b>{{ selectedNotice.app || '未知应用' }}</b>
+                      <em>{{ fmtTime(selectedNotice.createdAt) }}</em>
                     </span>
-                    <span class="time">{{ fmtTime(m.createdAt) }}</span>
+                    <span v-if="!seenQq.has(selectedNotice.id)" class="nf-unread">未读</span>
                   </div>
-                </li>
-              </ul>
-              <p v-if="!(msgBrand === 'qq' ? qqItems : notifyItems).length" class="empty">
-                {{
-                  msgBrand === 'qq'
-                    ? (messenger.notifications.status === 'listening'
-                        ? '还没有 QQ 消息。QQ 通知会出现在这里。'
-                        : notifyStatusText)
-                    : (messenger.notifications.status === 'listening'
-                        ? '还没有新通知。Windows 通知（除 QQ）会出现在这里。'
-                        : notifyStatusText)
-                }}
-              </p>
-            </template>
+                  <h3 class="nf-title">{{ selectedNotice.title || '（无标题）' }}</h3>
+                  <div class="nf-body">{{ selectedNotice.body || '这条通知没有正文。' }}</div>
+                  <div class="nf-foot">
+                    <button type="button" class="nf-open" @click="openSource(selectedNotice)">打开应用</button>
+                    <span>来自 Windows 通知中心</span>
+                  </div>
+                </template>
+                <div v-else class="nf-empty">从右侧选一条消息查看详情</div>
+              </section>
 
-            <template v-else-if="msgBrand === 'wechat'">
-              <div class="wc-card" :class="{ pending: messenger.wechat.pending }">
-                <img class="wc-icon" :src="wechatIcon" alt="" />
-                <span class="msg-text">
-                  <span class="msg-title">
-                    {{ messenger.wechat.pending ? '微信有新的任务栏提醒' : '微信提醒' }}
+              <section class="notice-list-wrap">
+                <div
+                  v-if="messenger.notifications.status !== 'listening' || messenger.notifications.error"
+                  class="msg-notice"
+                >
+                  <span>{{ notifyStatusText }}</span>
+                  <span class="msg-notice-actions">
+                    <button
+                      v-if="messenger.notifications.status === 'permissionRequired'"
+                      type="button"
+                      @click="authorizeQq"
+                    >授权</button>
+                    <button
+                      v-if="messenger.notifications.status === 'permissionDenied'"
+                      type="button"
+                      @click="openNotifSettings"
+                    >系统设置</button>
                   </span>
-                  <span class="msg-body">{{ wechatStatusText }}</span>
-                </span>
-                <button type="button" class="wc-open" @click="openWechat">打开微信</button>
-              </div>
-              <p class="hint">
-                {{ messenger.wechatShow
-                  ? '只显示应用名「微信」：微信只请求任务栏提醒，不提供联系人或消息正文。'
-                  : '已设为不展示微信消息：收到提醒时灵动岛不弹出，只留一行隐藏提示。' }}
-              </p>
-            </template>
+                </div>
+
+                <div v-if="messenger.wechatShow && messenger.wechat.pending" class="notice-wechat" @click="openWechat">
+                  <img class="notice-appicon" :src="wechatIcon" alt="" />
+                  <span class="notice-text">
+                    <span class="notice-app">微信</span>
+                    <span class="notice-title">有新的任务栏提醒</span>
+                  </span>
+                  <button type="button" @click.stop="openWechat">打开</button>
+                </div>
+
+                <ul class="notice-list">
+                  <li
+                    v-for="m in filteredNotices"
+                    :key="m.id"
+                    class="notice-row"
+                    :class="{ unread: !seenQq.has(m.id), on: m.id === selectedNotice?.id }"
+                  >
+                    <div class="notice-main" @click="selectNotice(m)">
+                      <img v-if="bannerIcon(m)" class="notice-appicon" :src="bannerIcon(m)" alt="" />
+                      <span v-else class="notice-icon">{{ (m.app || '?').slice(0, 1) }}</span>
+                      <span class="notice-text">
+                        <span class="notice-meta">
+                          <b class="notice-app">{{ m.app }}</b>
+                          <span class="notice-time">{{ fmtTime(m.createdAt) }}</span>
+                        </span>
+                        <span class="notice-title">{{ m.title }}</span>
+                        <span v-if="m.body" class="notice-body notice-body-line">{{ m.body }}</span>
+                      </span>
+                    </div>
+                  </li>
+                  <li v-if="!filteredNotices.length" class="notice-empty">
+                    {{ msgFilter === 'unread' ? '没有未读通知' : (notifyStatusText.includes('监听中') ? '还没有通知。Windows 通知中心的新消息会出现在这里。' : notifyStatusText) }}
+                  </li>
+                </ul>
+              </section>
+            </div>
+            <p class="notice-foot">点击右侧消息查看详情 · 「打开应用」跳转来源程序</p>
           </div>
 
           <!-- 随记：与桌面随记面板共用 memos.json；富文本 HTML 用 contenteditable 编辑 -->
@@ -1893,150 +2375,311 @@ onUnmounted(() => {
             <p v-if="!memos.length" class="empty">还没有随记。点右上角「＋ 新建」写一条。</p>
           </div>
 
-          <!-- 音乐：封面 + 进度 + 音量 + 三源歌词 -->
-          <div v-else-if="page === 'music'" class="page music">
-            <div class="now" :class="{ off: !media.available }">
-              <div class="cover" :class="{ spin: media.playing && !media.artwork }">
-                <img v-if="media.artwork" :src="media.artwork" alt="封面" />
-                <span v-else>♪</span>
-              </div>
-              <div class="meta">
-                <div class="title">{{ media.available ? media.title || '未知曲目' : '没有正在播放的媒体' }}</div>
-                <div class="sub">
-                  {{ media.available ? [media.artist, media.album].filter(Boolean).join(' — ') || media.app || '—' : '打开任意播放器后自动接入' }}
+          <!-- 音乐：照 BrimDeck 布局（左封面曲目 / 右歌词 / 底进度控制） -->
+          <div v-else-if="page === 'music'" class="page music" :class="{ off: !media.available, playing: media.playing }">
+            <!-- 封面色晕背景：随唱片变化，取封面本身的模糊放大 -->
+            <div v-if="media.artwork" class="music-wash" :style="{ backgroundImage: `url(${media.artwork})` }" aria-hidden="true" />
+
+            <div class="music-main">
+              <div class="music-art">
+                <div class="cover" :class="{ spin: media.playing && !media.artwork }">
+                  <img v-if="media.artwork" :src="media.artwork" alt="封面" />
+                  <span v-else>♪</span>
+                </div>
+                <div class="music-meta">
+                  <div class="music-title">{{ media.available ? media.title || '未知曲目' : '没有正在播放的媒体' }}</div>
+                  <div class="music-artist">{{ media.available ? media.artist || media.app || '未知艺术家' : '打开任意播放器后自动接入' }}</div>
+                  <div class="music-album">{{ media.available ? media.album || '' : '' }}</div>
+                  <div class="music-source">
+                    <span class="music-eq" :class="{ on: media.playing }" aria-hidden="true"><i /><i /><i /><i /><i /><i /></span>
+                    {{ media.app || '系统媒体' }}
+                  </div>
                 </div>
               </div>
-              <span class="state">{{ media.playing ? '播放中' : media.available ? '已暂停' : '待机' }}</span>
-            </div>
-            <div class="seek-row">
-              <span class="t">{{ fmtDur(playPos) }}</span>
-              <input
-                class="seek" type="range" min="0" :max="media.duration || 1" step="1"
-                :value="playPos" :disabled="!media.available || !media.duration"
-                @input="onSeekBar"
-                @change="commitSeek"
-              />
-              <span class="t">{{ fmtDur(media.duration) }}</span>
-              <span v-if="seeking" class="seek-loading" title="正在跳转">
-                <i />跳转中
-              </span>
-            </div>
-            <div class="controls">
-              <button type="button" title="上一首" @click="mediaAct('prev')">⏮</button>
-              <button type="button" title="后退 10 秒" @click="seekBy(-10)">↶10</button>
-              <button type="button" class="play" :title="media.playing ? '暂停' : '播放'" @click="mediaAct('toggle')">
-                {{ media.playing ? '⏸' : '▶' }}
-              </button>
-              <button type="button" title="前进 10 秒" @click="seekBy(10)">10↷</button>
-              <button type="button" title="下一首" @click="mediaAct('next')">⏭</button>
-            </div>
-            <div v-if="media.volume !== null" class="vol-row">
-              <span>🔊</span>
-              <input class="vol" type="range" min="0" max="100" :value="media.volume" @input="onVolume" />
-              <span class="vol-num">{{ media.volume }}%</span>
-            </div>
-            <div class="lyric-box" :class="{ loading: lyricLoading }">
-              <div v-if="lyricLoading" class="lyric-hint">正在查找歌词…</div>
-              <div v-else-if="!lyrics.lines.length" class="lyric-hint">
-                {{ media.available ? '暂无歌词' : '播放后自动匹配歌词' }}
+              <div class="music-lyrics" :class="{ loading: lyricLoading }">
+                <div v-if="lyricLoading" class="lyric-hint">正在查找歌词…</div>
+                <div v-else-if="!lyrics.lines.length" class="lyric-hint">
+                  {{ media.available ? '暂无歌词' : '播放后自动匹配歌词' }}
+                </div>
+                <div v-else class="lyric-scroll">
+                  <div
+                    v-for="(line, i) in visibleLyrics" :key="i"
+                    class="lyric-line" :class="{ active: line.active, rtl: /[\u0600-\u06ff]/.test(line.text) }"
+                  >{{ line.text || '♪' }}</div>
+                </div>
+                <span v-if="lyrics.source" class="lyric-src">歌词 · {{ lyrics.source }}</span>
               </div>
-              <div v-else class="lyric-scroll">
-                <div
-                  v-for="(line, i) in visibleLyrics" :key="i"
-                  class="lyric-line" :class="{ active: line.active, rtl: /[\u0600-\u06ff]/.test(line.text) }"
-                >{{ line.text || '♪' }}</div>
+            </div>
+
+            <div class="music-bottom">
+              <div class="seek-row">
+                <span class="t">{{ fmtDur(playPos) }}</span>
+                <input
+                  class="seek" type="range" min="0" :max="media.duration || 1" step="1"
+                  :value="playPos" :disabled="!media.available || !media.duration"
+                  :style="{ '--seek-pct': `${media.duration ? Math.min(100, playPos / media.duration * 100) : 0}%` }"
+                  @input="onSeekBar"
+                  @change="commitSeek"
+                />
+                <span class="t">{{ fmtDur(media.duration) }}</span>
+                <span v-if="seeking" class="seek-loading" title="正在跳转"><i />跳转中</span>
               </div>
-              <span v-if="lyrics.source" class="lyric-src">歌词 · {{ lyrics.source }}</span>
+              <div class="controls">
+                <button type="button" title="循环播放" @click="mediaAct('repeat')" :class="{ on: repeatMode !== 'off' }">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 013-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 01-3 3H3"/></svg>
+                </button>
+                <button type="button" title="上一首" @click="mediaAct('prev')">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14l-11-7z"/></svg>
+                </button>
+                <button type="button" title="后退 10 秒" @click="seekBy(-10)" class="seek-btn">−10</button>
+                <button type="button" class="play" :title="media.playing ? '暂停' : '播放'" @click="mediaAct('toggle')">
+                  <svg v-if="media.playing" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+                  <svg v-else viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg>
+                </button>
+                <button type="button" title="前进 10 秒" @click="seekBy(10)" class="seek-btn">+10</button>
+                <button type="button" title="下一首" @click="mediaAct('next')">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg>
+                </button>
+                <button type="button" title="收藏" @click="mediaAct('like')" :class="{ on: liked }">
+                  <svg viewBox="0 0 24 24" :fill="liked ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.7"><path d="M12 20.3l-1.4-1.3C5.4 14.5 2 11.4 2 7.7 2 5 4.1 3 6.7 3c1.8 0 3.5.8 4.6 2.2L12 6.4l.7-1.2C14.8 3.8 16.5 3 18.3 3 20.9 3 23 5 23 7.7c0 3.7-3.4 6.8-8.6 11.3z"/></svg>
+                </button>
+              </div>
+              <div v-if="media.volume !== null" class="vol-row">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 010 7"/><path d="M18.5 5.5a9 9 0 010 13"/></svg>
+                <input class="vol" type="range" min="0" max="100" :value="media.volume" :style="{ '--vol-pct': `${media.volume}%` }" @input="onVolume" />
+                <span class="vol-num">{{ media.volume }}%</span>
+              </div>
             </div>
           </div>
 
-          <!-- 专注：番茄钟状态机 -->
+          <!-- 专注：左侧圆环闹钟 / 右侧时间 + 阶段切换 + 胶囊播放 -->
           <div v-else-if="page === 'focus'" class="page focus-page">
-            <div class="focus-ring" :class="{ rest: fw.pomo.phase === 'rest' }">
-              <svg viewBox="0 0 120 120">
+            <div class="focus-dial" :class="{ rest: fw.pomo.phase === 'rest' }">
+              <svg viewBox="0 0 120 120" aria-hidden="true">
                 <circle cx="60" cy="60" r="52" class="ring-bg" />
                 <circle
                   cx="60" cy="60" r="52" class="ring-fg"
-                  :style="{ strokeDasharray: `${(1 - focusLeft / (fw.pomo.phase === 'focus' ? 1500 : 300)) * 327} 327` }"
+                  :style="{ strokeDasharray: `${focusRatio * 327} 327` }"
                 />
               </svg>
-              <div class="focus-time">{{ fmtMin(focusLeft) }}</div>
-              <div class="focus-phase">{{ fw.pomo.phase === 'focus' ? '专注中' : '休息中' }}</div>
+              <svg class="dial-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+                <circle cx="12" cy="13" r="8" />
+                <path d="M12 9v4.5l2.6 1.5M5 3l2.2 2M19 3l-2.2 2" />
+              </svg>
             </div>
-            <div class="focus-actions">
-              <button type="button" @click="fwCmd(fw.pomo.running ? 'focus_pause' : 'focus_start')">
-                {{ fw.pomo.running ? '暂停' : '开始' }}
-              </button>
-              <button type="button" @click="fwCmd('focus_reset')">重置</button>
-              <button type="button" @click="togglePhase">切阶段</button>
+            <div class="focus-main">
+              <div class="focus-top">
+                <div class="focus-time">{{ fmtMin(focusLeft) }}</div>
+                <span class="focus-when">{{ now.format('M月D日') }} {{ weekdayText }}</span>
+              </div>
+              <div class="focus-caption">专注时间</div>
+              <div class="focus-controls">
+                <button type="button" class="phase-pill" :class="{ on: fw.pomo.phase === 'focus' }" @click="fw.pomo.phase !== 'focus' && togglePhase()">专注</button>
+                <button type="button" class="play-pill" :aria-label="fw.pomo.running ? '暂停' : '开始'" @click="fwCmd(fw.pomo.running ? 'focus_pause' : 'focus_start')">
+                  <svg v-if="fw.pomo.running" viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/></svg>
+                  <svg v-else viewBox="0 0 16 16" fill="currentColor"><path d="M5 3.2v9.6l7.5-4.8z"/></svg>
+                </button>
+                <button type="button" class="phase-pill" :class="{ on: fw.pomo.phase === 'rest' }" @click="fw.pomo.phase !== 'rest' && togglePhase()">休息</button>
+              </div>
             </div>
-            <div class="focus-hint">专注 25 分钟 / 休息 5 分钟，到点自动提醒切换</div>
           </div>
 
-          <!-- 喝水：每日进度 + 撤销 -->
+          <!-- 饮水：左数据 + 胶囊按钮 / 右半圆仪表盘 / 右上提醒开关 -->
           <div v-else-if="page === 'water'" class="page water-page">
-            <div class="water-head">
-              <div class="water-cup">
-                <div class="water-fill" :style="{ height: waterPct + '%' }" />
+            <button
+              type="button"
+              class="water-toggle"
+              :class="{ on: fw.water.remind }"
+              :aria-pressed="fw.water.remind"
+              :title="fw.water.remind ? '关闭饮水提醒' : '开启饮水提醒'"
+              @click="toggleWaterRemind"
+            ><span /></button>
+
+            <div class="water-left">
+              <div class="water-amount">
+                <b>{{ (fw.water.drunk / 1000).toFixed(1) }}</b><span>/{{ (fw.water.goal / 1000).toFixed(1) }} L</span>
               </div>
-              <div class="water-info">
-                <div class="water-amount">{{ fw.water.drunk }} / {{ fw.water.goal }} ml</div>
-                <div class="water-sub">已完成 {{ waterPct }}% · 每次 {{ fw.water.serving }} ml</div>
+              <div class="water-sub">今天 · {{ waterPct }}% · 下次 {{ nextWaterAt }}</div>
+              <div class="water-actions">
+                <button type="button" class="water-pill primary" @click="fwCmd('drink_water')">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 2c1.8 2.2 3 3.8 3 5.4A3 3 0 0 1 8 10.4a3 3 0 0 1-3-3C5 5.8 6.2 4.2 8 2z"/></svg>
+                  喝一口
+                </button>
+                <button type="button" class="water-pill" @click="openWaterSettings">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4z"/><path d="M8 1.8v1.6M8 12.6v1.6M2.4 8H4M12 8h1.6M4.1 4.1l1.1 1.1M10.8 10.8l1.1 1.1M11.9 4.1l-1.1 1.1M5.2 10.8l-1.1 1.1"/></svg>
+                  设置
+                </button>
               </div>
             </div>
-            <div class="progress"><div class="progress-in" :style="{ width: waterPct + '%' }" /></div>
-            <div class="focus-actions">
-              <button type="button" class="primary" @click="fwCmd('drink_water')">喝了一杯 +{{ fw.water.serving }}</button>
-              <button type="button" @click="fwCmd('undo_drink')">撤销</button>
-            </div>
-            <div class="focus-hint">
-              每 {{ fw.water.interval }} 分钟提醒一次（{{ fw.water.startHour }}:00–{{ fw.water.endHour }}:00）
-              · 跨天自动清零
+
+            <div class="water-gauge">
+              <svg viewBox="0 0 120 70" aria-hidden="true">
+                <path d="M12 62 A48 48 0 0 1 108 62" class="gauge-bg" />
+                <path
+                  d="M12 62 A48 48 0 0 1 108 62"
+                  class="gauge-fg"
+                  :style="{ strokeDasharray: `${Math.round(waterPct * 1.51)} 151` }"
+                />
+                <circle
+                  class="gauge-dot"
+                  :cx="60 + 48 * Math.cos(Math.PI - (waterPct / 100) * Math.PI)"
+                  :cy="62 - 48 * Math.sin(Math.PI - (waterPct / 100) * Math.PI)"
+                  r="4"
+                />
+              </svg>
+              <div class="gauge-num">{{ waterPct }}<small>%</small></div>
             </div>
           </div>
 
           <!-- 闹钟：更多面板里的第三项，可切弹窗/灵动提示 -->
           <div v-else-if="page === 'alarm'" class="page alarm-page">
-            <div class="alarm-mode">
-              <span>到点提示</span>
-              <button type="button" :class="{ on: alarmMode === 'popup' }" @click="setAlarmMode('popup')">弹窗提示</button>
-              <button type="button" :class="{ on: alarmMode === 'island' }" @click="setAlarmMode('island')">灵动提示</button>
+            <div class="alarm-hero">
+              <span class="alarm-hero-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4.5l2.6 1.5M5 3l2.2 2M19 3l-2.2 2"/></svg>
+              </span>
+              <div class="alarm-hero-copy">
+                <b>闹钟</b>
+                <span>{{ alarms.filter((a) => a.enabled).length }} 个启用 · 共 {{ alarms.length }} 个</span>
+              </div>
+              <div class="alarm-mode" role="group" aria-label="提醒方式">
+                <button type="button" :class="{ on: alarmMode === 'popup' }" @click="setAlarmMode('popup')">弹窗</button>
+                <button type="button" :class="{ on: alarmMode === 'island' }" @click="setAlarmMode('island')">岛内</button>
+              </div>
             </div>
-            <div class="alarm-add">
-              <input v-model="alarmDraftTitle" placeholder="闹钟标题" spellcheck="false" />
-              <a-time-picker
-                v-model:value="alarmDraftTime"
-                format="HH:mm"
-                placeholder="提醒时间"
-                :allow-clear="false"
-                :show-now="false"
-              />
+
+            <div class="alarm-compose">
+              <a-config-provider :locale="zhCN" :theme="islandAntdTheme">
+                <a-time-picker
+                  class="alarm-time-picker"
+                  v-model:value="alarmDraftTime"
+                  :open="alarmPickerOpen"
+                  format="HH:mm"
+                  placeholder="时间"
+                  :allow-clear="false"
+                  :show-now="false"
+                  @update:open="alarmPickerOpen = $event"
+                />
+              </a-config-provider>
+              <input v-model="alarmDraftTitle" class="alarm-title-input" placeholder="闹钟标题" spellcheck="false" />
+              <div class="alarm-days">
+                <button
+                  v-for="(d, i) in ALARM_DAYS"
+                  :key="i"
+                  type="button"
+                  :class="{ on: alarmDraftDays.includes(i + 1) }"
+                  :aria-label="`周${d}`"
+                  @click="toggleAlarmDay(i + 1)"
+                >{{ d }}</button>
+              </div>
+              <button type="button" class="alarm-submit" @click="addAlarm">添加</button>
             </div>
-            <div class="alarm-days">
-              <button
-                v-for="(d, i) in ALARM_DAYS"
-                :key="i"
-                type="button"
-                :class="{ on: alarmDraftDays.includes(i + 1) }"
-                @click="toggleAlarmDay(i + 1)"
-              >{{ d }}</button>
-            </div>
-            <button type="button" class="alarm-submit" @click="addAlarm">＋ 添加闹钟</button>
+
             <ul class="alarm-list">
               <li v-for="a in alarms" :key="a.id" class="alarm-row" :class="{ off: !a.enabled }">
-                <button type="button" class="alarm-toggle" :title="a.enabled ? '点击停用' : '点击启用'" @click="toggleAlarm(a, !a.enabled)">
-                  {{ a.enabled ? '●' : '○' }}
-                </button>
-                <span class="alarm-time">{{ a.time }}</span>
-                <span class="alarm-title">{{ a.title }}</span>
-                <span class="alarm-repeat">{{ alarmDaysText(a) }}</span>
-                <button type="button" class="alarm-del" title="删除" @click="removeAlarm(a)">×</button>
+                <button
+                  type="button"
+                  class="alarm-toggle"
+                  :class="{ on: a.enabled }"
+                  :aria-pressed="a.enabled"
+                  :title="a.enabled ? '点击停用' : '点击启用'"
+                  @click="toggleAlarm(a, !a.enabled)"
+                ><span /></button>
+                <div class="alarm-row-main">
+                  <div class="alarm-row-top">
+                    <b class="alarm-time">{{ a.time }}</b>
+                    <span class="alarm-repeat">{{ alarmDaysText(a) }}</span>
+                  </div>
+                  <div class="alarm-title">{{ a.title }}</div>
+                </div>
+                <button type="button" class="alarm-del" title="删除" aria-label="删除闹钟" @click="removeAlarm(a)">×</button>
               </li>
             </ul>
-            <p v-if="!alarms.length" class="empty">还没有闹钟。设好时间和星期点「添加闹钟」。</p>
+            <p v-if="!alarms.length" class="empty">还没有闹钟。设好时间和星期点「添加」。</p>
           </div>
 
-          <!-- 天气：地区胶囊 + 今日详情（官方图标）+ 后 3 天（可点开） -->
+          <!-- 系统监控：照 BrimDeck 读数卡片（CPU / GPU / 内存 / 磁盘 / 网速） -->
+          <div v-else-if="page === 'monitor'" class="page monitor-page">
+            <div class="mon-head">
+              <div class="mon-head-title">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 11.4l2.6-3 2.2 2 3.6-5 3.6 6"/><rect x="1.6" y="2.4" width="12.8" height="11.2" rx="2"/></svg>
+                <b>系统监控</b>
+              </div>
+              <span class="mon-live"><i /> 实时</span>
+            </div>
+
+            <div v-if="!sysmon" class="empty">正在读取系统读数…</div>
+            <div v-else class="mon-grid">
+              <!-- CPU -->
+              <div class="mon-card wide tone-cpu">
+                <div class="mon-card-top">
+                  <span class="mon-label">CPU</span>
+                  <b class="mon-value">{{ pct(sysmon.cpu) }}<small>%</small></b>
+                </div>
+                <div class="mon-track"><i :style="{ width: `${Math.min(100, sysmon.cpu)}%` }" /></div>
+              </div>
+              <!-- GPU -->
+              <div class="mon-card wide tone-gpu">
+                <div class="mon-card-top">
+                  <span class="mon-label">GPU</span>
+                  <b class="mon-value">{{ pct(sysmon.gpu) }}<small>%</small></b>
+                </div>
+                <div class="mon-track"><i :style="{ width: `${Math.min(100, sysmon.gpu)}%` }" /></div>
+                <div class="mon-sub">显存 {{ sysmon.vramUsed.toFixed(1) }} GB</div>
+              </div>
+              <!-- 内存 -->
+              <div class="mon-card tone-mem">
+                <span class="mon-label">内存</span>
+                <b class="mon-value">{{ sysmon.memUsed.toFixed(1) }}<small> / {{ sysmon.memTotal.toFixed(0) }} GB</small></b>
+                <div class="mon-track"><i :style="{ width: `${Math.min(100, sysmon.memPercent)}%` }" /></div>
+                <div class="mon-sub">{{ pct(sysmon.memPercent) }} 已用</div>
+              </div>
+              <!-- 磁盘 -->
+              <div class="mon-card tone-disk">
+                <span class="mon-label">磁盘</span>
+                <b class="mon-value">{{ sysmon.diskUsed.toFixed(0) }}<small> / {{ sysmon.diskTotal.toFixed(0) }} GB</small></b>
+                <div class="mon-track"><i :style="{ width: `${Math.min(100, sysmon.diskPercent)}%` }" /></div>
+                <div class="mon-sub">{{ pct(sysmon.diskPercent) }} 已用</div>
+              </div>
+              <!-- 网络 -->
+              <div class="mon-card net tone-net">
+                <span class="mon-label">网络</span>
+                <div class="mon-net">
+                  <div><em>↓</em><b>{{ netText(sysmon.netIn) }}</b></div>
+                  <div><em>↑</em><b>{{ netText(sysmon.netOut) }}</b></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 进程排行：内存占用 / 网络排行，Top10 带真实应用图标 -->
+            <div class="rank-panel">
+              <div class="rank-head">
+                <div class="rank-tabs">
+                  <button type="button" :class="{ on: rankTab === 'memory' }" @click="rankTab = 'memory'">内存占用</button>
+                  <button type="button" :class="{ on: rankTab === 'net' }" @click="rankTab = 'net'">网络排行</button>
+                </div>
+                <span class="rank-hint">进程 Top 10</span>
+              </div>
+              <ul class="rank-list">
+                <li
+                  v-for="(r, i) in (rankTab === 'memory' ? procRank.byMemory : procRank.byNet)"
+                  :key="`${r.pid}-${r.name}`"
+                  class="rank-row"
+                >
+                  <span class="rank-idx" :class="`r${i + 1}`">{{ i + 1 }}</span>
+                  <img class="rank-icon" :src="r.icon || genericAppIcon" alt="" />
+                  <span class="rank-name" :title="`${r.name} (PID ${r.pid})`">{{ r.name }}</span>
+                  <span class="rank-track"><i :style="{ width: `${rankPct(r, i)}%` }" /></span>
+                  <span class="rank-val">{{ rankTab === 'memory' ? `${r.memMb.toFixed(0)} MB` : `${r.netKb.toFixed(1)} KB/s` }}</span>
+                </li>
+                <li v-if="!(rankTab === 'memory' ? procRank.byMemory : procRank.byNet).length" class="rank-empty">
+                  {{ rankTab === 'net' && !procRank.netAvailable ? '读取网络流量需要管理员权限' : (rankTab === 'net' ? '还没有正在联网的进程…' : '正在读取进程…') }}
+                </li>
+              </ul>
+            </div>
+            <p class="mon-foot">每秒采样 · 网络排行按 TCP 连接流量统计（上传+下载） · 名称与图标取自系统</p>
+          </div>
+
+          <!-- 天气：照 BrimDeck 左栏现况 + 右栏（多日 / 小时占位 / 详情切换） -->
           <div v-else-if="page === 'weather'" class="page weather">
             <div v-if="!wRegions.length" class="wx-empty">
               <p class="empty">还没有添加地区。</p>
@@ -2051,9 +2694,7 @@ onUnmounted(() => {
                   class="wx-region"
                   :class="{ on: i === wActive }"
                   @click="pickRegion(i)"
-                >
-                  {{ r.city }}
-                </button>
+                >{{ r.city }}</button>
                 <button
                   type="button"
                   class="wx-refresh"
@@ -2061,65 +2702,121 @@ onUnmounted(() => {
                   :disabled="wBusy"
                   :title="wBusy ? '正在获取…' : '刷新'"
                   @click="loadWeather(true)"
-                >
-                  ↻
-                </button>
+                >↻</button>
               </div>
 
-              <!-- 今日：左图标 + 右温度/现象/湿度风 -->
-              <div class="wx-hero">
-                <img v-if="wNow?.icon" class="wx-hero-icon" :src="wNow.icon" alt="" />
-                <div v-else class="wx-hero-icon wx-hero-ph">{{ wBusy ? '…' : '—' }}</div>
-                <div class="wx-hero-main">
-                  <div class="wx-hero-temp">
-                    {{ tempText(wNow?.temp ?? '') }}
-                    <span class="wx-hero-text">{{ rangeText(wToday) || wNow?.text || '' }}</span>
+              <div class="wx-body">
+                <!-- 左栏：地点 + 温度 + 天气 + 今日范围 + 读数 -->
+                <div class="wx-now">
+                  <div class="wx-place">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 21s7-6.3 7-11a7 7 0 10-14 0c0 4.7 7 11 7 11z"/><circle cx="12" cy="10" r="2.4"/></svg>
+                    <b>{{ wNow?.city || wRegions[wActive]?.city || '' }}</b>
                   </div>
-                  <div class="wx-hero-sub">
-                    <span class="wx-range">{{ dayRange(wToday) }}</span>
-                    <span v-if="wNow?.humidity">湿度 {{ wNow.humidity }}%</span>
-                    <span v-if="wNow?.wind">{{ wNow.wind }}</span>
-                    <span v-if="wNow?.feel">体感 {{ wNow.feel }}°</span>
+                  <div class="wx-temp-row">
+                    <div class="wx-temp">{{ tempText(wNow?.temp ?? '') }}<span>°</span></div>
+                    <div class="wx-cond">
+                      <img v-if="wNow?.icon" :src="wNow.icon" alt="" />
+                      <div>
+                        <b>{{ wNow?.text || wToday?.dayText || '—' }}</b>
+                        <span>{{ dayRange(wToday) }}</span>
+                      </div>
+                    </div>
                   </div>
-                  <div class="wx-hero-meta">
-                    <span>{{ wNow?.city || wRegions[wActive]?.city || '' }}</span>
-                    <span v-if="wToday">{{ wToday.date.slice(5) }} {{ wToday.weekday }}</span>
-                    <span v-if="wNow?.updated">{{ wNow.updated.slice(11) }} 更新</span>
+                  <div class="wx-warnings" v-if="wError">{{ wError }}</div>
+                  <div v-else-if="wNow?.warnings?.length" class="wx-warnings" :title="wNow.warnings[0].text">
+                    {{ wNow.warnings[0].title }}
+                  </div>
+                  <div class="wx-readings">
+                    <div><em>体感</em><b>{{ wNow?.feel ? `${wNow.feel}°` : '—' }}</b></div>
+                    <div><em>湿度</em><b>{{ wNow?.humidity ? `${wNow.humidity}%` : '—' }}</b></div>
+                    <div><em>风</em><b>{{ wNow?.wind || '—' }}</b></div>
+                    <div><em>更新</em><b>{{ wNow?.updated ? wNow.updated.slice(11, 16) : '—' }}</b></div>
+                  </div>
+                  <div class="wx-source">小米天气 · AQI {{ wNow?.aqi || '—' }} · {{ wToday?.weekday || '' }} {{ wToday?.date.slice(5) || '' }}</div>
+                </div>
+
+                <!-- 右栏：切换（数据源无逐小时，小时页给出说明） -->
+                <div class="wx-pane">
+                  <div class="wx-pane-head">
+                    <b>{{ wxPane === 'hours' ? '逐小时' : wxPane === 'days' ? '多日' : '详情' }}</b>
+                    <div class="wx-pane-tabs">
+                      <button type="button" :class="{ on: wxPane === 'hours' }" @click="wxPane = 'hours'">小时</button>
+                      <button type="button" :class="{ on: wxPane === 'days' }" @click="wxPane = 'days'">多日</button>
+                      <button type="button" :class="{ on: wxPane === 'details' }" @click="wxPane = 'details'">详情</button>
+                    </div>
+                  </div>
+
+                  <div v-if="wxPane === 'hours'" class="wx-pane-body wx-chart-wrap">
+                    <div v-if="!wxChart" class="rank-empty">没有逐小时数据</div>
+                    <template v-else>
+                      <div ref="wxChartScroll" class="wx-chart-scroll">
+                        <svg
+                          class="wx-chart"
+                          :width="wxChart.width"
+                          :height="wxChart.height"
+                          :viewBox="`0 0 ${wxChart.width} ${wxChart.height}`"
+                          role="img"
+                          aria-label="逐小时气温折线图"
+                        >
+                          <defs>
+                            <linearGradient id="wx-temp-fill" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.26" />
+                              <stop offset="100%" stop-color="var(--accent)" stop-opacity="0" />
+                            </linearGradient>
+                          </defs>
+                          <line x1="0" y1="148" :x2="wxChart.width" y2="148" class="wx-chart-base" />
+                          <line :x1="wxChart.nowX" y1="30" :x2="wxChart.nowX" y2="152" class="wx-chart-now" />
+                          <path :d="wxChart.area" fill="url(#wx-temp-fill)" />
+                          <path :d="wxChart.before" class="wx-curve wx-curve-past" />
+                          <path :d="wxChart.after" class="wx-curve" />
+                          <g v-for="p in wxChart.points" :key="p.time">
+                            <image v-if="p.icon" :href="p.icon" :x="p.x - 11" y="4" width="22" height="22" />
+                            <circle :cx="p.x" :cy="p.y" r="3.4" class="wx-chart-dot" :class="{ past: p.i < wxHourNow }" />
+                            <text :x="p.x" :y="p.y - 10" class="wx-chart-val">{{ p.value }}°</text>
+                            <text :x="p.x" y="170" class="wx-chart-hour" :class="{ now: p.i === wxHourNow }">{{ p.i === wxHourNow ? '现在' : p.label }}</text>
+                          </g>
+                        </svg>
+                      </div>
+                      <div class="wx-chart-foot">气温折线 · 左右拖动查看全天 · 竖线为当前小时</div>
+                    </template>
+                  </div>
+
+                  <ul v-else-if="wxPane === 'days'" class="wx-pane-body wx-days">
+                    <li v-for="(d, i) in wNow?.days ?? []" :key="d.date">
+                      <button
+                        type="button"
+                        class="wx-day"
+                        :class="{ open: wOpen === d.date, today: i === 0 }"
+                        @click="toggleDay(d.date)"
+                      >
+                        <span class="wd-label">{{ i === 0 ? '今天' : i === 1 ? '明天' : i === 2 ? '后天' : d.weekday }}</span>
+                        <span class="wd-date">{{ d.date.slice(5) }}</span>
+                        <img v-if="d.dayIcon" class="wd-icon" :src="d.dayIcon" alt="" />
+                        <span class="wd-text">{{ rangeText(d) }}</span>
+                        <span class="wd-temp"><b>{{ tempText(d.high) }}</b><i>{{ tempText(d.low) }}</i></span>
+                      </button>
+                      <div v-if="wOpen === d.date" class="wx-detail">
+                        <div><em>白天</em>{{ d.dayText || '—' }}</div>
+                        <div><em>夜间</em>{{ d.nightText || '—' }}</div>
+                        <div><em>气温</em>{{ tempText(d.high) }} ~ {{ tempText(d.low) }}</div>
+                        <div><em>风向</em>{{ d.wind || '—' }}</div>
+                      </div>
+                    </li>
+                  </ul>
+
+                  <div v-else class="wx-pane-body wx-details">
+                    <div><em>天气</em><b>{{ wNow?.text || wToday?.dayText || '—' }}</b></div>
+                    <div><em>今日气温</em><b>{{ dayRange(wToday) }}</b></div>
+                    <div><em>白天 / 夜间</em><b>{{ rangeText(wToday) || '—' }}</b></div>
+                    <div><em>体感</em><b>{{ wNow?.feel ? `${wNow.feel}°` : '—' }}</b></div>
+                    <div><em>湿度</em><b>{{ wNow?.humidity ? `${wNow.humidity}%` : '—' }}</b></div>
+                    <div><em>风</em><b>{{ wNow?.wind || '—' }}</b></div>
+                    <div><em>空气质量</em><b>AQI {{ wNow?.aqi || '—' }}</b></div>
+                    <div v-if="wNow?.warnings?.length"><em>预警</em><b :title="wNow.warnings[0].text">{{ wNow.warnings[0].title }}</b></div>
+                    <div><em>发布时间</em><b>{{ wNow?.updated || '—' }}</b></div>
                   </div>
                 </div>
               </div>
-
-              <!-- 后 3 天：点一行展开详情 -->
-              <ul class="wx-days">
-                <li v-for="(d, i) in wNext" :key="d.date">
-                  <button
-                    type="button"
-                    class="wx-day"
-                    :class="{ open: wOpen === d.date }"
-                    @click="toggleDay(d.date)"
-                  >
-                    <span class="wd-label">{{ i === 0 ? '明天' : i === 1 ? '后天' : d.weekday }}</span>
-                    <span class="wd-date">{{ d.date.slice(5) }}</span>
-                    <img v-if="d.dayIcon" class="wd-icon" :src="d.dayIcon" alt="" />
-                    <span class="wd-text">{{ rangeText(d) }}</span>
-                    <span class="wd-temp">
-                      <b>{{ tempText(d.high) }}</b>
-                      <i>{{ tempText(d.low) }}</i>
-                    </span>
-                  </button>
-                  <div v-if="wOpen === d.date" class="wx-detail">
-                    <div><em>白天</em>{{ d.dayText || '—' }}</div>
-                    <div><em>夜间</em>{{ d.nightText || '—' }}</div>
-                    <div><em>气温</em>{{ tempText(d.high) }} ~ {{ tempText(d.low) }}</div>
-                    <div><em>风向</em>{{ d.wind || '—' }}</div>
-                  </div>
-                </li>
-              </ul>
-
-              <p v-if="wError" class="empty">{{ wError }}</p>
-              <p v-else-if="wNow?.updated" class="wx-updated">
-                数据：中国气象局 · {{ wNow.updated }}
-              </p>
             </template>
           </div>
           </div>

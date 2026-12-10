@@ -28,10 +28,10 @@ const MIN_H: f64 = 110.0;
 /// 改这里必须同步 `src/cells/cell.css` 的 `--cell-gutter`，否则卡片会偏移。
 pub const GUTTER: f64 = 14.0;
 
-/// 天气 / 相册自己就是完整画面，没有外投影 → 窗口不留透明边。
-/// 这两类的窗口尺寸 == 可见卡片尺寸，吸附时也按 0 留白算。
+/// 天气 / 相册 / 倒数日自己就是完整画面，没有外投影 → 窗口不留透明边。
+/// 这几类的窗口尺寸 == 可见卡片尺寸，吸附时也按 0 留白算。
 pub fn frameless_kind(kind: &str) -> bool {
-    matches!(kind, "weather" | "album")
+    matches!(kind, "weather" | "album" | "countdown")
 }
 
 pub(crate) fn gutter_of(c: &CellConfig) -> f64 {
@@ -125,8 +125,8 @@ fn default_size(kind: &str) -> (f64, f64) {
         "countdown" => (280.0, 210.0),
         // 天气：参考稿比例加宽（252 卡宽 + 220 场景 + 4 行一周列表，其余滚动）
         "weather" => (252.0, 394.0),
-        // 相册：默认 4:3，比例可在设置里换（RATIO_SIZE → cell_apply_size）
-        "album" => (320.0, 240.0),
+        // 相册：竖版海报（宽短高长 3:4），窗口即卡片本身
+        "album" => (240.0, 320.0),
         // 应用管理：左侧分类 + 顶部搜索 + 网格，需要大面板
         "apps" => (860.0, 560.0),
         _ => (300.0, 200.0),
@@ -155,10 +155,26 @@ fn path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 
 pub fn load(app: &AppHandle) -> CellsFile {
     let Ok(p) = path(app) else { return CellsFile::default() };
-    std::fs::read_to_string(&p)
+    let mut file: CellsFile = std::fs::read_to_string(&p)
         .ok()
         .and_then(|t| serde_json::from_str::<CellsFile>(&t).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // 旧相册格子是横版 4:3，一次性迁移成竖版：只换宽高、中心点不动，面积不变。
+    let mut migrated = false;
+    for c in &mut file.cells {
+        if c.kind == "album" && c.w > c.h {
+            let (nw, nh) = (c.h, c.w);
+            c.x += (c.w - nw) / 2.0;
+            c.y += (c.h - nh) / 2.0;
+            c.w = nw;
+            c.h = nh;
+            migrated = true;
+        }
+    }
+    if migrated {
+        let _ = save(app, &file);
+    }
+    file
 }
 
 fn save(app: &AppHandle, file: &CellsFile) -> Result<(), String> {

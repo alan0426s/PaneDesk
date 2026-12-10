@@ -68,6 +68,13 @@ pub struct Water {
     pub last_reminder_min: i64,
     /// 上次喝水的时刻（撤销用）：(ml, 小时)
     pub last_drink: Option<(u64, u8)>,
+    /// 自定义提醒文案；旧 json 缺字段时按默认兜底
+    #[serde(default = "default_water_message")]
+    pub message: String,
+}
+
+fn default_water_message() -> String {
+    "饮水提醒，喝一杯水吧！".to_string()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -95,6 +102,7 @@ impl Default for FocusWaterStore {
                 remind: true,
                 last_reminder_min: 0,
                 last_drink: None,
+                message: default_water_message(),
             },
         }
     }
@@ -250,7 +258,13 @@ fn tick(app: &AppHandle) {
             && min - w.last_reminder_min >= w.interval as i64
         {
             w.last_reminder_min = min;
-            events.push(("water-due", format!("休息一下，喝 {} ml 水吧", w.serving)));
+            // 用自定义文案；空串兜底默认值
+            let msg = if w.message.trim().is_empty() {
+                default_water_message()
+            } else {
+                w.message.clone()
+            };
+            events.push(("water-due", msg));
         } else if w.remind && w.last_reminder_min == 0 {
             // 首次进入时段：以当前分钟为基准
             w.last_reminder_min = min;
@@ -370,6 +384,7 @@ pub fn focus_water_settings(
     water_start: Option<u8>,
     water_end: Option<u8>,
     water_remind: Option<bool>,
+    water_message: Option<String>,
 ) -> FocusWaterStore {
     with_store(|s| {
         if let Some(v) = focus_minutes {
@@ -390,6 +405,15 @@ pub fn focus_water_settings(
         if let Some(v) = water_start { s.water.start_hour = v.min(23); }
         if let Some(v) = water_end { s.water.end_hour = v.min(24); }
         if let Some(v) = water_remind { s.water.remind = v; }
+        if let Some(v) = water_message {
+            let t = v.trim();
+            // 允许清空（回默认）；限制长度防止横幅撑爆
+            s.water.message = if t.is_empty() {
+                default_water_message()
+            } else {
+                t.chars().take(60).collect()
+            };
+        }
         s.clone()
     });
     persist();
