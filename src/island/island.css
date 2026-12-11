@@ -3608,10 +3608,11 @@ ul {
    ========================================================================== */
 .music {
   position: relative;
-  gap: 14px;
-  padding: 16px 20px 14px;
+  gap: 12px;
+  /* 整体下移并收紧：顶部留白加大，内容略缩小 */
+  padding: 28px 20px 18px;
   overflow: hidden;
-  justify-content: space-between;
+  justify-content: center;
 }
 
 /* 封面色晕：封面放大模糊后压暗，透出而不糊内容 */
@@ -3655,14 +3656,14 @@ ul {
 }
 
 .music .cover {
-  width: 148px;
-  height: 148px;
-  border-radius: 18px;
+  width: 128px;
+  height: 128px;
+  border-radius: 16px;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.38);
   flex: none;
 }
 
-.music .cover img { border-radius: 18px; }
+.music .cover img { border-radius: 16px; }
 .music .cover.spin { animation: spin 8s linear infinite; }
 
 .music-meta {
@@ -3743,10 +3744,10 @@ ul {
   justify-content: center;
   padding: 8px 14px;
   border-radius: 14px;
-  background: rgba(0, 0, 0, 0.14);
+  background: transparent;
   overflow: hidden;
 }
-.island.light .music-lyrics { background: rgba(20, 20, 30, 0.04); }
+.island.light .music-lyrics { background: transparent; }
 
 .music-lyrics .lyric-scroll { justify-content: center; gap: 7px; }
 .music-lyrics .lyric-line {
@@ -4377,6 +4378,46 @@ ul {
 .music .music-lyrics .lyric-line.active { color: var(--accent-2); }
 .music .music-title { color: var(--fg); }
 .music .cover { border: 1px solid var(--line-strong); }
+
+/* ---- 借鉴 Lucian #474：播放键三角↔双柱 clip-path 平滑形变 ---- */
+.music .controls .play .play-shape {
+  position: relative;
+  width: 17px;
+  height: 18px;
+  display: block;
+}
+.music .controls .play .play-shape i {
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  transition: clip-path 0.38s cubic-bezier(0.5, 0, 0.2, 1.25);
+}
+/* 暂停态（默认）：三角 */
+.music .controls .play .play-shape i:first-child { clip-path: polygon(0% 0%, 50% 25%, 50% 75%, 0% 100%); }
+.music .controls .play .play-shape i:last-child { clip-path: polygon(50% 25%, 100% 50%, 100% 50%, 50% 75%); }
+/* 播放中：双柱 */
+.music.playing .controls .play .play-shape i:first-child { clip-path: polygon(4% 0%, 36% 0%, 36% 100%, 4% 100%); }
+.music.playing .controls .play .play-shape i:last-child { clip-path: polygon(64% 0%, 96% 0%, 96% 100%, 64% 100%); }
+
+/* ---- 借鉴 Lucian #474：封面色晕播放时呼吸；进度条拖拽加粗 ---- */
+.island .music.playing .music-wash { animation: music-wash-breathe 5.5s ease-in-out infinite alternate; }
+@keyframes music-wash-breathe {
+  from { transform: scale(1.15); opacity: 0.22; }
+  to { transform: scale(1.32); opacity: 0.34; }
+}
+.island.light .music.playing .music-wash { animation-name: music-wash-breathe-light; }
+@keyframes music-wash-breathe-light {
+  from { transform: scale(1.15); opacity: 0.14; }
+  to { transform: scale(1.32); opacity: 0.24; }
+}
+.music .seek {
+  transition: height 0.25s cubic-bezier(0.34, 1.6, 0.5, 1);
+}
+.music .seek:hover,
+.music .seek:active { height: 7px; }
+.music .seek::-webkit-slider-thumb { transition: transform 0.25s cubic-bezier(0.34, 1.6, 0.5, 1); }
+.music .seek:hover::-webkit-slider-thumb,
+.music .seek:active::-webkit-slider-thumb { transform: scale(1.25); }
 
 /* ==========================================================================
    监控页配色：照 BrimDeck MonitorColors（CPU 蓝 / GPU 粉 / 内存青 / 下载绿 / 上传金）

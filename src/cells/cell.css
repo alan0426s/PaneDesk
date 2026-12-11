@@ -785,7 +785,7 @@ body,
 .cell.frameless .cell-drag {
   position: absolute;
   z-index: 30;
-  /* 卡片内部顶端居中：不占内容高度，也不压住画面主体 */
+  /* 统一靠上：贴卡片顶边，不跟三点菜单对齐 */
   top: 0;
   left: 50%;
   width: 64px;
@@ -809,6 +809,12 @@ body,
 .cell.frameless .cell-drag:active { opacity: 1; }
 .cell.frameless .cell-drag:hover i,
 .cell.frameless .cell-drag:active i { width: 46px; opacity: 1; }
+
+/* 缩放热区跟拖拽条同款：无外壳格子默认隐藏，鼠标进入（或正在拖）才显形 */
+.cell.frameless .grip { opacity: 0; transition: opacity .18s ease; }
+.cell.frameless:hover .grip,
+.cell.frameless .grip:active,
+.cell.frameless .grip:hover { opacity: .7; }
 
 .cell.frameless .cell-head {
   position: absolute;

@@ -17,6 +17,7 @@ import IncentiveSettings from './IncentiveSettings.vue'
 import CountdownWidget from '@/cells/widgets/CountdownWidget.vue'
 import WeatherWidget from '@/cells/widgets/WeatherWidget.vue'
 import AlbumWidget from '@/cells/widgets/AlbumWidget.vue'
+import AlbumFlipWidget from '@/cells/widgets/AlbumFlipWidget.vue'
 import { winListen } from '@/shared/events'
 
 const { message } = AntApp.useApp()
@@ -156,6 +157,7 @@ const WIDGETS: WidgetDef[] = [
   { kind: 'countdown', label: '倒数日', emoji: '📆', desc: '标题 · 剩余天数 · 目标日期 · 进度条' },
   { kind: 'weather', label: '天气', emoji: '🌤️', desc: '晴 / 大风 / 暴雨 / 暴雪 四张动效卡 + 小米天气逐日预报' },
   { kind: 'album', label: '相册', emoji: '🖼️', desc: '选一个文件夹，照片轮流播放' },
+  { kind: 'album-flip', label: '翻页相册', emoji: '📖', desc: '3D 书本翻页，照片当书页，可拖拽翻页' },
 ]
 
 const isSingle = (kind: string) => !!WIDGETS.find((w) => w.kind === kind)?.single
@@ -176,11 +178,11 @@ async function addWidget(kind: string, label: string) {
   try {
     // 相册：新增时先选照片文件夹，选完直接写进配置（取消则不创建）
     let albumData: Record<string, unknown> | null = null
-    if (kind === 'album') {
+    if (kind === 'album' || kind === 'album-flip') {
       const dir = await invoke<string | null>('pick_directory', { title: '选择照片文件夹' })
       if (!dir) return
       const info = await invoke<{ name: string; created: string }>('album_folder_info', { dir })
-      albumData = { folder: dir, folderName: info.name, folderCreated: info.created, interval: 8 }
+      albumData = { folder: dir, folderName: info.name, folderCreated: info.created, interval: kind === 'album' ? 8 : 10 }
     }
     const cell = await invoke<Cell>('add_cell', { kind })
     if (albumData) {
@@ -251,6 +253,7 @@ const form = reactive({
   countdownStyle: 'flip',
   folder: '', interval: 8, folderName: '', folderCreated: '',
   captionTitleSize: 10, captionDateSize: 7.5, albumTheme: 'light',
+  captionColor: '', flipTheme: 'light',
   countdownTheme: 'light',
   timeSize: 64, showSeconds: true, showWeather: true, cityName: '北京', cityCode: '101010100',
   style: 'minimal', theme: 'dark',
@@ -321,6 +324,8 @@ async function openEditor(kind: string, id: string) {
     captionTitleSize: 10,
     captionDateSize: 7.5,
     albumTheme: 'light',
+    captionColor: '',
+    flipTheme: 'light',
     countdownTheme: 'light',
     timeSize: 64,
     showSeconds: true,
@@ -336,9 +341,11 @@ async function openEditor(kind: string, id: string) {
   if (typeof d.folderCreated === 'string') form.folderCreated = d.folderCreated
   if (typeof d.captionTitleSize === 'number') form.captionTitleSize = d.captionTitleSize
   if (typeof d.captionDateSize === 'number') form.captionDateSize = d.captionDateSize
+  if (typeof d.captionColor === 'string') form.captionColor = d.captionColor
   if (d.theme === 'dark') {
     if (kind === 'album') form.albumTheme = 'dark'
     if (kind === 'countdown') form.countdownTheme = 'dark'
+    if (kind === 'album-flip') form.flipTheme = 'dark'
   }
   if (typeof d.countdownStyle === 'string') form.countdownStyle = d.countdownStyle
   // antdv4 的 a-date-picker 只吃 dayjs 对象；直接塞 JSON 里的日期字符串会让
@@ -505,7 +512,7 @@ async function saveConfig() {
       countdownStyle: form.countdownStyle,
       theme: form.countdownTheme,
     }
-  } else if (modalKind.value === 'album') {
+  } else if (modalKind.value === 'album' || modalKind.value === 'album-flip') {
     if (!form.folder) {
       formError.value = '请选择照片文件夹'
       return
@@ -515,14 +522,16 @@ async function saveConfig() {
     try {
       info = await invoke<{ name: string; created: string }>('album_folder_info', { dir: form.folder })
     } catch { /* 取不到就沿用表单里的值 */ }
+    const color = /^#[0-9a-fA-F]{6}$/.test(form.captionColor) ? form.captionColor.toUpperCase() : ''
     data = {
       folder: form.folder,
-      interval: Math.max(2, Number(form.interval) || 8),
+      interval: Math.max(2, Number(form.interval) || (modalKind.value === 'album' ? 8 : 10)),
       folderName: info.name,
       folderCreated: info.created,
       captionTitleSize: Math.max(6, Math.min(24, Number(form.captionTitleSize) || 10)),
       captionDateSize: Math.max(6, Math.min(24, Number(form.captionDateSize) || 7.5)),
-      theme: form.albumTheme,
+      captionColor: color,
+      theme: modalKind.value === 'album' ? form.albumTheme : form.flipTheme,
     }
   } else if (modalKind.value === 'weather') {
     const hit = cities.value.find((c) => c.station === city.value)
@@ -597,8 +606,9 @@ onUnmounted(() => offWidgetEdit?.())
           <div
             class="wc-preview"
             :class="{
-              'wc-preview--bare': w.kind === 'album' || w.kind === 'countdown',
+              'wc-preview--bare': w.kind === 'album' || w.kind === 'album-flip' || w.kind === 'countdown',
               'wc-preview--poster': w.kind === 'album',
+              'wc-preview--flip': w.kind === 'album-flip',
             }"
           >
             <div v-if="w.kind === 'clock'" class="pw-clock">
@@ -619,6 +629,7 @@ onUnmounted(() => offWidgetEdit?.())
               <WeatherWidget preview />
             </div>
             <AlbumWidget v-else-if="w.kind === 'album'" data="" />
+            <AlbumFlipWidget v-else-if="w.kind === 'album-flip'" data="" />
           </div>
 
           <footer class="wc-foot">
@@ -742,13 +753,15 @@ onUnmounted(() => offWidgetEdit?.())
           <p class="cfg-hint">选中城市会自动加为当前地区（与灵动岛共用天气设置）。</p>
         </template>
 
-        <template v-else-if="modalKind === 'album'">
+        <template v-else-if="modalKind === 'album' || modalKind === 'album-flip'">
           <label class="cfg-row">
             <span>照片文件夹</span>
             <a-input :value="form.folder" readonly placeholder="未选择" />
           </label>
           <a-button size="small" style="margin-bottom: 10px" @click="pickFolder">选择文件夹</a-button>
-          <p class="cfg-hint">海报下方显示文件夹名与创建时间；整张卡铺满窗口，无外框。</p>
+          <p class="cfg-hint">
+            {{ modalKind === 'album' ? '海报下方显示文件夹名与创建时间；整张卡铺满窗口，无外框。' : '照片当书页，鼠标拖拽或点左右页翻页；停留时暂停自动翻。' }}
+          </p>
           <label class="cfg-row">
             <span>切换间隔（秒）</span>
             <!-- 不能给 100%：`.cfg-row` 是 flex 行，行内 100% 是**整行宽**（前面还有 84px 标签），
@@ -761,32 +774,25 @@ onUnmounted(() => offWidgetEdit?.())
               style="width: 132px; flex: none"
             />
           </label>
-          <label class="cfg-row">
-            <span>文件夹名字号</span>
-            <a-input-number
-              v-model:value="form.captionTitleSize"
-              :min="6"
-              :max="24"
-              size="small"
-              style="width: 132px; flex: none"
-            />
-          </label>
-          <label class="cfg-row">
-            <span>创建时间字号</span>
-            <a-input-number
-              v-model:value="form.captionDateSize"
-              :min="6"
-              :max="24"
-              :step="0.5"
-              size="small"
-              style="width: 132px; flex: none"
-            />
-          </label>
+          <template v-if="modalKind === 'album'">
+            <label class="cfg-row">
+              <span>文件夹名字号</span>
+              <a-input-number v-model:value="form.captionTitleSize" :min="6" :max="24" size="small" style="width: 132px; flex: none" />
+            </label>
+            <label class="cfg-row">
+              <span>创建时间字号</span>
+              <a-input-number v-model:value="form.captionDateSize" :min="6" :max="24" :step="0.5" size="small" style="width: 132px; flex: none" />
+            </label>
+          </template>
           <label class="cfg-row">
             <span>外观</span>
-            <a-select v-model:value="form.albumTheme" style="width: 100%">
+            <a-select v-if="modalKind === 'album'" v-model:value="form.albumTheme" style="width: 100%">
               <a-select-option value="light">浅色玻璃</a-select-option>
               <a-select-option value="dark">黑色玻璃（深色）</a-select-option>
+            </a-select>
+            <a-select v-else v-model:value="form.flipTheme" style="width: 100%">
+              <a-select-option value="light">浅色书页</a-select-option>
+              <a-select-option value="dark">深色书页</a-select-option>
             </a-select>
           </label>
         </template>
@@ -922,6 +928,10 @@ onUnmounted(() => offWidgetEdit?.())
   max-width: 100%;
   aspect-ratio: 3 / 4;
 }
+/* 翻页相册：340×300 横向书本，预览按真实比例缩放居中 */
+.wc-preview--flip { align-items: center; justify-content: center; }
+.wc-preview--flip > * { flex: none; width: 100%; height: 100%; }
+
 /* 固定尺寸组件：预览里按真实宽高比缩，不跟着预览框被拉扁 */
 .pw-fixed {
   align-items: center;
@@ -1048,16 +1058,6 @@ onUnmounted(() => offWidgetEdit?.())
 }
 .cfg-row > .ant-slider {
   width: 100%;
-}
-.cfg-color {
-  flex: none;
-  width: 46px;
-  height: 28px;
-  padding: 2px;
-  border: 1px solid rgba(127, 127, 127, .38);
-  border-radius: 6px;
-  background: transparent;
-  cursor: pointer;
 }
 .cfg-hint {
   margin: 0;

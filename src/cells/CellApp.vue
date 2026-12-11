@@ -10,6 +10,7 @@ import type { Tile } from '@/shared/dock-config'
 import CountdownWidget from './widgets/CountdownWidget.vue'
 import WeatherWidget from './widgets/WeatherWidget.vue'
 import AlbumWidget from './widgets/AlbumWidget.vue'
+import AlbumFlipWidget from './widgets/AlbumFlipWidget.vue'
 
 /**
  * 桌面格子：一个窗口 = 一个格子，kind 决定内容。
@@ -29,7 +30,7 @@ const cellId = params.get('id') ?? ''
 const kind = params.get('kind') ?? 'clock'
 
 /** 无外壳组件（自己画整块卡片，不留 GUTTER 与玻璃底） */
-const FRAMELESS_KINDS = ['weather', 'album', 'countdown']
+const FRAMELESS_KINDS = ['weather', 'album', 'album-flip', 'countdown']
 /** 固定尺寸组件（暂留空数组以保留缩放热区逻辑） */
 const FIXED_KINDS: string[] = []
 
@@ -41,6 +42,7 @@ const KIND_LABEL: Record<string, string> = {
   countdown: '倒数日',
   weather: '天气',
   album: '相册',
+  'album-flip': '翻页相册',
 }
 const kindLabel = computed(() => KIND_LABEL[kind] ?? '格子')
 
@@ -55,7 +57,7 @@ const nameInput = ref<HTMLInputElement | null>(null)
 /** 新组件的私有配置（JSON 字符串）。「编辑」不在格子里画表单，
  *  而是让设置窗弹出配置面板（同一个数据源，改完广播回来）。 */
 const cellData = ref('')
-const EDITABLE = new Set(['countdown', 'weather', 'album'])
+const EDITABLE = new Set(['countdown', 'weather', 'album', 'album-flip'])
 const editable = computed(() => EDITABLE.has(kind))
 
 async function openSettings() {
@@ -853,6 +855,10 @@ onBeforeUnmount(() => {
 
     <div v-else-if="kind === 'album'" class="c-widget">
       <AlbumWidget :data="cellData" />
+    </div>
+
+    <div v-else-if="kind === 'album-flip'" class="c-widget">
+      <AlbumFlipWidget :data="cellData" />
     </div>
 
     <div

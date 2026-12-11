@@ -813,6 +813,11 @@ const media = ref<MediaSnapshot>({
 let mediaTimer = 0
 /** 当前曲目标识，变了就重新拉歌词 */
 let lyricKey = ''
+/** 拉取失败/无歌词时允许重试：成功后才锁 key，失败隔一段时间重拉（按歌区分，换歌不继承节流） */
+let lyricSeq = 0
+const LYRIC_RETRY_MS = 15000
+let lyricRetryAt = 0
+let lyricRetryKey = ''
 const lyrics = ref<Lyrics>({ lines: [], synced: false, source: '' })
 const lyricLoading = ref(false)
 /** 前端本地推进的进度（250ms tick），避免整窗 250ms 重绘 */
@@ -823,19 +828,29 @@ let lyricTick = 0
 async function loadLyrics() {
   const key = `${media.value.title}|${media.value.artist}`
   if (!media.value.available || !media.value.title || key === lyricKey) return
-  lyricKey = key
+  // 失败重试：同一首歌距上次尝试过近就跳过，避免每 2s 轮询都重打接口；换歌立即放行
+  if (key === lyricRetryKey && Date.now() - lyricRetryAt < LYRIC_RETRY_MS && lyrics.value.lines.length === 0) return
+  const seq = ++lyricSeq
+  lyricRetryAt = Date.now()
+  lyricRetryKey = key
   lyricLoading.value = true
   try {
-    lyrics.value = await invoke<Lyrics>('lyric_fetch', {
+    const got = await invoke<Lyrics>('lyric_fetch', {
       title: media.value.title,
       artist: media.value.artist,
       duration: media.value.duration,
       prefer: /qq/i.test(media.value.app) ? 'qq' : 'netease',
     })
+    // 切歌竞态：只接受最后一次请求的结果
+    if (seq !== lyricSeq) return
+    lyrics.value = got
+    // 只有真正拿到歌词才锁 key；空结果保留重试机会
+    if (got.lines.length) lyricKey = key
   } catch {
+    if (seq !== lyricSeq) return
     lyrics.value = { lines: [], synced: false, source: '' }
   } finally {
-    lyricLoading.value = false
+    if (seq === lyricSeq) lyricLoading.value = false
   }
 }
 
@@ -846,8 +861,10 @@ async function loadLyrics() {
 let seekTarget = 0
 let seekAt = 0
 let seekTitle = ''
-/** 点完进度条到播放器真正到位之间的「加载中」状态 */
+/** 点完进度条到播放器真正到位之间的静默期（不再显示「跳转中」文字） */
 const seeking = ref(false)
+/** 手指/鼠标按住进度条拖动中：tick 与轮询都不得覆盖本地值 */
+const draggingSeek = ref(false)
 const SEEK_HOLD_MS = 8000
 
 function startSeekHold(target: number) {
@@ -888,10 +905,13 @@ async function pollMedia() {
     media.value = await invoke<MediaSnapshot>('media_snapshot')
     syncLiked()
     settleSeekHold()
-    // 静默期内不拿旧位置覆盖目标
-    if (!seekHolding()) playPos.value = media.value.position
+    // 静默期/拖动期内不拿旧位置覆盖目标
+    if (!seekHolding() && !draggingSeek.value) playPos.value = media.value.position
     if (`${media.value.title}|${media.value.artist}` !== prevKey) {
       seekAt = 0
+      await loadLyrics()
+    } else if (!lyrics.value.lines.length && media.value.title && !lyricLoading.value) {
+      // 上次拉取失败留空：周期性重试（loadLyrics 内部按 LYRIC_RETRY_MS 节流）
       await loadLyrics()
     }
   } catch {
@@ -901,6 +921,8 @@ async function pollMedia() {
 
 /** 250ms 本地推进进度：用采样时刻 + playing 计算，不额外请求 */
 function tickProgress() {
+  // 拖动中：本地值由 onSeekBar 驱动，tick 不能覆盖，否则滑块往回跳
+  if (draggingSeek.value) return
   if (seekHolding()) {
     // 静默期从目标位置继续走，松手后不会回弹
     const p = seekTarget + (Date.now() - seekAt) / 1000
@@ -959,12 +981,20 @@ function seekBy(seconds: number) {
 }
 /** 拖动中只本地回显（不提交），松手才真正 seek —— 避免 QQ 音乐 /seekto 通道被连发命令淹没 */
 function onSeekBar(e: Event) {
+  draggingSeek.value = true
   playPos.value = Number((e.target as HTMLInputElement).value)
 }
 function commitSeek(e: Event) {
   const v = Number((e.target as HTMLInputElement).value)
+  draggingSeek.value = false
   startSeekHold(v)
   void mediaAct('seek', v)
+}
+/** 拖动被系统中断（Esc / 失焦）时也要释放，否则进度条永久停在手动位置 */
+function cancelSeek() {
+  if (!draggingSeek.value) return
+  draggingSeek.value = false
+  playPos.value = media.value.position
 }
 function onVolume(e: Event) {
   const v = Number((e.target as HTMLInputElement).value)
@@ -2420,9 +2450,10 @@ onUnmounted(() => {
                   :style="{ '--seek-pct': `${media.duration ? Math.min(100, playPos / media.duration * 100) : 0}%` }"
                   @input="onSeekBar"
                   @change="commitSeek"
+                  @pointercancel="cancelSeek"
+                  @blur="cancelSeek"
                 />
                 <span class="t">{{ fmtDur(media.duration) }}</span>
-                <span v-if="seeking" class="seek-loading" title="正在跳转"><i />跳转中</span>
               </div>
               <div class="controls">
                 <button type="button" title="循环播放" @click="mediaAct('repeat')" :class="{ on: repeatMode !== 'off' }">
@@ -2433,8 +2464,7 @@ onUnmounted(() => {
                 </button>
                 <button type="button" title="后退 10 秒" @click="seekBy(-10)" class="seek-btn">−10</button>
                 <button type="button" class="play" :title="media.playing ? '暂停' : '播放'" @click="mediaAct('toggle')">
-                  <svg v-if="media.playing" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
-                  <svg v-else viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg>
+                  <span class="play-shape" aria-hidden="true"><i /><i /></span>
                 </button>
                 <button type="button" title="前进 10 秒" @click="seekBy(10)" class="seek-btn">+10</button>
                 <button type="button" title="下一首" @click="mediaAct('next')">

@@ -31,7 +31,7 @@ pub const GUTTER: f64 = 14.0;
 /// 天气 / 相册 / 倒数日自己就是完整画面，没有外投影 → 窗口不留透明边。
 /// 这几类的窗口尺寸 == 可见卡片尺寸，吸附时也按 0 留白算。
 pub fn frameless_kind(kind: &str) -> bool {
-    matches!(kind, "weather" | "album" | "countdown")
+    matches!(kind, "weather" | "album" | "countdown" | "album-flip")
 }
 
 pub(crate) fn gutter_of(c: &CellConfig) -> f64 {
@@ -127,6 +127,8 @@ fn default_size(kind: &str) -> (f64, f64) {
         "weather" => (252.0, 394.0),
         // 相册：竖版海报（宽短高长 3:4），窗口即卡片本身
         "album" => (240.0, 320.0),
+        // 翻页相册：书本地板 276×184，窗口上下各留 25px（见 load 迁移）
+        "album-flip" => (276.0, 234.0),
         // 应用管理：左侧分类 + 顶部搜索 + 网格，需要大面板
         "apps" => (860.0, 560.0),
         _ => (300.0, 200.0),
@@ -169,6 +171,18 @@ pub fn load(app: &AppHandle) -> CellsFile {
             c.w = nw;
             c.h = nh;
             migrated = true;
+        }
+        // 翻页相册：窗口高度压到「书本显示高 + 上下各 25px」。
+        // 书本按宽度等比缩放（fit 用 min(w/276, h/184)，只要 h ≥ w*184/276，
+        // scale 就由宽度决定），故目标高 = w*184/276 + 50。宽度保持用户当前值不动，
+        // 中心点不动。不依赖旧默认尺寸，手动缩放过的窗口也能收敛。
+        if c.kind == "album-flip" && c.w > 0.0 {
+            let target_h = c.w * 184.0 / 276.0 + 50.0;
+            if (c.h - target_h).abs() > 1.0 {
+                c.y += (c.h - target_h) / 2.0;
+                c.h = target_h;
+                migrated = true;
+            }
         }
     }
     if migrated {
