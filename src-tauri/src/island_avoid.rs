@@ -36,10 +36,7 @@ impl Default for AvoidSettings {
 }
 
 fn path(app: &AppHandle) -> PathBuf {
-    app.path()
-        .app_config_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("island-avoid.json")
+    crate::file_home::data_dir(app).join("island-avoid.json")
 }
 
 #[tauri::command]

@@ -8,6 +8,7 @@ import { cachedFont, fontStack, type FontId } from '@/shared/font'
 import { SETTINGS_INDEX, type SettingEntry } from '@/shared/settings-index'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import AppTitleBar from './components/settings/AppTitleBar.vue'
+import ThemeDayNightSwitch from './components/ThemeDayNightSwitch.vue'
 import NavGlyph from './components/settings/NavGlyph.vue'
 import DockSettings from './views/DockSettings.vue'
 import CellSettings from './views/CellSettings.vue'
@@ -18,6 +19,11 @@ import ToolboxSettings from './views/ToolboxSettings.vue'
 import WorkbenchSettings from './views/WorkbenchSettings.vue'
 import WidgetSettings from './views/WidgetSettings.vue'
 import IslandSettings from './views/IslandSettings.vue'
+import TransferSettings from './views/TransferSettings.vue'
+import FileSettings from './views/FileSettings.vue'
+import ChangelogSettings from './views/ChangelogSettings.vue'
+import DonateSettings from './views/DonateSettings.vue'
+import QQGroupSettings from './views/QQGroupSettings.vue'
 import TodoSettings from './views/TodoSettings.vue'
 import ShortcutSettings from './views/ShortcutSettings.vue'
 import TidySettings from './views/TidySettings.vue'
@@ -41,6 +47,10 @@ const query = ref('')
  */
 const navItems = [
   { key: 'onboarding', label: '新手引导', icon: 'guide', group: '开始使用' },
+  { key: 'file', label: '文件设置', icon: 'transfer', group: '开始使用' },
+  { key: 'changelog', label: '更新日志', icon: 'changelog', group: '开始使用' },
+  { key: 'donate', label: '应用打赏', icon: 'donate', group: '开始使用' },
+  { key: 'qqgroup', label: '加入QQ群', icon: 'qq', group: '开始使用' },
   // 工作台先整体停用（用户要求：不渲染任何工作台相关入口）。
   // 恢复时把这一行和 pageMap 里的 workbench 一起放开即可。
   // { key: 'workbench', label: '工作台', icon: '🌌' },
@@ -61,6 +71,7 @@ const navItems = [
   { key: 'shortcuts', label: '快捷键管理', icon: 'shortcuts', group: '效率工具' },
   { key: 'capture', label: '快速捕获', icon: 'capture', group: '效率工具' },
   { key: 'toolbox', label: '工具箱', icon: 'toolbox', group: '效率工具' },
+  { key: 'transfer', label: '文件中转站', icon: 'transfer', group: '效率工具' },
   { key: 'download', label: '下载中心', icon: 'download', group: '工具与系统' },
   { key: 'diskclean', label: 'C 盘清理', icon: 'diskclean', group: '工具与系统' },
   { key: 'network', label: '异地联机', icon: 'network', group: '工具与系统' },
@@ -154,6 +165,11 @@ const pageMap: Record<string, Component> = {
   download: DownloadCenter,
   network: NetworkSettings,
   toolbox: ToolboxSettings,
+  transfer: TransferSettings,
+  file: FileSettings,
+  changelog: ChangelogSettings,
+  donate: DonateSettings,
+  qqgroup: QQGroupSettings,
   shortcuts: ShortcutSettings,
   todo: TodoSettings,
   settings: GeneralSettings,
@@ -545,16 +561,7 @@ onUnmounted(() => {
               <div class="crumb">偏好设置 / <b>{{ searching ? '搜索结果' : currentLabel }}</b></div>
               <h1>{{ heading }}</h1>
             </div>
-            <button class="icon-btn" :title="themeMode === 'light' ? '切换到深色' : '切换到浅色'" :aria-label="themeMode === 'light' ? '切换到深色' : '切换到浅色'" @click="toggleQuickTheme">
-              <!-- 图标显示当前主题状态：亮色=太阳，暗色=月亮 -->
-              <svg v-if="themeMode === 'light'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-              </svg>
-              <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-                <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
-              </svg>
-            </button>
+            <ThemeDayNightSwitch class="toolbar-theme" :dark="themeMode === 'dark'" @toggle="toggleQuickTheme" />
           </div>
 
           <div ref="panelRef" class="panel" @scroll.passive="onPanelScroll">
@@ -951,6 +958,7 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--line);
 }
 .toolbar-text { min-width: 0; }
+.toolbar .toolbar-theme { margin-left: auto; }
 .crumb {
   font-size: 11px;
   color: var(--fg-3);

@@ -23,21 +23,10 @@ use tauri_plugin_dialog::DialogExt;
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-/// 下载目录：`<下载>\PaneDesk`（每个工具一个安装包，不和应用自身的配置文件混在一起）
-const SUB_DIR: &str = "PaneDesk";
-
-/// 便携版 / 联动工具的存放目录：`%LOCALAPPDATA%\PaneDesk\apps`。
-///
-/// 为什么不跟安装包放一起：用户（和系统「存储感知」、各种清理工具）都会定期
-/// 清空「下载」文件夹，而联动工具（例如 Argus 免安装版）是要长期留着用的，
-/// 被顺手删掉就白装一次。放 LocalAppData 既不会被清理工具扫到，也不会像文档
-/// 目录那样被 OneDrive 同步/占位。
+/// 下载目录：统一数据文件夹下的「下载中心」（设置 → 文件设置）。
+/// 便携版 / 联动工具放它的 apps 子目录，开始菜单通过本函数定位，不要手写路径。
 pub fn apps_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let base = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| format!("取不到应用数据目录：{e}"))?;
-    Ok(base.join("apps"))
+    Ok(crate::file_home::apps_root(app))
 }
 
 /// 正在进行的下载：id -> 取消标志
@@ -216,11 +205,7 @@ pub fn toolbox_open_apps_dir(app: AppHandle) -> Result<(), String> {
 }
 
 fn download_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let base = app
-        .path()
-        .download_dir()
-        .map_err(|e| format!("取不到下载目录：{e}"))?;
-    Ok(base.join(SUB_DIR))
+    Ok(crate::file_home::download_root(app))
 }
 
 /// 从 URL 末段推文件名：`.../ChromeSetup.exe` -> `ChromeSetup.exe`
@@ -272,8 +257,8 @@ fn unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 
 /// 开始下载。立即返回，进度/结果走 `toolbox-progress` 事件。
 ///
-/// `dest = Some("apps")` 时存到便携版目录（%LOCALAPPDATA%\PaneDesk\apps），
-/// 其余情况存到下载目录。
+/// `dest = Some("apps")` 时存到数据文件夹的「下载中心\apps」，
+/// 其余情况存到「下载中心」。
 #[tauri::command]
 pub fn toolbox_download(
     app: AppHandle,

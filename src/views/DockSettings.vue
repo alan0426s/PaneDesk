@@ -161,9 +161,14 @@ interface ProbeResult {
 let unlistenEnter: (() => void) | undefined
 let unlistenLeave: (() => void) | undefined
 let unlistenDropped: (() => void) | undefined
+let unlistenConfigChanged: (() => void) | undefined
 
 onMounted(async () => {
   await load()
+  // Dock 窗口增删磁贴后同步磁贴列表：避免这边仍显示已被 Dock 栏删掉的网页磁贴
+  unlistenConfigChanged = await winListen('dock-config-changed', () => {
+    void refreshTilesOnly()
+  })
   unlistenEnter = await winListen('tauri://drag-enter', () => {
     if (!pageActive.value) return
     dragActive.value = true
@@ -180,6 +185,8 @@ onMounted(async () => {
 
 onActivated(() => {
   pageActive.value = true
+  // 切回本页时兜底同步一次：即便事件在失活期间漏了，也能拿到磁盘上最新的磁贴列表
+  void refreshTilesOnly()
 })
 onDeactivated(() => {
   pageActive.value = false
@@ -190,34 +197,21 @@ onUnmounted(() => {
   unlistenEnter?.()
   unlistenLeave?.()
   unlistenDropped?.()
+  unlistenConfigChanged?.()
 })
 
 async function addPaths(paths: string[]) {
   if (!paths.length) return
-  const added: Tile[] = []
-  for (const p of paths) {
-    try {
-      const r = await invoke<ProbeResult>('probe_path', { path: p })
-      added.push({ kind: r.kind, name: r.name, target: r.target })
-    } catch {
-      message.error(`无法添加：${p}`)
-    }
-  }
-  if (added.length) {
-    // 判重口径与桌面整理一致：同一个文件拖两次不该出现两个磁贴
-    const seen = new Set(config.value.tiles.map(tileIdentity))
-    const fresh = added.filter((t) => {
-      const id = tileIdentity(t)
-      if (seen.has(id)) return false
-      seen.add(id)
-      return true
-    })
-    if (!fresh.length) {
-      message.info('这些项目已经在 Dock 上了')
-      return
-    }
-    config.value.tiles.push(...fresh)
-    persist(`已拖入添加 ${fresh.length} 个磁贴`)
+  const before = config.value.tiles.length
+  try {
+    // 后端判重并只迁移本次新增的那一项，旧磁贴的文件一律不碰
+    const nextTiles = await invoke<Tile[]>('dock_add_paths', { paths })
+    config.value.tiles = nextTiles
+    const count = Math.max(0, nextTiles.length - before)
+    if (count) message.success(`已拖入添加 ${count} 个磁贴`)
+    else message.info('这些项目已经在 Dock 上了')
+  } catch (e) {
+    message.error(`无法添加：${String(e)}`)
   }
 }
 
@@ -235,6 +229,22 @@ async function load() {
   // 等草稿那次赋值诱发的变化刷完再放行，避免「刚打开设置就被自动保存一次」
   await nextTick()
   styleReady = true
+}
+
+/**
+ * Dock 窗口那边增删磁贴（含网页磁贴）会广播 dock-config-changed。
+ * 本设置页被 KeepAlive 缓存，若只靠 onMounted 的 load()，删掉的磁贴会一直留在这里。
+ * 只把磁贴列表从磁盘同步回来：不重置外观草稿（用户可能正在编辑），也不触发保存，
+ * 避免和Dock窗口/本机 persist 来回打架。
+ */
+async function refreshTilesOnly() {
+  if (loading.value) return
+  try {
+    const fresh = await invoke<DockConfig>('load_dock_config')
+    config.value.tiles = fresh.tiles
+  } catch {
+    /* 读盘失败就保持现状，不打扰用户 */
+  }
 }
 
 /** Dock 模式是行为开关，改完立刻落盘生效，不走外观草稿的「确认」 */
@@ -380,15 +390,27 @@ async function moveFixed(kind: string, dir: -1 | 1) {
   await persist('已调整内置图标顺序')
 }
 
-function removeTile(i: number) {
+async function removeTile(i: number) {
   const t = config.value.tiles[i]
   if (!t) return
   if (isUndeletableTile(t)) {
     message.info('内置图标只能隐藏，不能删除')
     return
   }
+  // 真实文件/文件夹/应用：直接丢进回收站（可还原）。trash_delete 会在 Rust 侧
+  // 广播 dock-config-changed 并清掉所有指向该路径的磁贴，这里不能再 splice。
+  if (t.kind !== 'web' && 'target' in t && t.target) {
+    try {
+      await invoke('trash_delete', { paths: [t.target] })
+      message.success(`「${t.name}」已移入回收站`)
+    } catch (e) {
+      message.error(`移入回收站失败：${String(e)}`)
+    }
+    return
+  }
+  // 网址磁贴没有实体文件，直接从配置移除
   config.value.tiles.splice(i, 1)
-  persist()
+  await persist('已移除网址磁贴')
 }
 </script>
 

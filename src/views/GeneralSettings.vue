@@ -210,6 +210,18 @@ async function onExport() {
   }
 }
 
+/** 导出旧配置：读系统用户目录里最初的那一版配置，可直接用「导入配置」恢复到数据根 */
+async function onExportLegacy() {
+  try {
+    const saved = await invoke<string | null>('export_legacy_configs_dialog')
+    if (saved) {
+      message.success(`旧配置已导出到：${saved}`)
+    }
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
 /** 诊断日志：任务栏隐藏轮询 / Dock 启动分支都在这里留痕，出问题导出回传即可 */
 async function onExportDiagnostic() {
   try {
@@ -493,10 +505,17 @@ onUnmounted(() => {
 
     <SettingsSection
       title="配置备份"
-      desc="Dock、桌面整理、随记、时钟的全部设置可打包导出；误删磁贴或分类后，导入备份即可恢复。导入会覆盖当前所有配置。"
+      desc="常规备份只导出随记、时钟等轻量设置；Dock、桌面整理、桌面格子这类和文件强耦合的配置请用「导出旧配置」。导入会覆盖当前配置。"
     >
-      <SettingsRow title="导出配置" subtitle="点击后选择保存位置（原生另存为对话框），建议定期保存一份">
+      <SettingsRow title="导出配置" subtitle="导出轻量设置（随记 / 时钟等），不含 Dock、桌面整理、桌面格子">
         <a-button type="primary" @click="onExport">导出备份</a-button>
+      </SettingsRow>
+      <SettingsRow
+        title="导出旧配置"
+        subtitle="导出系统用户目录里最早的原始配置（含 Dock / 桌面整理 / 桌面格子），可用「导入配置」恢复到数据文件夹"
+      >
+        <template #lead><span class="g-lead">📦</span></template>
+        <a-button @click="onExportLegacy">导出旧配置</a-button>
       </SettingsRow>
       <SettingsRow
         title="导出诊断日志"

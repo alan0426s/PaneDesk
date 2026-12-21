@@ -50,7 +50,7 @@ impl Default for InkSettings {
 }
 
 fn config_path(app: &AppHandle) -> PathBuf {
-    app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from(".")).join("ink.json")
+    crate::file_home::data_dir(app).join("ink.json")
 }
 
 fn load(app: &AppHandle) -> InkSettings {

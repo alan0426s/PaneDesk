@@ -124,10 +124,9 @@ fn is_argus_name(name: &str) -> bool {
 /// 1. App Paths 注册表（安装器写的，最快最准，HKCU / HKLM 都查）；
 /// 2. 常见安装位置（Tauri NSIS：当前用户装到 %LOCALAPPDATA%\Argus，
 ///    全机器装到 %ProgramFiles%\Argus，exe 名大小写不固定）；
-/// 3. PaneDesk 下载中心存的免安装版：`<app_local_data_dir>\apps\argus*.exe`。
-///    **必须**用 `toolbox::apps_dir()` 拿这个目录 —— Tauri 的 app_local_data_dir
-///    带 bundle id（`%LOCALAPPDATA%\com.desk.app`），手写 `%LOCALAPPDATA%\PaneDesk`
-///    会永远找不到 —— 这正是「下载完了还提示去下载」的根因。
+/// 3. 下载中心存的免安装版：数据文件夹\下载中心\apps\argus*.exe。
+///    **必须**用 `toolbox::apps_dir()` 拿这个目录 —— 路径由「文件设置」决定，
+///    手写 `%LOCALAPPDATA%\PaneDesk` 会永远找不到 —— 这正是「下载完了还提示去下载」的根因。
 pub fn argus_exe(app: &AppHandle) -> Option<std::path::PathBuf> {
     use windows::core::w;
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};

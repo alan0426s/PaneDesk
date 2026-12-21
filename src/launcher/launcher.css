@@ -215,6 +215,53 @@ body,
   color: var(--dlg-danger);
 }
 
+/* 头部「刷新」：按数据根文件夹补分类/磁贴 */
+.lg-refresh {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  border: 1px solid var(--dlg-border, rgba(255, 255, 255, 0.12));
+  border-radius: 8px;
+  background: var(--dlg-row);
+  color: var(--dlg-fg-2);
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.lg-refresh:hover:not(:disabled) {
+  background: var(--dlg-accent-soft, rgba(232, 181, 109, 0.12));
+  border-color: var(--dlg-accent-line, rgba(232, 181, 109, 0.35));
+  color: var(--dlg-fg);
+}
+.lg-refresh:disabled { opacity: 0.55; cursor: default; }
+.lg-refresh-glyph { font-size: 15px; line-height: 1; }
+
+/* 头部「设置」：打开应用设置里的桌面整理页 */
+.lg-settings {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  border: 1px solid var(--dlg-border, rgba(255, 255, 255, 0.12));
+  border-radius: 8px;
+  background: var(--dlg-row);
+  color: var(--dlg-fg-2);
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.lg-settings:hover {
+  background: var(--dlg-accent-soft, rgba(232, 181, 109, 0.12));
+  border-color: var(--dlg-accent-line, rgba(232, 181, 109, 0.35));
+  color: var(--dlg-fg);
+}
+.lg-settings-glyph { font-size: 14px; line-height: 1; }
+
 /* ---- 搜索框（头部正中，结果下拉） ---- */
 /* 绝对居中而不是 flex 子项：flex 居中会因为左右两侧内容不等宽而整体偏一边 */
 .launcher-search {
@@ -522,37 +569,53 @@ body,
   transform: scale(0.9);
 }
 
-/* 分类切换：整个网格先淡出（0.1s）再淡入（0.16s），新网格磁贴按 --d 级联浮入。
-   之前切分类直接复用 reorder 过渡：离场磁贴 0.18s 内仍占网格位，留下的磁贴要等
-   它移除后才 FLIP 二次跳动，观感卡顿。级联延迟上限 240ms，磁贴多时不拖沓。 */
+/* 分类切换 · 筛选重排（借鉴 Lucian #292 Filter-and-reflow）
+ * 旧分类磁贴就地缩小消散（scale→.2），新分类磁贴从各自位置 scale(0) 弹回原位，
+ * 按 --d 级联滑入填补空位。mode="out-in" 保证两批不同 DOM 不重叠跳动。
+ * 级联上限 240ms，磁贴多时不拖沓。 */
 .tab-enter-active {
-  transition:
-    opacity 0.16s ease,
-    transform 0.16s ease;
+  transition: opacity 0.18s ease;
 }
-.tab-enter-active .l-tile {
-  animation: tile-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+.tab-enter-active .l-tile-wrap {
+  animation: t292-pop 0.42s cubic-bezier(0.3, 1.25, 0.4, 1) both;
   animation-delay: min(var(--d, 0ms), 240ms);
 }
 .tab-enter-from {
   opacity: 0;
-  transform: translateY(6px);
 }
 .tab-leave-active {
-  transition: opacity 0.1s ease;
+  transition: opacity 0.22s ease;
+}
+.tab-leave-active .l-tile-wrap {
+  animation: t292-shrink 0.2s ease both;
+  animation-delay: min(var(--d, 0ms), 140ms);
 }
 .tab-leave-to {
   opacity: 0;
 }
-@keyframes tile-in {
-  from {
+@keyframes t292-pop {
+  0% {
     opacity: 0;
-    transform: translateY(8px) scale(0.96);
+    transform: scale(0);
   }
-  to {
+  100% {
     opacity: 1;
     transform: none;
   }
+}
+@keyframes t292-shrink {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab-enter-active .l-tile-wrap,
+  .tab-leave-active .l-tile-wrap { animation: none; }
 }
 
 .l-tile {
@@ -743,23 +806,6 @@ body,
   color: var(--dlg-danger);
 }
 
-.l-tile-remove {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 18px;
-  height: 18px;
-  border: none;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.6);
-  color: var(--dlg-fg);
-  font-size: 11px;
-  line-height: 1;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.15s;
-}
-
 .l-tile-wrap {
   position: relative;
 }
@@ -772,10 +818,6 @@ body,
 .l-tile-wrap.flying .l-tile {
   opacity: 1;
   background: transparent;
-}
-
-.l-tile-wrap:hover .l-tile-remove {
-  opacity: 1;
 }
 
 .launcher-foot {
@@ -945,78 +987,27 @@ body,
   background: var(--dlg-accent-strong);
 }
 
+.l-dialog-btn.danger {
+  background: var(--dlg-danger, #f87171);
+  border-color: transparent;
+  color: #fff;
+  font-weight: 600;
+}
+.l-dialog-btn.danger:hover {
+  filter: brightness(1.08);
+}
+
 .l-dialog-btn:disabled {
   opacity: 0.55;
   cursor: default;
 }
 
-/* ============================================================
-   应用管理布局：左侧分类菜单 + 右侧网格（参考图重做）
-   .lg-content 用 grid 两列：头部跨整行，分类竖排在左，磁贴网格在右。
-   ============================================================ */
-.launcher-panel > .lg-content {
-  display: grid;
-  grid-template-columns: 168px 1fr;
-  grid-template-rows: auto 1fr;
-  column-gap: 0;
-}
-.launcher-head { grid-column: 1 / -1; margin-bottom: 10px; }
-
-/* 排序切换（按分类 / A-Z） */
-.lg-sort { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dlg-row); }
-.lg-sort button {
-  border: 0; background: transparent; color: var(--dlg-fg-2); font-size: 11px;
-  font-family: inherit; padding: 4px 10px; border-radius: 6px; cursor: pointer;
-}
-.lg-sort button.on { background: rgba(255,255,255,.35); color: var(--dlg-fg, #fff); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
-
-/* 分类菜单：从顶部胶囊改为左侧竖排 */
-.l-tabs {
-  grid-column: 1;
-  grid-row: 2;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 3px;
-  overflow-x: visible;
-  overflow-y: auto;
-  margin: 0 12px 0 0;
-  padding: 8px 8px 10px;
-  border-radius: 14px;
-  background: rgba(128,128,128,.1);
-}
-.l-tab {
-  width: 100%;
-  height: 34px;
-  justify-content: flex-start;
-  padding: 0 12px;
-  border-radius: 9px;
+.l-confirm-msg {
   font-size: 12px;
+  line-height: 1.6;
+  color: var(--dlg-fg-2);
+  word-break: break-word;
 }
-.l-tab.active { font-weight: 600; }
-.l-tab-count { margin-left: auto; opacity: .65; }
-.l-tab-add { justify-content: center; flex: none; opacity: .7; }
-
-.launcher-body { grid-column: 2; grid-row: 2; padding-left: 4px; }
-.launcher-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
-
-/* 星标收藏：贴磁贴右上角 */
-.l-tile-wrap { position: relative; }
-.l-star {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  z-index: 3;
-  border: 0;
-  background: transparent;
-  color: rgba(255,255,255,.35);
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 2px;
-  text-shadow: 0 1px 2px rgba(0,0,0,.4);
-}
-.l-star:hover { color: #ffd54a; }
-.l-star.on { color: #ffc107; text-shadow: 0 1px 3px rgba(0,0,0,.5); }
 
 /* ============================================================
    应用管理布局：左侧分类菜单 + 右侧网格（参考图重做）
@@ -1067,24 +1058,60 @@ body,
 .launcher-body { grid-column: 2; grid-row: 2; padding-left: 4px; }
 .launcher-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
 
-/* 星标收藏：贴磁贴右上角 */
+/* 磁贴容器：爱心收藏按钮（HeartFavorite）贴右上角，定位基准 */
 .l-tile-wrap { position: relative; }
-.l-star {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  z-index: 3;
-  border: 0;
-  background: transparent;
-  color: rgba(255,255,255,.35);
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 2px;
-  text-shadow: 0 1px 2px rgba(0,0,0,.4);
+
+/* ============================================================
+   应用管理布局：左侧分类菜单 + 右侧网格（参考图重做）
+   .lg-content 用 grid 两列：头部跨整行，分类竖排在左，磁贴网格在右。
+   ============================================================ */
+.launcher-panel > .lg-content {
+  display: grid;
+  grid-template-columns: 168px 1fr;
+  grid-template-rows: auto 1fr;
+  column-gap: 0;
 }
-.l-star:hover { color: #ffd54a; }
-.l-star.on { color: #ffc107; text-shadow: 0 1px 3px rgba(0,0,0,.5); }
+.launcher-head { grid-column: 1 / -1; margin-bottom: 10px; }
+
+/* 排序切换（按分类 / A-Z） */
+.lg-sort { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--dlg-row); }
+.lg-sort button {
+  border: 0; background: transparent; color: var(--dlg-fg-2); font-size: 11px;
+  font-family: inherit; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+}
+.lg-sort button.on { background: rgba(255,255,255,.35); color: var(--dlg-fg, #fff); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+
+/* 分类菜单：从顶部胶囊改为左侧竖排 */
+.l-tabs {
+  grid-column: 1;
+  grid-row: 2;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  overflow-x: visible;
+  overflow-y: auto;
+  margin: 0 12px 0 0;
+  padding: 8px 8px 10px;
+  border-radius: 14px;
+  background: rgba(128,128,128,.1);
+}
+.l-tab {
+  width: 100%;
+  height: 34px;
+  justify-content: flex-start;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+.l-tab.active { font-weight: 600; }
+.l-tab-count { margin-left: auto; opacity: .65; }
+.l-tab-add { justify-content: center; flex: none; opacity: .7; }
+
+.launcher-body { grid-column: 2; grid-row: 2; padding-left: 4px; }
+.launcher-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+
+/* 磁贴容器：爱心收藏按钮（HeartFavorite）贴右上角，定位基准 */
+.l-tile-wrap { position: relative; }
 
 /* ---- 全部视图：分类标题版 ---- */
 .l-grouped { display: flex; flex-direction: column; gap: 18px; }
@@ -1216,36 +1243,6 @@ body,
 }
 :root[data-theme="light"] .l-sort button.on { background: rgba(255,255,255,.9); color: #333; }
 
-/* 主题切换按钮（顶部右侧） */
-.lg-theme-toggle {
-  flex: none;
-  width: 30px;
-  height: 30px;
-  border: 1px solid var(--dlg-border, rgba(255,255,255,.14));
-  border-radius: 9px;
-  background: var(--dlg-row, rgba(255,255,255,.06));
-  color: var(--dlg-fg, #fff);
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-}
-.lg-theme-toggle:hover { background: var(--dlg-row-hover, rgba(255,255,255,.1)); }
+/* 主题切换按钮已换成 ThemeDayNightSwitch（日月胶囊），样式在组件内 */
 
-/* 主题切换按钮（顶部右侧） */
-.lg-theme-toggle {
-  flex: none;
-  width: 30px;
-  height: 30px;
-  border: 1px solid var(--dlg-border, rgba(255,255,255,.14));
-  border-radius: 9px;
-  background: var(--dlg-row, rgba(255,255,255,.06));
-  color: var(--dlg-fg, #fff);
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-}
-.lg-theme-toggle:hover { background: var(--dlg-row-hover, rgba(255,255,255,.1)); }
+/* 主题切换按钮已换成 ThemeDayNightSwitch（日月胶囊），样式在组件内 */

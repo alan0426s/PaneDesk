@@ -90,6 +90,18 @@ fn to_config_tile(t: &TidyTile) -> crate::config::Tile {
     }
 }
 
+/// 勾选一个桌面条目后，先把真实文件物理搬进目标目录，再生成指向新位置的磁贴。
+/// `dest` 传 `DOCK_FOLDER` 落到 dock/；传分类 id 落到 桌面管理/<分类>/；
+/// 传 `DEFAULT_GROUP_ID` 落到 桌面管理/ 根目录（未分类）。
+/// 迁移失败时保留原路径，磁贴仍可用（和 dock_add_paths / launcher_add_items 一致）。
+fn move_and_tile(app: &AppHandle, t: &TidyTile, dest: &str) -> crate::config::Tile {
+    let moved = crate::file_home::organize_to(app, &t.target, dest)
+        .unwrap_or_else(|_| t.target.clone());
+    let mut nt = t.clone();
+    nt.target = moved;
+    to_config_tile(&nt)
+}
+
 /// 把勾选的条目批量加入 Dock 或桌面整理「未分类」。返回实际新增数量。
 #[tauri::command]
 pub fn tidy_add_tiles(app: AppHandle, target: String, tiles: Vec<TidyTile>) -> Result<usize, String> {
@@ -115,11 +127,13 @@ pub fn tidy_add_tiles(app: AppHandle, target: String, tiles: Vec<TidyTile>) -> R
                 if key.is_empty() || !seen.insert(key) {
                     continue;
                 }
-                cfg.tiles.push(to_config_tile(&t));
+                // 基础分类加入 Dock：真实文件即时搬进 dock/，磁贴指向新位置
+                cfg.tiles.push(move_and_tile(&app, &t, crate::file_home::DOCK_FOLDER));
                 added += 1;
             }
             if added > 0 {
                 crate::config::save(&app, &cfg)?;
+                crate::sync_docks(&app);
                 let _ = app.emit("dock-config-changed", ());
             }
         }
@@ -147,11 +161,14 @@ pub fn tidy_add_tiles(app: AppHandle, target: String, tiles: Vec<TidyTile>) -> R
                 if key.is_empty() || !seen.insert(key) {
                     continue;
                 }
-                group.items.push(to_config_tile(&t));
+                // 基础分类加入桌面整理「未分类」：真实文件即时搬进 桌面管理/ 根目录
+                group.items.push(move_and_tile(&app, &t, crate::config::DEFAULT_GROUP_ID));
                 added += 1;
             }
             if added > 0 {
                 crate::config::save_launcher(&app, &cfg)?;
+                crate::file_home::sync_groups(&app);
+                crate::cells::apply_launcher_groups(&app, &cfg, &cfg);
                 let _ = app.emit("launcher-config-changed", ());
             }
         }
@@ -184,12 +201,14 @@ pub fn tidy_replace_dock(app: AppHandle, tiles: Vec<TidyTile>) -> Result<usize, 
         if key.is_empty() || !seen.insert(key) {
             continue;
         }
-        rest.push(to_config_tile(&t));
+        // 勾选的桌面条目替换进 Dock：真实文件即时搬进 dock/，磁贴指向新位置
+        rest.push(move_and_tile(&app, &t, crate::file_home::DOCK_FOLDER));
     }
     let n = rest.len();
     cfg.tiles = fixed;
     cfg.tiles.extend(rest);
     crate::config::save(&app, &cfg)?;
+    crate::sync_docks(&app);
     let _ = app.emit("dock-config-changed", ());
     Ok(n)
 }
@@ -244,12 +263,45 @@ pub fn tidy_assign_group(app: AppHandle, group_name: String, targets: Vec<String
             id: id.clone(),
             name: name.to_string(),
             items: picked.clone(),
+            folder: None,
         }),
     }
     if !cfg.tab_order.iter().any(|t| t == &id) {
-        cfg.tab_order.push(id);
+        cfg.tab_order.push(id.clone());
     }
     crate::config::save_launcher(&app, &cfg)?;
+    crate::file_home::sync_groups(&app);
+    // 归类 = 物理移动：把选中的文件挪到 桌面管理/<分类>/
+    let mut moved = Vec::new();
+    for t in picked.iter() {
+        if let crate::config::Tile::App { target, .. }
+        | crate::config::Tile::File { target, .. }
+        | crate::config::Tile::Folder { target, .. } = t
+        {
+            match crate::file_home::organize_to(&app, target, &id) {
+                Ok(p) => moved.push(p),
+                Err(_) => moved.push(target.clone()),
+            }
+        } else {
+            moved.push(String::new());
+        }
+    }
+    if let Ok(mut cfg) = crate::config::load_launcher(&app) {
+        let mut i = 0;
+        for g in cfg.groups.iter_mut() {
+            for t in g.items.iter_mut() {
+                if g.id == id && i < moved.len() {
+                    if !moved[i].is_empty() {
+                        if let Some(target) = crate::file_home::target_mut(t) {
+                            *target = moved[i].clone();
+                        }
+                    }
+                    i += 1;
+                }
+            }
+        }
+        let _ = crate::config::save_launcher(&app, &cfg);
+    }
     let _ = app.emit("launcher-config-changed", ());
     Ok(picked.len())
 }

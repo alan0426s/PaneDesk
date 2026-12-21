@@ -9,7 +9,9 @@
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { startDrag } from '@crabnebula/tauri-plugin-drag'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { winListen } from '@/shared/events'
 import qqIcon from '@/assets/brands/qq.png'
 import wechatIcon from '@/assets/brands/wechat.png'
@@ -122,12 +124,12 @@ async function toggleGameAvoid() {
 const initialPage = (() => {
   try {
     const p = new URLSearchParams(location.search).get('page')
-    if (p && ['todo', 'clip', 'msg', 'music', 'memo', 'weather', 'focus', 'water', 'alarm', 'monitor'].includes(p))
-      return p as 'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' | 'focus' | 'water' | 'alarm' | 'monitor'
+    if (p && ['todo', 'clip', 'msg', 'music', 'memo', 'weather', 'focus', 'water', 'alarm', 'monitor', 'battery', 'transfer'].includes(p))
+      return p as 'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' | 'focus' | 'water' | 'alarm' | 'monitor' | 'battery' | 'transfer'
   } catch { /* 非浏览器环境 */ }
   return 'todo' as const
 })()
-type IslandPage = 'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' | 'focus' | 'water' | 'alarm' | 'monitor'
+type IslandPage = 'todo' | 'clip' | 'msg' | 'music' | 'memo' | 'weather' | 'focus' | 'water' | 'alarm' | 'monitor' | 'battery' | 'transfer'
 const page = ref<IslandPage>(initialPage)
 
 /** 「更多」二级面板：左侧菜单 + 右侧内容。点顶部其它 tab 会退出更多面板。 */
@@ -687,8 +689,6 @@ const clipQuery = ref('')
 const clipEnabled = ref(true)
 const clipToast = ref('')
 let clipToastTimer = 0
-const clearArmed = ref(false)
-let clearTimer = 0
 
 const filteredClips = computed(() => {
   const q = clipQuery.value.trim().toLowerCase()
@@ -769,20 +769,19 @@ async function favClip(it: ClipItem) {
   }
 }
 
-/** 清空需要点两下：第一下变成「确认清空」，3 秒内再点才执行 */
+/** 清空剪贴板：弹窗二次确认，和桌面整理 / 格子的危险操作保持一致 */
+const clearConfirm = ref(false)
 function clearClips() {
-  if (clearArmed.value) {
-    clearArmed.value = false
-    window.clearTimeout(clearTimer)
-    void invoke('clipboard_clear').catch(() => {})
-    return
-  }
-  clearArmed.value = true
-  window.clearTimeout(clearTimer)
-  clearTimer = window.setTimeout(() => (clearArmed.value = false), 3000)
+  clearConfirm.value = true
 }
-
-const clearLabel = computed(() => (clearArmed.value ? '确认清空' : '清空'))
+async function confirmClearClips() {
+  clearConfirm.value = false
+  try {
+    await invoke('clipboard_clear')
+  } catch (e) {
+    flash(String(e))
+  }
+}
 
 function fmtTime(ts: number): string {
   if (!ts) return ''
@@ -1072,6 +1071,483 @@ async function loadSysmon() {
 
 function pct(v?: number): string {
   return `${Math.round(v ?? 0)}%`
+}
+
+/* ---------------- 设备电量（灵动岛独立 Tab） ----------------
+ * 系统电池来自 Rust `battery_snapshot`（GetSystemPowerStatus）；
+ * 鼠标/键盘/耳机等外设来自 Rust `peripheral_batteries`，读取 Windows
+ * 设置页同一个 PnP 电量属性。每 2s 在电量页轮询，前端只留最近 36 次读数。 */
+interface PeripheralBattery {
+  key: string
+  name: string
+  percent: number
+  charging: boolean
+  connected: boolean
+  kind: 'mouse' | 'keyboard' | 'headphones' | 'other'
+  source: string
+}
+interface BatterySnapshot {
+  present: boolean
+  percent: number
+  acOnline: boolean
+  charging: boolean
+  discharging: boolean
+  full: boolean
+  low: boolean
+  critical: boolean
+  secondsLeft: number
+  fullSeconds: number
+  state: 'noBattery' | 'full' | 'charging' | 'discharging' | 'plugged' | 'unknown'
+}
+
+const battery = ref<BatterySnapshot | null>(null)
+const peripherals = ref<PeripheralBattery[]>([])
+const batteryDemo = ref(false)
+const batteryHistory = ref<number[]>([])
+const DEMO_PERIPHERALS: PeripheralBattery[] = [
+  { key: 'demo:mouse', name: 'MX Master 3S', percent: 68, charging: false, connected: true, kind: 'mouse', source: 'demo' },
+  { key: 'demo:keyboard', name: 'MX Keys S', percent: 91, charging: false, connected: true, kind: 'keyboard', source: 'demo' },
+]
+const BATTERY_HISTORY = 36
+const DEMO_BATTERY: BatterySnapshot = {
+  present: true,
+  percent: 72,
+  acOnline: false,
+  charging: false,
+  discharging: true,
+  full: false,
+  low: false,
+  critical: false,
+  secondsLeft: 3 * 3600 + 42 * 60,
+  fullSeconds: -1,
+  state: 'discharging',
+}
+
+function pushBatteryHistory(p: number) {
+  if (!Number.isFinite(p) || p < 0 || p > 100) return
+  batteryHistory.value.push(Math.round(p))
+  if (batteryHistory.value.length > BATTERY_HISTORY) batteryHistory.value.shift()
+}
+
+function fmtBatteryTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '--'
+  const m = Math.round(sec / 60)
+  if (m < 1) return '不足 1 分钟'
+  const h = Math.floor(m / 60)
+  const mm = m % 60
+  return h > 0 ? `${h} 小时 ${mm} 分` : `${mm} 分钟`
+}
+
+async function loadPeripherals() {
+  if (batteryDemo.value) {
+    peripherals.value = DEMO_PERIPHERALS
+    return
+  }
+  try {
+    const list = await invoke<PeripheralBattery[]>('peripheral_batteries')
+    peripherals.value = Array.isArray(list)
+      ? list.filter((d) => d && Number.isFinite(d.percent) && d.percent >= 0 && d.percent <= 100)
+      : []
+  } catch {
+    peripherals.value = []
+  }
+}
+
+async function loadBattery() {
+  if (batteryDemo.value) {
+    const wave = Math.sin(Date.now() / 3500) * 1.8
+    const p = Math.max(1, Math.min(99, Math.round(72 + wave)))
+    battery.value = {
+      ...DEMO_BATTERY,
+      percent: p,
+      secondsLeft: Math.round(p / 100 * 5.1 * 3600),
+      low: p <= 20,
+      critical: p <= 5,
+    }
+    pushBatteryHistory(p)
+    await loadPeripherals()
+    return
+  }
+  try {
+    const s = await invoke<BatterySnapshot>('battery_snapshot')
+    battery.value = s
+    if (s?.present && s.percent >= 0) pushBatteryHistory(s.percent)
+    else batteryHistory.value = []
+  } catch {
+    battery.value = null
+    batteryHistory.value = []
+  }
+  await loadPeripherals()
+}
+
+function peripheralKindLabel(kind: PeripheralBattery['kind']): string {
+  if (kind === 'mouse') return '鼠标'
+  if (kind === 'keyboard') return '键盘'
+  if (kind === 'headphones') return '耳机'
+  return '外设'
+}
+
+/** 照搬 battery-info 的图标配色分级：gray=stale / blue=charging / red<=15 / orange<=30 / green */
+function peripheralTone(d: PeripheralBattery): 'ok' | 'warn' | 'bad' | 'charging' | 'stale' {
+  if (!d.connected) return 'stale'
+  if (d.charging) return 'charging'
+  if (d.percent <= 15) return 'bad'
+  if (d.percent <= 30) return 'warn'
+  return 'ok'
+}
+
+function toggleBatteryDemo() {
+  batteryDemo.value = !batteryDemo.value
+  batteryHistory.value = []
+  if (batteryDemo.value) {
+    batteryHistory.value = Array.from({ length: 16 }, (_, i) =>
+      Math.round(84 - i * 0.7 + Math.sin(i / 2) * 1.6),
+    )
+  }
+  void loadBattery()
+}
+
+const batPercent = computed(() => Math.max(0, Math.min(100, battery.value?.percent ?? 0)))
+const batStateText = computed(() => {
+  switch (battery.value?.state) {
+    case 'charging': return '正在充电'
+    case 'full': return '已充满'
+    case 'discharging': return '电池供电'
+    case 'plugged': return '已接电源'
+    case 'noBattery': return '未检测到电池'
+    default: return '状态未知'
+  }
+})
+const batTone = computed(() => {
+  if (battery.value?.critical || battery.value?.low) return 'bad'
+  if (battery.value?.charging || battery.value?.full) return 'ok'
+  return 'normal'
+})
+const batLevelText = computed(() => {
+  const p = batPercent.value
+  if (p >= 80) return '电量充足'
+  if (p >= 50) return '电量良好'
+  if (p >= 20) return '电量偏低'
+  return '电量不足'
+})
+const batTimeLabel = computed(() =>
+  battery.value?.charging || battery.value?.state === 'plugged' ? '预计充满' : '预计剩余',
+)
+const batTimeText = computed(() => {
+  const b = battery.value
+  if (!b?.present) return '--'
+  const sec = b.charging || b.state === 'plugged' ? b.fullSeconds : b.secondsLeft
+  return fmtBatteryTime(sec)
+})
+const batTip = computed(() => {
+  const b = battery.value
+  if (!b?.present) return '未检测到系统电池；下方显示的是蓝牙鼠标 / 键盘 / 耳机等外设电量。'
+  if (b.critical) return '电量危急，请尽快连接电源并保存工作。'
+  if (b.low) return '电量偏低，建议接上电源或开启节能模式。'
+  if (b.charging) return '正在充电，完整充满时间由 Windows 估算。'
+  if (b.full) return '电池已充满，当前由外接电源供电。'
+  if (b.discharging) return '当前由电池供电，读数来自系统电源接口。'
+  return '已接入电源，电池状态由 Windows 上报。'
+})
+const batTrendPoints = computed(() => {
+  const list = batteryHistory.value
+  if (list.length < 2) return ''
+  const w = 220, h = 48
+  const min = Math.max(0, Math.min(...list) - 6)
+  const max = Math.min(100, Math.max(...list) + 6)
+  const span = Math.max(1, max - min)
+  return list
+    .map((v, i) => `${((i / (list.length - 1)) * w).toFixed(1)},${(h - ((v - min) / span) * h).toFixed(1)}`)
+    .join(' ')
+})
+
+/* ---------------- 文件中转站（拖进灵动岛 → 移动到 <盘符>:\PaneDesk-Transfer） ----------------
+ * 两段式：drag-enter 自动展开并跳到本页 + 高亮投放区；drop 拿到绝对路径调
+ * transfer_add 移动文件。开启原生拖放后 HTML5 的 drop 不触发，全程走 Tauri 事件。
+ * 取回：文件行 pointerdown 时调原生 startDrag 拖出；另有「取回到…」目录选择兜底。
+ */
+interface TransferEntry {
+  name: string
+  path: string
+  dir: boolean
+  size: number
+  modified: number
+}
+interface TransferOpResult {
+  ok: string[]
+  failed: { name: string; reason: string }[]
+}
+const transferConfigured = ref(false)
+const transferPath = ref('')
+const transferFiles = ref<TransferEntry[]>([])
+const transferDropActive = ref(false)
+const transferBusy = ref(false)
+const transferToast = ref('')
+let transferToastTimer = 0
+
+/** 排列方式：和桌面格子一样支持网格 / 列表（含 FLIP 变形动画） */
+type TransferView = 'grid' | 'list'
+let savedView: TransferView = 'list'
+try {
+  savedView = localStorage.getItem('island-transfer-view') === 'grid' ? 'grid' : 'list'
+} catch { /* 非浏览器环境 */ }
+const transferView = ref<TransferView>(savedView)
+const transferListEl = ref<HTMLElement>()
+/** 真实系统图标：路径 → data URL（带缓存，避免重复跨进线程取图标） */
+const transferIcons = ref<Record<string, string>>({})
+const transferIconCache = new Map<string, string | null>()
+const transferIconBusy = new Set<string>()
+/** 拖拽虚影专用：48px 图标（贴近 Windows 原生拖拽虚影尺寸；插件把图标像素直接当虚影） */
+const transferDragIcons = new Map<string, string | null>()
+const TRANSFER_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'])
+
+function extOfPath(path: string): string {
+  const base = path.split(/[\\/]/).pop() ?? path
+  const i = base.lastIndexOf('.')
+  return i > 0 ? base.slice(i + 1).toLowerCase() : ''
+}
+
+function ensureTransferIcons() {
+  for (const f of transferFiles.value) {
+    const p = f.path
+    if (transferIcons.value[p] || transferIconBusy.has(p) || transferIconCache.has(p)) continue
+    transferIconBusy.add(p)
+    const isImage = TRANSFER_IMAGE_EXTS.has(extOfPath(p))
+    void invoke<string | null>(isImage ? 'file_thumb' : 'file_icon',
+      isImage ? { path: p } : { path: p, size: 64 })
+      .then((url) => {
+        transferIconCache.set(p, url ?? null)
+        if (url) transferIcons.value[p] = url
+      })
+      .catch(() => transferIconCache.set(p, null))
+      .finally(() => transferIconBusy.delete(p))
+    // 拖拽虚影单独取 48px（贴近 Windows 原生尺寸）：图片文件也用 file_icon 拿通用图标（插件只收 PNG）
+    if (!transferDragIcons.has(p)) {
+      void invoke<string | null>('file_icon', { path: p, size: 48 })
+        .then((url) => transferDragIcons.set(p, url ?? null))
+        .catch(() => transferDragIcons.set(p, null))
+    }
+  }
+}
+
+/** 切换网格/列表：照桌面格子 #308，用 FLIP 从旧位置滑到新位置 */
+function toggleTransferView() {
+  const next: TransferView = transferView.value === 'grid' ? 'list' : 'grid'
+  const el = transferListEl.value
+  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  const first = new Map<Element, DOMRect>()
+  if (el && !reduce) {
+    el.querySelectorAll<HTMLElement>('.tr-item').forEach((node) => first.set(node, node.getBoundingClientRect()))
+  }
+  transferView.value = next
+  try { localStorage.setItem('island-transfer-view', next) } catch { /* 忽略隐私模式 */ }
+  if (!el || reduce || !first.size) return
+  void nextTick(() => {
+    el.querySelectorAll<HTMLElement>('.tr-item').forEach((node, i) => {
+      const a = first.get(node)
+      if (!a) return
+      const b = node.getBoundingClientRect()
+      if (!b.width || !b.height) return
+      const dx = a.left - b.left
+      const dy = a.top - b.top
+      const sx = a.width / b.width
+      const sy = a.height / b.height
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) return
+      node.animate(
+        [
+          { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, transformOrigin: '0 0' },
+          { transform: 'none', transformOrigin: '0 0' },
+        ],
+        { duration: 460, delay: i * 18, easing: 'cubic-bezier(.3, 1.15, .4, 1)', fill: 'backwards' },
+      )
+    })
+  })
+}
+
+function transferNotify(msg: string) {
+  transferToast.value = msg
+  window.clearTimeout(transferToastTimer)
+  transferToastTimer = window.setTimeout(() => (transferToast.value = ''), 2600)
+}
+
+async function loadTransfer() {
+  try {
+    // 中转站跟随数据文件夹，恒有路径，不再需要选盘符
+    transferPath.value = await invoke<string>('transfer_path')
+    transferConfigured.value = !!transferPath.value
+    transferFiles.value = transferConfigured.value ? await invoke<TransferEntry[]>('transfer_list') : []
+    ensureTransferIcons()
+  } catch {
+    transferConfigured.value = false
+    transferFiles.value = []
+  }
+}
+
+/** 拖进来时：自动展开 + 跳到中转页 */
+async function onTransferEnter() {
+  if (!transferConfigured.value) await loadTransfer()
+  transferDropActive.value = true
+  goPage('transfer')
+  expand()
+}
+
+function onTransferLeave() {
+  transferDropActive.value = false
+}
+
+async function onTransferDrop(paths: string[]) {
+  transferDropActive.value = false
+  if (!paths.length) return
+  if (!transferConfigured.value) {
+    transferNotify('请先在「文件设置」里指定数据文件夹')
+    return
+  }
+  transferBusy.value = true
+  try {
+    const r = await invoke<TransferOpResult>('transfer_add', { paths })
+    await loadTransfer()
+    if (r.ok.length) transferNotify(`已放入 ${r.ok.length} 个文件`)
+    if (r.failed.length) transferNotify(r.failed[0].reason)
+  } catch (e) {
+    transferNotify(`放入失败：${String(e)}`)
+  } finally {
+    transferBusy.value = false
+  }
+}
+
+/** 目录选择兜底：把选中文件取回到用户选的目录 */
+async function takeBackSelected() {
+  const names = selectedTransfer.value.slice()
+  if (!names.length) {
+    transferNotify('请先勾选要取回的文件')
+    return
+  }
+  try {
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const dest = await open({ directory: true, multiple: false, title: '选择取回位置' })
+    if (!dest || typeof dest !== 'string') return
+    transferBusy.value = true
+    const r = await invoke<TransferOpResult>('transfer_take_back', { names, dest })
+    selectedTransfer.value = []
+    await loadTransfer()
+    transferNotify(r.ok.length ? `已取回 ${r.ok.length} 个文件` : (r.failed[0]?.reason ?? '取回失败'))
+  } catch (e) {
+    transferNotify(`取回失败：${String(e)}`)
+  } finally {
+    transferBusy.value = false
+  }
+}
+
+/** 删除选中（进回收站） */
+async function deleteSelected() {
+  const names = selectedTransfer.value.slice()
+  if (!names.length) {
+    transferNotify('请先勾选要删除的文件')
+    return
+  }
+  transferBusy.value = true
+  try {
+    const r = await invoke<TransferOpResult>('transfer_delete', { names })
+    selectedTransfer.value = []
+    await loadTransfer()
+    transferNotify(r.ok.length ? `已删除 ${r.ok.length} 项（在回收站）` : (r.failed[0]?.reason ?? '删除失败'))
+  } catch (e) {
+    transferNotify(`删除失败：${String(e)}`)
+  } finally {
+    transferBusy.value = false
+  }
+}
+
+const selectedTransfer = ref<string[]>([])
+function toggleTransferSelect(name: string) {
+  const i = selectedTransfer.value.indexOf(name)
+  if (i >= 0) selectedTransfer.value.splice(i, 1)
+  else selectedTransfer.value.push(name)
+}
+
+/** 拖出后浏览器可能补发一次 click，吞掉它避免误打开 */
+let transferJustDragged = false
+
+/** 点击卡片：用系统默认程序打开（文件夹则打开资源管理器） */
+async function openTransferEntry(entry: TransferEntry) {
+  if (transferJustDragged) {
+    transferJustDragged = false
+    return
+  }
+  try {
+    await invoke('open_target', { target: entry.path })
+  } catch (e) {
+    transferNotify(`打开失败：${String(e)}`)
+  }
+}
+
+/* 原生拖出：pointerdown 只记起点，pointermove 位移超过阈值才真正 startDrag。
+ * 单击走 click → openTransferEntry 打开；按住拖走才启动 OLE，不再「一点就拖」。
+ * startDrag 仍在指针事件里同步发出（鼠标按下期间），满足 OLE 拖放启动条件。
+ * 选中多项时拖动任一选中项会一起拖出。 */
+const DRAG_ICON =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAIKADAAQAAAABAAAAIAAAAAC3LPH0AAABWklEQVRYCe2XwQ3CMBBF/0bZAgVoAkaACShUgRIoQIVQABWgAApQAUqgACVAAVaAAClABaoAJUgBHqiAC1SAFagABeoAC1SAFagAC9WgABfgAL1oABe+AC9WABavAC9WABavAC9WABavACpQzxJHtE4cRy5xkyTdLmOiLcOaOIbw5g4i3DmjiHcOaOIbw5g4i3DmjiHcOaOIbxcOKOJlLcOaVJvUuac5FyjmncS5pzknWeS5pzknWeS5pzknWeW5FynmeS5pzknWeS5pzknWeS5pzknWeW5FynmeS5pzknWeS5pzknWeS5pzknWeW5FynmeS5pzknWeS5pzknWeS5pzknWeW5FynmeS5pzknWeS5pzknWeS5pzknWdxFymeS5pzknWdxFymZS9NzkXK+Z5LynmXSO5dzkXK+Z5LynmXSO5dzkXK+Z5LynmXSO5dzkXK+Z5LynmXSO5dzkXK+Z5LynmXSO5dzkXK+Z5LynmXSO5dzkfB8gX+a8Af+QH4bgAAAABJRU5ErkJggg=='
+const TRANSFER_DRAG_THRESHOLD = 6
+let transferDragStart: { x: number; y: number; entry: TransferEntry } | null = null
+let transferDragFired = false
+
+function onTransferDragDown(e: PointerEvent, entry: TransferEntry) {
+  if (e.button !== 0) return
+  transferDragStart = { x: e.clientX, y: e.clientY, entry }
+  transferDragFired = false
+}
+
+function onTransferDragMove(e: PointerEvent) {
+  if (!transferDragStart || transferDragFired) return
+  const dx = e.clientX - transferDragStart.x
+  const dy = e.clientY - transferDragStart.y
+  if (dx * dx + dy * dy < TRANSFER_DRAG_THRESHOLD * TRANSFER_DRAG_THRESHOLD) return
+  const entry = transferDragStart.entry
+  transferDragStart = null
+  transferDragFired = true
+  transferJustDragged = true
+  window.setTimeout(() => { transferJustDragged = false }, 500)
+  const selected = selectedTransfer.value.includes(entry.name)
+    ? transferFiles.value.filter((f) => selectedTransfer.value.includes(f.name)).map((f) => f.path)
+    : [entry.path]
+  const icon = transferDragIcons.get(entry.path)
+  void startDrag(
+    // 虚影用 32px 小图标；插件只接受 PNG data URL，异常时回落到内置图标
+    { item: selected, icon: icon?.startsWith('data:image/png;base64,') ? icon : DRAG_ICON, mode: 'copy' },
+    ({ result }) => {
+      if (result === 'Dropped') {
+        selectedTransfer.value = []
+        void loadTransfer()
+        transferNotify(`已拖出 ${selected.length} 项`)
+      }
+    },
+  ).catch(() => { transferJustDragged = false })
+}
+
+function onTransferDragEnd() {
+  transferDragStart = null
+}
+
+function openTransferSettings() {
+  collapse()
+  void import('@tauri-apps/api/event').then(({ emit }) =>
+    emit('app-open-settings', { page: 'transfer', anchor: '文件中转站' }).catch(() => {}),
+  )
+}
+
+async function openTransferFolder() {
+  try {
+    await invoke('transfer_open_folder')
+  } catch (e) {
+    transferNotify(`打开失败：${String(e)}`)
+  }
+}
+
+function transferSize(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
 
 /** 进程排行（照 BrimDeck 监控页：内存占用 / 网络排行 Top10） */
@@ -1778,16 +2254,23 @@ watch(page, (p) => {
     void loadSysmon()
     void loadRanking()
   }
+  if (p === 'battery') void loadBattery()
+  if (p === 'transfer') void loadTransfer()
 })
 
 /** 监控页每 2s 刷新排行（PDH 速率需要基线） */
 let rankTimer = 0
+/** 电量页每 2s 轮询（只在打开该 tab 时采样，避免常驻空转） */
+let batteryTimer = 0
 
 /* ---------------- 生命周期 ---------------- */
 const unlisteners: Array<() => void> = []
 
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
+  window.addEventListener('pointermove', onTransferDragMove)
+  window.addEventListener('pointerup', onTransferDragEnd)
+  window.addEventListener('pointercancel', onTransferDragEnd)
   document.addEventListener('contextmenu', (e) => e.preventDefault())
   await Promise.all([
     loadTodos(),
@@ -1795,6 +2278,7 @@ onMounted(async () => {
     loadMessenger(),
     pollMedia(),
     loadSysmon(),
+    loadBattery(),
     loadMemos(),
     loadFocusWater(),
     loadGameAvoid(),
@@ -1855,6 +2339,15 @@ onMounted(async () => {
         if (e.payload) cfg.value = e.payload
       }),
     )
+    // 文件中转站：原生文件拖放（enter 展开跳页 / drop 移动 / leave 取消高亮）
+    unlisteners.push(
+      await getCurrentWebview().onDragDropEvent((e) => {
+        const ev = e.payload
+        if (ev.type === 'enter') void onTransferEnter()
+        else if (ev.type === 'drop') void onTransferDrop(ev.paths)
+        else if (ev.type === 'leave') onTransferLeave()
+      }),
+    )
   } catch {
     /* 非 Tauri 环境 */
   }
@@ -1863,6 +2356,9 @@ onMounted(async () => {
   }, 2000)
   rankTimer = window.setInterval(() => {
     if (!document.hidden && page.value === 'monitor') void loadRanking()
+  }, 2000)
+  batteryTimer = window.setInterval(() => {
+    if (!document.hidden && page.value === 'battery') void loadBattery()
   }, 2000)
   // 音乐页 250ms 本地推进进度（不请求后端）；其它页 1s 推进即可
   lyricTick = window.setInterval(() => {
@@ -1923,16 +2419,20 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
+  window.removeEventListener('pointermove', onTransferDragMove)
+  window.removeEventListener('pointerup', onTransferDragEnd)
+  window.removeEventListener('pointercancel', onTransferDragEnd)
   window.clearInterval(mediaTimer)
   window.clearInterval(rankTimer)
+  window.clearInterval(batteryTimer)
   window.clearInterval(lyricTick)
   window.clearInterval(focusTimer)
   window.clearTimeout(clipToastTimer)
-  window.clearTimeout(clearTimer)
   window.clearTimeout(posTimer)
   window.clearTimeout(bannerTimer)
   window.clearTimeout(bannerClearTimer)
   window.clearTimeout(memoTimer)
+  window.clearTimeout(transferToastTimer)
   void doneMemoEdit()
   moveOff?.()
   unlisteners.forEach((fn) => fn())
@@ -2058,6 +2558,13 @@ onUnmounted(() => {
             <button type="button" title="系统监控" aria-label="系统监控" :class="{ on: page === 'monitor' }" @click="goPage('monitor')">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 11.4l2.6-3 2.2 2 3.6-5 3.6 6"/><rect x="1.6" y="2.4" width="12.8" height="11.2" rx="2"/></svg>
             </button>
+            <button type="button" title="设备电量" aria-label="设备电量" :class="{ on: page === 'battery' }" @click="goPage('battery')">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="4.4" width="11.4" height="7.2" rx="1.8"/><path d="M13.2 6.8h1v2.4h-1"/><path d="M4.2 8h5.2"/></svg>
+              <i v-if="battery?.critical" class="tab-badge" />
+            </button>
+            <button type="button" title="文件中转站" aria-label="文件中转站" :class="{ on: page === 'transfer' }" @click="goPage('transfer')">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 5.2h3l1.3-1.6h2.2l1.3 1.6h3v7.2H2.6z"/><path d="M8 6.6v4.2M6.4 9l1.6 1.6L11 9"/></svg>
+            </button>
             <button type="button" title="更多（专注 / 饮水 / 闹钟）" aria-label="更多" :class="{ on: moreOpen }" @click="openMore('focus')">
               <svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3.4" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.6" cy="8" r="1.25"/></svg>
             </button>
@@ -2178,7 +2685,7 @@ onUnmounted(() => {
               </div>
               <input v-model="clipQuery" placeholder="搜索剪贴板" spellcheck="false" />
               <button v-if="clips.length" type="button" class="clip-clear" @click="clearClips">
-                {{ clearLabel }}
+                清空
               </button>
             </div>
             <p v-if="!clipEnabled" class="empty">剪贴板记录已关闭，可在灵动岛设置里重新打开。</p>
@@ -2709,6 +3216,197 @@ onUnmounted(() => {
             <p class="mon-foot">每秒采样 · 网络排行按 TCP 连接流量统计（上传+下载） · 名称与图标取自系统</p>
           </div>
 
+          <!-- 设备电量：独立 Tab，左侧电量环 + 右侧电源/时长/趋势 -->
+          <div v-else-if="page === 'battery'" class="page battery-page" :class="{ 'no-system': !battery?.present }">
+            <div class="bat-head">
+              <div class="bat-head-title">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="4.4" width="11.4" height="7.2" rx="1.8"/><path d="M13.2 6.8h1v2.4h-1"/><path d="M4.2 8h5.2"/></svg>
+                <b>设备电量</b>
+                <span v-if="batteryDemo" class="bat-demo-tag">示例数据</span>
+              </div>
+              <span class="mon-live"><i /> 实时</span>
+            </div>
+
+            <template v-if="battery?.present">
+              <div class="bat-main">
+                <div
+                  class="bat-ring-card"
+                  :class="`tone-${batTone}`"
+                  :style="{ '--bat-pct': batPercent, '--bat-color': batTone === 'bad' ? 'var(--bad)' : batTone === 'ok' ? 'var(--ok)' : 'var(--accent)' }"
+                >
+                  <div class="bat-ring">
+                    <div class="bat-ring-core">
+                      <span class="bat-num"><b>{{ batPercent }}</b><small>%</small></span>
+                      <span class="bat-state">{{ batStateText }}</span>
+                    </div>
+                  </div>
+                  <div class="bat-ring-foot">{{ batLevelText }}</div>
+                </div>
+
+                <div class="bat-info">
+                  <div class="bat-card">
+                    <span class="bat-label">电源状态</span>
+                    <b class="bat-value">{{ battery.acOnline ? '外接电源' : '电池供电' }}</b>
+                    <span class="bat-sub">{{ battery.full ? '已充满' : battery.charging ? '充电中' : battery.discharging ? '放电中' : '就绪' }}</span>
+                  </div>
+                  <div class="bat-card">
+                    <span class="bat-label">{{ batTimeLabel }}</span>
+                    <b class="bat-value">{{ batTimeText }}</b>
+                    <span class="bat-sub">按当前读数估算</span>
+                  </div>
+                  <div class="bat-card bat-trend">
+                    <div class="bat-trend-head">
+                      <span class="bat-label">近期电量</span>
+                      <span class="bat-sub">最近 {{ batteryHistory.length }} 次</span>
+                    </div>
+                    <svg viewBox="0 0 220 48" preserveAspectRatio="none" aria-hidden="true">
+                      <defs>
+                        <linearGradient id="batTrendFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0" stop-color="currentColor" stop-opacity="0.32" />
+                          <stop offset="1" stop-color="currentColor" stop-opacity="0" />
+                        </linearGradient>
+                      </defs>
+                      <polygon v-if="batTrendPoints" :points="`0,48 ${batTrendPoints} 220,48`" fill="url(#batTrendFill)" />
+                      <polyline v-if="batTrendPoints" :points="batTrendPoints" fill="none" stroke="currentColor" stroke-width="1.6" vector-effect="non-scaling-stroke" />
+                    </svg>
+                    <span v-if="!batTrendPoints" class="bat-sub">采样中…</span>
+                  </div>
+                </div>
+              </div>
+              <div class="bat-bottom">
+                <div class="bat-tip" :class="`tone-${batTone}`">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4M8 4.8h.01"/></svg>
+                  <span>{{ batTip }}</span>
+                </div>
+                <button type="button" class="bat-preview" @click="toggleBatteryDemo">{{ batteryDemo ? '退出预览' : '预览样式' }}</button>
+              </div>
+            </template>
+
+            <!-- 蓝牙鼠标 / 键盘 / 耳机：Windows 设置页同款电量 -->
+            <div v-if="peripherals.length" class="bat-devices">
+              <div class="bat-dev-head">
+                <b>无线外设</b>
+                <span>{{ peripherals.length }} 台 · 来自 Windows 设备电量</span>
+              </div>
+              <div class="bat-dev-list">
+                <div v-for="d in peripherals" :key="d.key" class="bat-dev" :class="[`kind-${d.kind}`, `tone-${peripheralTone(d)}`]">
+                  <!-- 照搬 battery-info：彩色圆角徽章 = 设备形状 + 百分比数字 -->
+                  <span class="bat-dev-icon" :title="`${d.name} ${d.percent}%`" aria-hidden="true">
+                    <svg class="bdi-shape" viewBox="0 0 32 32" fill="currentColor">
+                      <template v-if="d.kind === 'mouse'"><rect x="9" y="3" width="14" height="26" rx="7"/><rect x="15" y="4.5" width="2" height="4" rx="1" class="bdi-cut"/></template>
+                      <template v-else-if="d.kind === 'keyboard'"><rect x="2" y="9" width="28" height="15" rx="3"/><rect x="5" y="11.5" width="3.2" height="2.4" rx=".6" class="bdi-cut"/><rect x="10" y="11.5" width="3.2" height="2.4" rx=".6" class="bdi-cut"/><rect x="15" y="11.5" width="3.2" height="2.4" rx=".6" class="bdi-cut"/><rect x="20" y="11.5" width="3.2" height="2.4" rx=".6" class="bdi-cut"/><rect x="9" y="16" width="14" height="2.6" rx=".6" class="bdi-cut"/></template>
+                      <template v-else-if="d.kind === 'headphones'"><path d="M6 15v-3a10 10 0 0 1 20 0v3" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><rect x="3" y="13" width="6.5" height="13" rx="3"/><rect x="22.5" y="13" width="6.5" height="13" rx="3"/></template>
+                      <template v-else><rect x="2" y="8" width="25" height="16" rx="4"/><rect x="27" y="13" width="3.5" height="6" rx="1.5"/></template>
+                    </svg>
+                    <span class="bdi-num" :class="{ triple: d.percent >= 100 }">{{ d.percent }}</span>
+                  </span>
+                  <div class="bat-dev-meta">
+                    <b :title="d.name">{{ d.name }}</b>
+                    <span>{{ peripheralKindLabel(d.kind) }} · {{ d.charging ? '充电中' : d.connected ? '已连接' : '未连接' }}</span>
+                  </div>
+                  <span class="bat-dev-track"><i :style="{ width: `${d.percent}%` }" /></span>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="!battery?.present && !peripherals.length" class="bat-empty">
+              <div class="bat-empty-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="17" height="10" rx="2.5"/><path d="M19.5 10.5h1.5v3h-1.5"/><path d="m7 17 10-10"/></svg>
+              </div>
+              <b>未检测到系统电池</b>
+              <p>{{ batTip }}</p>
+              <button type="button" class="bat-preview" @click="toggleBatteryDemo">预览电量样式</button>
+            </div>
+          </div>
+
+          <!-- 文件中转站：拖文件进来自动移动，列表面板可打开/取回/删除 -->
+          <div v-else-if="page === 'transfer'" class="page transfer-page" :class="{ 'drop-active': transferDropActive }">
+            <div class="tr-head">
+              <div class="tr-head-title">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.6 5.2h3l1.3-1.6h2.2l1.3 1.6h3v7.2H2.6z"/><path d="M8 6.6v4.2M6.4 9l1.6 1.6L11 9"/></svg>
+                <b>文件中转站</b>
+              </div>
+              <div class="tr-head-tools">
+                <button type="button" class="tr-settings" :disabled="transferBusy" title="刷新中转文件列表" @click="loadTransfer">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 6A5.5 5.5 0 0 0 3.7 4.6L2.5 6"/><path d="M2.5 2.6V6h3.4"/><path d="M2.5 10A5.5 5.5 0 0 0 12.3 11.4L13.5 10"/><path d="M13.5 13.4V10h-3.4"/></svg>
+                  <span>刷新</span>
+                </button>
+                <button type="button" class="tr-settings" title="中转站设置" @click="openTransferSettings">设置</button>
+              </div>
+            </div>
+
+            <template v-if="transferConfigured">
+              <div class="tr-drop" :class="{ active: transferDropActive }">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+                <b>{{ transferDropActive ? '松开即放入中转站' : '把文件拖到这里' }}</b>
+                <span>{{ transferPath }}</span>
+              </div>
+
+              <div class="tr-toolbar">
+                <span class="tr-count">{{ transferFiles.length }} 个文件</span>
+                <div class="tr-actions">
+                  <button
+                    type="button"
+                    class="tr-view-toggle"
+                    :title="transferView === 'grid' ? '列表排列' : '网格排列'"
+                    :aria-label="transferView === 'grid' ? '列表排列' : '网格排列'"
+                    @click="toggleTransferView"
+                  >
+                    <svg v-if="transferView === 'grid'" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>
+                    <svg v-else viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.3" y="2.3" width="4.7" height="4.7" rx="1"/><rect x="9" y="2.3" width="4.7" height="4.7" rx="1"/><rect x="2.3" y="9" width="4.7" height="4.7" rx="1"/><rect x="9" y="9" width="4.7" height="4.7" rx="1"/></svg>
+                  </button>
+                  <button type="button" :disabled="!selectedTransfer.length || transferBusy" @click="takeBackSelected">取回到…</button>
+                  <button type="button" :disabled="!selectedTransfer.length || transferBusy" @click="deleteSelected">删除</button>
+                  <button type="button" title="打开中转文件夹" @click="openTransferFolder">打开文件夹</button>
+                </div>
+              </div>
+
+              <div v-if="transferToast" class="tr-toast">{{ transferToast }}</div>
+
+              <div v-if="!transferFiles.length" class="tr-list-empty">中转文件夹还是空的，拖文件进来试试。</div>
+              <div v-else ref="transferListEl" class="tr-list" :class="transferView">
+                <div
+                  v-for="f in transferFiles"
+                  :key="f.path"
+                  class="tr-item"
+                  :class="{ selected: selectedTransfer.includes(f.name) }"
+                  :title="f.path"
+                  @pointerdown="onTransferDragDown($event, f)"
+                  @click="openTransferEntry(f)"
+                >
+                  <span
+                    class="tr-check"
+                    :class="{ on: selectedTransfer.includes(f.name) }"
+                    @pointerdown.stop
+                    @click.stop="toggleTransferSelect(f.name)"
+                  >
+                    <svg v-if="selectedTransfer.includes(f.name)" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.2l2.6 2.6L12 5.4"/></svg>
+                  </span>
+                  <span class="tr-icon" :class="{ dir: f.dir, real: !!transferIcons[f.path] }">
+                    <img v-if="transferIcons[f.path]" :src="transferIcons[f.path]" alt="" draggable="false" />
+                    <svg v-else-if="f.dir" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 5h4l1.2-1.4h5.6A1.2 1.2 0 0 1 14 4.8v7A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8z"/></svg>
+                    <svg v-else viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>
+                  </span>
+                  <span class="tr-meta">
+                    <b :title="f.name">{{ f.name }}</b>
+                    <span>{{ transferSize(f.size) }} · {{ dayjs(f.modified * 1000).format('M月D日 HH:mm') }}</span>
+                  </span>
+                  <svg class="tr-drag" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="4" r="1"/><circle cx="11" cy="4" r="1"/><circle cx="5" cy="8" r="1"/><circle cx="11" cy="8" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="11" cy="12" r="1"/></svg>
+                </div>
+              </div>
+            </template>
+            <template v-else>
+              <div class="tr-empty">
+                <div class="tr-empty-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6l2-2h4l2 2h4v11H3z"/><path d="M12 10v6M9 13l3 3 3-3"/></svg>
+                </div>
+                <b>还没设置数据文件夹</b>
+                <p>到「文件设置」里指定一个数据文件夹后，即可拖文件进中转站。</p>
+                <button type="button" class="tr-primary" @click="openTransferSettings">去设置</button>
+              </div>
+            </template>
+          </div>
+
           <!-- 天气：照 BrimDeck 左栏现况 + 右栏（多日 / 小时占位 / 详情切换） -->
           <div v-else-if="page === 'weather'" class="page weather">
             <div v-if="!wRegions.length" class="wx-empty">
@@ -2881,6 +3579,22 @@ onUnmounted(() => {
       </div>
 
       <div v-if="clipToast && expanded" class="toast">{{ clipToast }}</div>
+
+      <!-- 清空剪贴板二次确认 -->
+      <Teleport to="body">
+        <div v-if="clearConfirm" class="isl-confirm-mask" @pointerdown.self="clearConfirm = false">
+          <div class="isl-confirm" @pointerdown.stop>
+            <div class="isl-confirm-title">清空剪贴板</div>
+            <div class="isl-confirm-msg">
+              确定清空全部剪贴板记录吗？收藏的记录也会一起删除，此操作无法撤销。
+            </div>
+            <div class="isl-confirm-actions">
+              <button type="button" @click="clearConfirm = false">取消</button>
+              <button type="button" class="danger" @click="confirmClearClips">清空</button>
+            </div>
+          </div>
+        </div>
+      </Teleport>
     </div>
   </div>
 </template>

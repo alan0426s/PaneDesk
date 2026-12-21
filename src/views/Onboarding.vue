@@ -1,14 +1,15 @@
 <script setup lang="ts">
 /**
  * 首次启动引导（四步）：
- *  1. 在 C 盘外的盘建文件夹，放桌面图标 / 文件（解释原因）
+ *  1. 指定统一数据文件夹（配置与文件仓库），解释文件移动逻辑
  *  2. 配置 Dock：主题 → 路径 → 读取文件弹窗勾选加成磁贴
  *  3. 配置桌面整理：主题 → 路径 → 新增分类 → 读取文件弹窗勾选加成分类磁贴
  *  4. 灵动岛：主题 / 展开测试 / 自动避让 / 扫描通知关闭系统默认横幅
  * 完成后写 onboarding.json；左侧菜单「新手引导」可随时重开。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { open } from '@tauri-apps/plugin-dialog'
 import { message } from 'ant-design-vue'
 import SettingsSection from '@/components/settings/SettingsSection.vue'
 import SettingsRow from '@/components/settings/SettingsRow.vue'
@@ -23,15 +24,40 @@ try {
 } catch { /* ignore */ }
 
 const STAGES = [
-  { title: '准备文件仓库', desc: '非 C 盘建文件夹' },
+  { title: '设置数据文件夹', desc: '配置与文件统一存放' },
   { title: '配置 Dock 栏', desc: '主题与磁贴' },
   { title: '配置桌面整理', desc: '主题、分类与磁贴' },
   { title: '灵动岛设置', desc: '主题 / 避让 / 通知' },
 ]
 
-/* ---- 第一步 ---- */
-const folder = ref('')
-const folderOk = computed(() => !!folder.value && !/^c:[\\/]/i.test(folder.value))
+/* ---- 第一步：统一数据文件夹 ---- */
+interface FileHomeInfo {
+  path: string
+  desktop: string
+  dock: string
+  download: string
+  configured: boolean
+}
+const homeInfo = ref<FileHomeInfo>({ path: '', desktop: '', dock: '', download: '', configured: false })
+const homeBusy = ref(false)
+
+async function loadHome() {
+  try { homeInfo.value = await invoke<FileHomeInfo>('file_home_get') }
+  catch { /* 非 Tauri */ }
+}
+async function pickHome() {
+  try {
+    const dir = await open({ directory: true, multiple: false, title: '选择应用数据文件夹' })
+    if (!dir || typeof dir !== 'string') return
+    homeBusy.value = true
+    homeInfo.value = await invoke<FileHomeInfo>('file_home_set', { path: dir })
+    message.success('数据文件夹已设置：配置已迁入，旧下载已一并复制')
+  } catch (e) {
+    message.error(`设置失败：${String(e)}`)
+  } finally {
+    homeBusy.value = false
+  }
+}
 
 /* ---- 通用 ---- */
 interface Tile { kind: string; name?: string; target?: string }
@@ -188,26 +214,26 @@ async function confirmTiles() {
     target: e.path,
   })
   if (tileModal.value === 'dock') {
-    const exist = new Set(dockCfg.value.tiles.map((t) => t.target).filter(Boolean))
-    for (const e of chosen) {
-      if (exist.has(e.path)) continue
-      dockCfg.value.tiles.push(toTile(e)); exist.add(e.path)
-    }
+    const before = dockCfg.value.tiles.length
+    try {
+      // 逐项判重 + 逐项迁移，不碰已存在的磁贴
+      dockCfg.value.tiles = await invoke<Tile[]>('dock_add_paths', { paths: chosen.map((e) => e.path) })
+    } catch { /* 非 Tauri */ }
     dockFolder.value = modalFolder.value
-    try { await invoke('save_dock_config', { config: dockCfg.value }) } catch { /* 忽略 */ }
-    message.success(`已添加 ${chosen.length} 个磁贴到 Dock`)
+    message.success(`已添加 ${Math.max(0, dockCfg.value.tiles.length - before)} 个磁贴到 Dock`)
   } else if (tileModal.value === 'launcher') {
     if (!launcherCfg.value.groups?.length) {
       launcherCfg.value.groups = [{ id: 'default', name: '未分类', items: [] }]
     }
     const group = launcherCfg.value.groups.find((g) => g.id === targetGroup.value) ?? launcherCfg.value.groups[0]
-    const exist = new Set(group.items.map((t) => t.target).filter(Boolean))
-    for (const e of chosen) {
-      if (exist.has(e.path)) continue
-      group.items.push(toTile(e)); exist.add(e.path)
-    }
+    try {
+      // 只迁移本次新增的项到该分类，已有磁贴不碰
+      const next = await invoke<typeof launcherCfg.value>('launcher_add_items', {
+        items: chosen.map((e) => ({ path: e.path, groupId: group.id })),
+      })
+      launcherCfg.value = next
+    } catch { /* 非 Tauri */ }
     launcherFolder.value = modalFolder.value
-    await saveLauncher({ groups: launcherCfg.value.groups })
     message.success(`已添加 ${chosen.length} 个磁贴到「${group.name}」`)
   }
   closeTileModal()
@@ -219,8 +245,12 @@ async function finish() {
 }
 
 watch(step, (s, prev) => {
-  if (s === 1 && prev === 0 && folder.value && !dockFolder.value) dockFolder.value = folder.value
-  if (s === 2 && !launcherFolder.value) launcherFolder.value = dockFolder.value || folder.value
+  if (s === 1 && prev === 0 && homeInfo.value.configured && !dockFolder.value) {
+    dockFolder.value = homeInfo.value.dock
+  }
+  if (s === 2 && !launcherFolder.value) {
+    launcherFolder.value = homeInfo.value.configured ? homeInfo.value.desktop : dockFolder.value
+  }
   if (s === 3) void loadIsland()
 })
 
@@ -228,8 +258,12 @@ onMounted(() => {
   void loadDock()
   void loadLauncher()
   void loadIsland()
-  if (step.value === 1 && folder.value) dockFolder.value = folder.value
-  if (step.value === 2) launcherFolder.value = dockFolder.value || folder.value
+  void loadHome().then(() => {
+    if (homeInfo.value.configured) {
+      if (!dockFolder.value) dockFolder.value = homeInfo.value.dock
+      if (!launcherFolder.value) launcherFolder.value = homeInfo.value.desktop
+    }
+  })
 })
 </script>
 
@@ -245,21 +279,31 @@ onMounted(() => {
     </SettingsSection>
 
     <!-- 第一步 -->
-    <SettingsSection v-if="step === 0" title="① 准备一个文件仓库" anchor="第一步">
+    <SettingsSection v-if="step === 0" title="① 设置应用数据文件夹" anchor="第一步">
       <div class="ob-card">
-        <p class="ob-lead">先在 <b>C 盘以外</b> 的盘（D / E / F…）新建一个文件夹，例如 <code>D:\我的桌面文件</code>，把桌面上散落的图标、快捷方式、文档、图片都放进去。</p>
+        <p class="ob-lead">选一个 <b>C 盘以外</b> 的盘（D / E / F…）作为本应用的数据根，例如 <code>D:\PaneDesk-Data</code>。它既是配置目录，也是所有被管理文件的仓库。</p>
         <div class="ob-why">
-          <h4>为什么要这么做？</h4>
+          <h4>文件是怎么被管理的？</h4>
           <ul>
-            <li><b>系统盘更安全</b>：桌面文件实际存在 C 盘，重装 / 还原系统时最容易被清空；放其他盘不受影响。</li>
-            <li><b>桌面更干净</b>：文件收进文件夹后，桌面只留常用入口，视觉不再乱。</li>
-            <li><b>整理更方便</b>：PaneDesk 的「一键整理 / 桌面整理」把这个文件夹当作来源，拖拽分类一目了然。</li>
+            <li><b>配置全在这里</b>：应用在你选的文件夹里建一层 <code>PaneDesk</code>，快捷键、主题、闹钟、天气、待办等所有配置都放在这层，系统目录只留一个定位指针。切换文件夹时<b>只复制轻量配置</b>（那几个小 json，很快不卡顿），但<b>不搬任何文件实体</b>，也不复制桌面格子 / 桌面整理 / Dock 常驻这三份文件磁贴配置——所以原分类和磁贴会从空开始，需要你自己把文件搬进去；若 PaneDesk 里已按规范放好分类子目录和 dock 文件，则直接按目录读出分类和 Dock 常驻区。</li>
+            <li><b>桌面管理</b>：添加到桌面整理 / 桌面格子的文件会被<b>真实移动</b>到「桌面管理」；未分类直接放根，每个分类一个同名子文件夹，分类改名时目录同步改名。</li>
+            <li><b>dock</b>：拖进 Dock 自有磁贴区的文件会移动到「dock」文件夹。</li>
+            <li><b>下载中心</b>：安装包、便携工具和视频统一放在「下载中心」（含 apps、视频下载子目录）。</li>
+            <li><b>网址磁贴不动</b>：只有真实文件 / 文件夹会被移动；同名自动加「(2)」，不会覆盖。</li>
+            <li><b>拖出即取回</b>：从格子拖到桌面会把文件真实移回桌面；拖到别的格子会移动到目标分类目录，磁贴同步归位。</li>
           </ul>
         </div>
         <div class="ob-pick">
-          <a-input v-model:value="folder" placeholder="把刚才建的文件夹路径填进来（可选），如 D:\我的桌面文件" style="width: 320px" />
-          <span v-if="folder" class="ob-path" :class="{ ok: folderOk }">{{ folderOk ? '✓ 位置合适' : '请填 C 盘以外的盘符' }}</span>
-          <span v-else class="ob-hint">也可以跳过，之后自己建</span>
+          <a-button type="primary" :loading="homeBusy" @click="pickHome">{{ homeInfo.configured ? '重新选择' : '选择数据文件夹' }}</a-button>
+          <span v-if="homeInfo.configured" class="ob-path ok">✓ {{ homeInfo.path }}</span>
+          <span v-else class="ob-hint">建议非系统盘的大文件夹；也可以跳过，稍后在「文件设置」里设置</span>
+        </div>
+        <div v-if="homeInfo.configured" class="ob-tree">
+          <span>📁 {{ homeInfo.path }}</span>
+          <span>└─ PaneDesk</span>
+          <span>&nbsp;&nbsp;&nbsp;├─ 桌面管理 / 分类…</span>
+          <span>&nbsp;&nbsp;&nbsp;├─ dock</span>
+          <span>&nbsp;&nbsp;&nbsp;└─ 下载中心 / apps / 视频下载</span>
         </div>
       </div>
     </SettingsSection>
@@ -437,6 +481,7 @@ onMounted(() => {
 .ob-path { font-size: 12px; color: #d46b08; }
 .ob-path.ok { color: #389e0d; }
 .ob-hint { font-size: 11px; opacity: .55; }
+.ob-tree { display: flex; flex-direction: column; margin-top: 12px; padding: 10px 14px; border-radius: 10px; background: rgba(128,128,128,.08); font-family: ui-monospace, Consolas, monospace; font-size: 11px; line-height: 1.8; opacity: .85; }
 .ob-preview { font-size: 11px; opacity: .6; margin-top: 14px; }
 .ob-foot { display: flex; align-items: center; justify-content: center; gap: 16px; padding: 8px 0 16px; }
 .ob-progress { font-size: 12px; opacity: .6; }

@@ -357,7 +357,7 @@ fn migrate_legacy_shifts(v: &mut serde_json::Value) {
 }
 
 fn path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let dir = crate::file_home::data_dir(app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("workbench.json"))
 }
@@ -379,7 +379,8 @@ fn load(app: &AppHandle) -> WorkbenchSettings {
     // 一次性迁移：待办按岛仔逻辑重写（repeat 位掩码 / due / 跨天重置），
     // 旧格式数据（无 due/repeat）已备份到 workbench.json.todo-bak-*，这里清空一次。
     // 标记文件保证只清一次，不会把用户后来新建的待办也删掉。
-    if let Ok(dir) = app.path().app_config_dir() {
+    {
+        let dir = crate::file_home::data_dir(app);
         let marker = dir.join("todo-schema-v2.done");
         if !marker.exists() {
             s.todos.clear();

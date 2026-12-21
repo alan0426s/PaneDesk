@@ -50,6 +50,8 @@ const radioBusy = ref('')
 const error = ref('')
 const pwFor = ref('')
 const pwValue = ref('')
+const dockTip = ref('')
+let dockTipTimer = 0
 
 let timer = 0
 let extraTimer = 0
@@ -66,12 +68,13 @@ const volumeLabel = computed(() => (state.value.muted ? '已静音' : `${Math.ro
 const wifiOn = computed(() => extra.value.wifiRadio === 'on')
 const btOn = computed(() => extra.value.btRadio === 'on')
 
-/** Atrium 式连接模块：点 Wi-Fi / 蓝牙进各自的页，投屏与设置交给系统 / Dock */
+/** Atrium 式连接模块：点 Wi-Fi / 蓝牙进各自的页，投屏交给系统 */
 function openCast() {
   void invoke('open_url', { url: 'ms-settings:project' }).catch(() => {})
 }
-function openDockSettings() {
-  void invoke('toggle_dock_settings').catch(() => {})
+/** 设置磁贴：只把应用主窗打开，保留当前所在菜单；不跳 Dock 设置页 */
+function openAppSettings() {
+  void invoke('show_main_window').catch(() => {})
 }
 
 function flashError(message: string) {
@@ -265,6 +268,18 @@ async function toggleDockTop() {
   }
 }
 
+/** 刷新 Dock：读取 PaneDesk/dock 文件夹，把里面的文件补成常驻磁贴（增量、不删旧的） */
+async function refreshDockFromFolder() {
+  try {
+    const n = await invoke<number>('file_home_refresh_dock')
+    dockTip.value = n ? `已补 ${n} 项` : '已是最新'
+    window.clearTimeout(dockTipTimer)
+    dockTipTimer = window.setTimeout(() => (dockTip.value = ''), 3200)
+  } catch (e) {
+    flashError(String(e))
+  }
+}
+
 /* ---- 游戏防遮挡 ----
  * 和设置页 / 灵动岛 / 托盘右键共用 dock-game.json；Rust 写完会广播，各入口同步。 */
 const gameAvoidOn = ref(false)
@@ -374,6 +389,7 @@ onUnmounted(() => {
   window.clearInterval(btTimer)
   window.clearTimeout(volumeTimer)
   window.clearTimeout(errorTimer)
+  window.clearTimeout(dockTipTimer)
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('blur', onWindowBlur)
   unShown?.()
@@ -405,7 +421,7 @@ onUnmounted(() => {
           <span class="cct-name">投屏</span>
           <span class="cct-sub">Win + P</span>
         </button>
-        <button class="cc-tile" type="button" @click="openDockSettings">
+        <button class="cc-tile" type="button" @click="openAppSettings">
           <span class="cct-glyph">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
               <path d="M4 8.5h16M4 15.5h16" />
@@ -414,7 +430,7 @@ onUnmounted(() => {
             </svg>
           </span>
           <span class="cct-name">设置</span>
-          <span class="cct-sub">Dock 设置</span>
+          <span class="cct-sub">应用设置</span>
         </button>
         <button class="cc-tile" type="button" @click="showDesktop">
           <span class="cct-glyph">
@@ -443,7 +459,15 @@ onUnmounted(() => {
       <section class="cc-sec">
         <div class="cc-sec-head">
           <span class="cc-sec-name">Dock 置顶</span>
-          <span class="cc-sec-val">{{ dockOnTop ? '已置顶' : '桌面层' }}</span>
+          <button
+            class="cc-text-btn"
+            type="button"
+            title="读取 PaneDesk/dock 文件夹，把里面的文件补进 Dock 常驻区"
+            @click="refreshDockFromFolder"
+          >
+            刷新 Dock
+          </button>
+          <span class="cc-sec-val">{{ dockTip || (dockOnTop ? '已置顶' : '桌面层') }}</span>
         </div>
         <div class="cc-dock-row">
           <button

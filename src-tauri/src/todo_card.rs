@@ -43,10 +43,7 @@ impl Default for TodoCardState {
 static DRAGGING: Mutex<bool> = Mutex::new(false);
 
 fn store_path(app: &AppHandle) -> Option<std::path::PathBuf> {
-    app.path()
-        .app_data_dir()
-        .ok()
-        .map(|d| d.join("todo-card.json"))
+    Some(crate::file_home::data_dir(app).join("todo-card.json"))
 }
 
 pub fn load(app: &AppHandle) -> TodoCardState {

@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { startDrag } from '@crabnebula/tauri-plugin-drag'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { LogicalSize } from '@tauri-apps/api/dpi'
 import { winListen } from '@/shared/events'
 import { lunarText } from '@/clock/lunar'
-import { useFileIcons } from '@/shared/file-icon'
+import { useDragIcons, useFileIcons } from '@/shared/file-icon'
 import type { Tile } from '@/shared/dock-config'
 import CountdownWidget from './widgets/CountdownWidget.vue'
 import WeatherWidget from './widgets/WeatherWidget.vue'
 import AlbumWidget from './widgets/AlbumWidget.vue'
 import AlbumFlipWidget from './widgets/AlbumFlipWidget.vue'
+import WaveWidget from './widgets/WaveWidget.vue'
 
 /**
  * 桌面格子：一个窗口 = 一个格子，kind 决定内容。
@@ -30,7 +32,7 @@ const cellId = params.get('id') ?? ''
 const kind = params.get('kind') ?? 'clock'
 
 /** 无外壳组件（自己画整块卡片，不留 GUTTER 与玻璃底） */
-const FRAMELESS_KINDS = ['weather', 'album', 'album-flip', 'countdown']
+const FRAMELESS_KINDS = ['weather', 'album', 'album-flip', 'countdown', 'wave']
 /** 固定尺寸组件（暂留空数组以保留缩放热区逻辑） */
 const FIXED_KINDS: string[] = []
 
@@ -43,6 +45,7 @@ const KIND_LABEL: Record<string, string> = {
   weather: '天气',
   album: '相册',
   'album-flip': '翻页相册',
+  wave: '音浪',
 }
 const kindLabel = computed(() => KIND_LABEL[kind] ?? '格子')
 
@@ -57,7 +60,7 @@ const nameInput = ref<HTMLInputElement | null>(null)
 /** 新组件的私有配置（JSON 字符串）。「编辑」不在格子里画表单，
  *  而是让设置窗弹出配置面板（同一个数据源，改完广播回来）。 */
 const cellData = ref('')
-const EDITABLE = new Set(['countdown', 'weather', 'album', 'album-flip'])
+const EDITABLE = new Set(['countdown', 'weather', 'album', 'album-flip', 'wave'])
 const editable = computed(() => EDITABLE.has(kind))
 
 async function openSettings() {
@@ -129,13 +132,57 @@ function cancelRename() {
 async function toggleLayout() {
   menuOpen.value = false
   const next = layout.value === 'list' ? 'grid' : 'list'
+
+  // FLIP 变形（借鉴 Lucian #308 Grid-to-list morph）：
+  // 切换前记录每个磁贴的位置/尺寸 → 改 class 重排 → 用 Web Animations 从旧位置滑到新位置，
+  // 图块本身不消失，只是滑行 + 缩放；文字（仅列表可见）在落位后延迟淡入。
+  const grid = gridEl.value
+  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  const first = new Map<Element, DOMRect>()
+  if (grid && !reduce) {
+    grid.querySelectorAll<HTMLElement>('.tile').forEach((el) => first.set(el, el.getBoundingClientRect()))
+  }
+
   try {
-    layout.value = (await invoke<string>('cell_set_layout', { id: cellId, layout: next })) as
+    const saved = (await invoke<string>('cell_set_layout', { id: cellId, layout: next })) as
       | 'grid'
       | 'list'
+    layout.value = saved
   } catch {
-    /* ignore */
+    layout.value = next
   }
+
+  if (!grid || reduce || !first.size) return
+  await nextTick()
+  const toList = next === 'list'
+  grid.querySelectorAll<HTMLElement>('.tile').forEach((el, i) => {
+    const a = first.get(el)
+    if (!a) return
+    const b = el.getBoundingClientRect()
+    if (!b.width || !b.height) return
+    const dx = a.left - b.left
+    const dy = a.top - b.top
+    const sx = a.width / b.width
+    const sy = a.height / b.height
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(sx - 1) < 0.01 && Math.abs(sy - 1) < 0.01) return
+    el.animate(
+      [
+        { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, transformOrigin: '0 0' },
+        { transform: 'none', transformOrigin: '0 0' },
+      ],
+      { duration: 520, delay: i * 24, easing: 'cubic-bezier(.3, 1.15, .4, 1)', fill: 'backwards' },
+    )
+    const name = el.querySelector<HTMLElement>('.tile-name')
+    if (toList && name) {
+      name.animate(
+        [
+          { opacity: 0, transform: 'translateX(-10px)' },
+          { opacity: 1, transform: 'none' },
+        ],
+        { duration: 280, delay: 280 + i * 24, fill: 'backwards' },
+      )
+    }
+  })
 }
 
 async function toggleExpand() {
@@ -264,7 +311,11 @@ async function openMemo() {
 
 /* ---------------- 整理格子（这个格子自己的内容，与桌面整理面板无关） ---------------- */
 const items = ref<Tile[]>([])
+/** 整理格子内容网格：FLIP 布局切换动画的位移动画基准 */
+const gridEl = ref<HTMLElement>()
 const icons = useFileIcons(items)
+/** 拖拽虚影专用小图标（32px），避免把 192px 磁贴图标整块拖出来 */
+const dragIcons = useDragIcons(items)
 /** 磁贴排列：grid = 一块一块 / list = 成列 */
 const layout = ref<'grid' | 'list'>('grid')
 const dropOn = ref(false)
@@ -443,36 +494,26 @@ function deleteFromMenu() {
   if (i != null) void removeItem(i)
 }
 
-/** 删除文件：把磁贴指向的真实文件/文件夹丢进回收站，成功后顺手移除磁贴。
- *  两段式确认（第一次点变成「再点一次」），避免误删。 */
-const deleteFileLabel = ref('删除文件')
-let deleteFileArmed = false
-let deleteFileTimer = 0
+/** 删除文件：弹窗确认后丢回收站；Rust 会同步清掉 Dock / 桌面整理 / 格子三处磁贴。 */
+const pendingDelete = ref<{ name: string; target: string } | null>(null)
 
-async function deleteFileFromMenu() {
+function deleteFileFromMenu() {
   const t = menuTile.value
-  const i = tileMenu.value?.index
-  if (!t || i == null) return
+  if (!t) return
   const target = targetOf(t)
   if (!target || t.kind === 'web') return
-  if (!deleteFileArmed) {
-    deleteFileArmed = true
-    deleteFileLabel.value = '再点一次删除文件'
-    window.clearTimeout(deleteFileTimer)
-    deleteFileTimer = window.setTimeout(() => {
-      deleteFileArmed = false
-      deleteFileLabel.value = '删除文件'
-    }, 3000)
-    return
-  }
-  window.clearTimeout(deleteFileTimer)
-  deleteFileArmed = false
-  deleteFileLabel.value = '删除文件'
+  pendingDelete.value = { name: 'name' in t ? String(t.name) : target, target }
   closeTileMenu()
+}
+
+async function confirmDeleteFile() {
+  const p = pendingDelete.value
+  if (!p) return
+  pendingDelete.value = null
   try {
-    // 磁贴由 Rust 的 trash_delete 统一按路径清理并广播 cell-items-changed；
-    // 这里再按 index removeItem 会抢同一个下标、删错相邻磁贴。
-    await invoke('trash_delete', { paths: [target] })
+    // 不再按 index removeItem：Rust 按路径清理并广播 cell-items-changed，
+    // 前端再删一遍会抢同一个下标、删错相邻磁贴。
+    await invoke('trash_delete', { paths: [p.target] })
   } catch (e) {
     console.error('[cell] delete file failed', e)
   }
@@ -495,7 +536,66 @@ function onDocPointerDown(e: PointerEvent) {
   if (tileMenu.value) closeTileMenu()
 }
 
+/* ---------------- 原生拖出：标准 Windows 文件拖拽 ----------------
+ * pointerdown 只记起点，pointermove 位移超过阈值才真正 startDrag：
+ *  - 单击 → 不触发拖拽，click 正常走 openItem 打开；
+ *  - 按住拖走 → 走系统 CF_HDROP，拖到哪就交给那个目标处理。
+ * startDrag 仍在指针事件（pointermove，鼠标按下期间）里同步发出，满足 OLE 条件。
+ * mode 必须是 copy：QQ/微信等目标的 drop target 只接受 DROPEFFECT_COPY，
+ * 用 move 会被直接拒绝（表现为「拖不进去」）。
+ */
+let suppressTileClick = false
+const TILE_DRAG_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2l8kAAAAASUVORK5CYII='
+const TILE_DRAG_THRESHOLD = 6
+let tileDragStart: { x: number; y: number; target: string } | null = null
+let tileDragFired = false
+
+function onTileDragDown(e: PointerEvent, t: Tile) {
+  if (kind !== 'launcher' || e.button !== 0 || t.kind === 'web') return
+  const target = targetOf(t)
+  if (!target) return
+  tileDragStart = { x: e.clientX, y: e.clientY, target }
+  tileDragFired = false
+}
+
+function onTileDragMove(e: PointerEvent) {
+  if (!tileDragStart || tileDragFired) return
+  const dx = e.clientX - tileDragStart.x
+  const dy = e.clientY - tileDragStart.y
+  if (dx * dx + dy * dy < TILE_DRAG_THRESHOLD * TILE_DRAG_THRESHOLD) return
+  const target = tileDragStart.target
+  tileDragStart = null
+  tileDragFired = true
+  suppressTileClick = true
+  window.setTimeout(() => { suppressTileClick = false }, 500)
+  const icon = dragIcons.value[target]
+  void startDrag(
+    { item: [target], icon: icon?.startsWith('data:image/png;base64,') ? icon : TILE_DRAG_ICON, mode: 'copy' },
+    ({ result }) => {
+      if (result !== 'Dropped') return
+      // 不在这里搬文件：copy 交给目标处理；跨格子归类由目标格子的 drag-drop 负责。
+      // 只清理本格子中已被目标挪走、源路径失效的磁贴。
+      void (async () => {
+        const before = items.value.length
+        const next = await invoke<Tile[]>('cell_prune_missing', { id: cellId }).catch(() => null)
+        if (next) {
+          items.value = next
+          if (next.length < before) flash('已归类到目标格子')
+        }
+      })()
+    },
+  ).catch(() => { suppressTileClick = false })
+}
+
+function onTileDragEnd() {
+  tileDragStart = null
+}
+
 async function openItem(t: Tile) {
+  if (suppressTileClick) {
+    suppressTileClick = false
+    return
+  }
   if (t.kind !== 'app' && t.kind !== 'file' && t.kind !== 'folder' && t.kind !== 'web') return
   try {
     if (t.kind === 'web') {
@@ -727,6 +827,9 @@ onMounted(async () => {
   if (win) unlisteners.push(await win.listen('tauri://resize', onResized))
   document.addEventListener('pointerdown', onDocPointerDown, true)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('pointermove', onTileDragMove)
+  window.addEventListener('pointerup', onTileDragEnd)
+  window.addEventListener('pointercancel', onTileDragEnd)
 })
 
 onBeforeUnmount(() => {
@@ -735,6 +838,9 @@ onBeforeUnmount(() => {
   window.clearTimeout(dropMsgTimer)
   document.removeEventListener('pointerdown', onDocPointerDown, true)
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('pointermove', onTileDragMove)
+  window.removeEventListener('pointerup', onTileDragEnd)
+  window.removeEventListener('pointercancel', onTileDragEnd)
   unlisteners.forEach((off) => off())
 })
 </script>
@@ -861,8 +967,13 @@ onBeforeUnmount(() => {
       <AlbumFlipWidget :data="cellData" />
     </div>
 
+    <div v-else-if="kind === 'wave'" class="c-widget c-wave">
+      <WaveWidget :data="cellData" />
+    </div>
+
     <div
       v-else-if="kind === 'launcher'"
+      ref="gridEl"
       class="c-grid"
       :class="{ 'drop-on': dropOn, list: layout === 'list' }"
       @pointerdown="grabFocus"
@@ -874,6 +985,7 @@ onBeforeUnmount(() => {
         class="tile"
         :title="tileMenu ? '' : ('name' in t ? t.name : '')"
 
+        @pointerdown="onTileDragDown($event, t)"
         @click.stop="openItem(t)"
         @contextmenu.prevent.stop="onTileContext($event, i)"
       >
@@ -925,8 +1037,24 @@ onBeforeUnmount(() => {
         <button class="m-item" @click="copyFromMenu">复制</button>
         <button class="m-item danger" @click="deleteFromMenu">删除磁贴</button>
         <button v-if="canReveal" class="m-item danger" @click="deleteFileFromMenu">
-          {{ deleteFileLabel }}
+          删除文件
         </button>
+      </div>
+    </Teleport>
+
+    <!-- 删除文件二次确认：弹窗说清楚「文件 + 所有相关磁贴」一起删 -->
+    <Teleport to="body">
+      <div v-if="pendingDelete" class="cell-confirm-mask" @pointerdown.self="pendingDelete = null">
+        <div class="cell-confirm" @pointerdown.stop>
+          <div class="cell-confirm-title">删除文件</div>
+          <div class="cell-confirm-msg">
+            确定把「{{ pendingDelete.name }}」移到回收站吗？Dock、桌面整理和桌面格子里指向它的磁贴会一起删除。
+          </div>
+          <div class="cell-confirm-actions">
+            <button type="button" @click="pendingDelete = null">取消</button>
+            <button type="button" class="danger" @click="confirmDeleteFile">删除文件</button>
+          </div>
+        </div>
       </div>
     </Teleport>
   </div>

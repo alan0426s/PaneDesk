@@ -126,11 +126,7 @@ pub struct WeatherNow {
 /* ---------------- 磁盘配置 ---------------- */
 
 fn store_path(app: &AppHandle) -> std::path::PathBuf {
-    let dir = app
-        .path()
-        .app_config_dir()
-        .unwrap_or_else(|_| std::path::PathBuf::from("."));
-    dir.join("weather.json")
+    crate::file_home::data_dir(app).join("weather.json")
 }
 
 fn load_store(app: &AppHandle) -> WeatherStore {

@@ -42,7 +42,7 @@ impl Default for GameAvoidSettings {
 }
 
 fn path(app: &AppHandle) -> PathBuf {
-    app.path().app_config_dir().unwrap_or_else(|_| PathBuf::from(".")).join("dock-game.json")
+    crate::file_home::data_dir(app).join("dock-game.json")
 }
 
 static SETTINGS: LazyLock<Mutex<GameAvoidSettings>> =

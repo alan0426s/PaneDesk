@@ -18,11 +18,7 @@ use tauri::{AppHandle, Emitter, Manager};
 // ---------------------------------------------------------------------------
 
 fn config_path(app: &AppHandle) -> PathBuf {
-    let base = app
-        .path()
-        .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from("."));
-    base.join("ffmpeg-config.json")
+    crate::file_home::data_dir(app).join("ffmpeg-config.json")
 }
 
 #[derive(Clone, Serialize)]

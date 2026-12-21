@@ -143,10 +143,7 @@ fn local_time() -> (String, u8, i64) {
 }
 
 fn path(app: &AppHandle) -> std::path::PathBuf {
-    app.path()
-        .app_data_dir()
-        .unwrap_or_else(|_| std::path::PathBuf::from("."))
-        .join("focus-water.json")
+    crate::file_home::data_dir(app).join("focus-water.json")
 }
 
 fn load(app: &AppHandle) -> FocusWaterStore {

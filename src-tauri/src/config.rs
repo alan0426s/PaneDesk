@@ -269,6 +269,9 @@ pub struct LauncherGroup {
     pub name: String,
     #[serde(default)]
     pub items: Vec<Tile>,
+    /// 该分类在数据根「桌面管理」下的实际文件夹名（由 file_home 维护）
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -307,6 +310,7 @@ impl Default for LauncherConfig {
                 id: DEFAULT_GROUP_ID.to_string(),
                 name: default_group_name(),
                 items: Vec::new(),
+                folder: None,
             }],
             panel: LauncherPanel::default(),
             shortcut: default_shortcut(),
@@ -319,8 +323,7 @@ impl Default for LauncherConfig {
 }
 
 pub fn config_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    use tauri::Manager;
-    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let dir = crate::file_home::data_dir(app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("dock.config.json"))
 }
@@ -422,8 +425,7 @@ pub fn save(app: &tauri::AppHandle, cfg: &DockConfig) -> Result<(), String> {
 }
 
 pub fn launcher_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    use tauri::Manager;
-    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let dir = crate::file_home::data_dir(app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("launcher.config.json"))
 }
@@ -462,6 +464,7 @@ pub fn load_launcher(app: &tauri::AppHandle) -> Result<LauncherConfig, String> {
             id: DEFAULT_GROUP_ID.to_string(),
             name: default_group_name(),
             items: std::mem::take(&mut cfg.items),
+            folder: None,
         });
     }
     cfg.items.clear();
@@ -470,6 +473,7 @@ pub fn load_launcher(app: &tauri::AppHandle) -> Result<LauncherConfig, String> {
             id: DEFAULT_GROUP_ID.to_string(),
             name: default_group_name(),
             items: Vec::new(),
+            folder: None,
         });
     }
     for g in cfg.groups.iter_mut() {
@@ -556,6 +560,9 @@ pub struct AppSettings {
     /// `"dark"` | `"light"`
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// 用户指定的统一数据文件夹（指针留在本文件，其它配置迁到该目录）
+    #[serde(default)]
+    pub data_home: String,
     /// 整理格子外观（全局设置，格子窗口启动时读它）
     #[serde(default)]
     pub cell_look: CellLook,
@@ -621,6 +628,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: default_theme(),
+            data_home: String::new(),
             cell_look: CellLook::default(),
             hide_system_taskbar: false,
             desktop_icons_shortcut: String::new(),
@@ -663,11 +671,40 @@ pub fn remember_theme(theme: &str) {
     }
 }
 
-pub fn app_settings_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+/// 指针文件：永远留在系统配置目录。里面只有 `dataHome` 是启动自举必需的，
+/// 其余配置一律只从数据根读写，系统目录那份不再被当作配置来源。
+pub fn pointer_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     use tauri::Manager;
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("app.settings.json"))
+}
+
+/// 只读数据根指针。刻意不调用 data_dir / load_app_settings，避免循环依赖。
+pub fn pointer_data_home(app: &tauri::AppHandle) -> String {
+    let Ok(p) = pointer_path(app) else { return String::new() };
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| {
+            v.get("dataHome")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| v.get("data_home").and_then(|x| x.as_str()).map(|s| s.to_string()))
+        })
+        .unwrap_or_default()
+}
+
+/// 真正的 app.settings.json 路径：设了数据根就只认数据根。
+pub fn app_settings_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let home = pointer_data_home(app);
+    if !home.trim().is_empty() {
+        // 与 save_app_settings 一致：配置在 所选文件夹\PaneDesk 下
+        let dir = std::path::PathBuf::from(home.trim()).join(crate::file_home::PANE_FOLDER);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        return Ok(dir.join("app.settings.json"));
+    }
+    pointer_path(app)
 }
 
 pub fn load_app_settings(app: &tauri::AppHandle) -> AppSettings {
@@ -678,6 +715,10 @@ pub fn load_app_settings(app: &tauri::AppHandle) -> AppSettings {
         .ok()
         .and_then(|t| serde_json::from_str::<AppSettings>(&t).ok())
         .map(|mut s| {
+            // 指针始终在系统目录；数据根里的副本万一没带上它，从指针补齐
+            if s.data_home.trim().is_empty() {
+                s.data_home = pointer_data_home(app);
+            }
             s.theme = normalize_theme(&s.theme);
             remember_theme(&s.theme);
             // 迁移：格子外观从「雾白玻璃」改成「纯黑不透明卡片」，
@@ -710,10 +751,34 @@ pub fn load_app_settings(app: &tauri::AppHandle) -> AppSettings {
 }
 
 pub fn save_app_settings(app: &tauri::AppHandle, s: &AppSettings) -> Result<(), String> {
-    let path = app_settings_path(app)?;
-    let tmp = path.with_extension("json.tmp");
+    // 按传入的 dataHome 定位，而不是按当前指针：设置 / 重设数据文件夹时
+    // 指针还没更新，若按旧指针写会把新配置留在旧目录。
+    let home = s.data_home.trim();
+    let path = if !home.is_empty() {
+        // 指针存的是用户选的文件夹；真正的配置在其下的 PaneDesk 层
+        let dir = std::path::PathBuf::from(home).join(crate::file_home::PANE_FOLDER);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        dir.join("app.settings.json")
+    } else {
+        pointer_path(app)?
+    };
     let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    atomic_write(&path, &text)?;
+
+    // 设了数据根：系统目录只留一枚最小指针，其余配置不再写旧地方。
+    if !home.is_empty() {
+        let pointer = serde_json::json!({ "dataHome": s.data_home }).to_string();
+        atomic_write(&pointer_path(app)?, &pointer)?;
+    }
+    Ok(())
+}
+
+fn atomic_write(path: &std::path::Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     Ok(())
 }

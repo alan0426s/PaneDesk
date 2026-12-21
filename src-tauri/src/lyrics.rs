@@ -179,7 +179,7 @@ pub fn fetch(title: &str, artist: &str, duration: f64, app: &tauri::AppHandle, p
         return Err("缺少歌名".into());
     }
     // 本机缓存：按「规范化歌名|歌手|时长(10s 档)」哈希，跨会话复用
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("lyrics");
+    let dir = crate::file_home::data_dir(app).join("lyrics");
     let key_raw = format!(
         "{}|{}|{}|{}",
         title.trim().to_lowercase(),

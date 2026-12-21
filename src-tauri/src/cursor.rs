@@ -60,7 +60,7 @@ impl Default for CursorSettings {
 }
 
 fn data_dir(app: &AppHandle) -> PathBuf {
-    let d = app.path().app_config_dir().unwrap_or_default().join("cursors");
+    let d = crate::file_home::data_dir(app).join("cursors");
     let _ = std::fs::create_dir_all(&d);
     d
 }

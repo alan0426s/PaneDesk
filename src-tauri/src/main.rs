@@ -51,17 +51,24 @@ mod ccwindow;
 mod workbench;
 mod focus_water;
 mod quota;
+// 音频频谱（音浪）：WASAPI 环回 + cava FFT，照 Lumedesktop spectrum 模块
+mod spectrum;
 // Atrium 式开始栏：Windows 开始菜单固定项 + 全应用搜索 + 独立玻璃面板
 mod start_menu;
 // Atrium 式右侧面板：托盘图标枚举 + 托盘/日历/通知三窗 + 状态圆环电量
 mod tray_ui;
 mod atrium_panels;
+// 蓝牙外设电量：Windows PnP 设备属性，覆盖鼠标/键盘/耳机
+mod bt_battery;
 // 异地组网隧道：iroh（QUIC）应用层 TCP 转发，纯用户态、不需要管理员
 mod tunnel;
 // 桌面收入组件：常驻桌面层的小玻璃卡，显示今日已挣（开关在工作台设置里）
 mod pay_widget;
 // 工作激励：今日小目标 / 跨天大件心愿单 + 金额打码（incentive.json）
 mod incentive;
+// 文件中转站：拖进灵动岛的文件移动到 <盘符>:\PaneDesk-Transfer
+mod transfer;
+mod file_home;
 // 液态玻璃为纯 CSS 样式，不做折射/扭曲；wgc.rs 与 glass_layer.rs 不参与编译。
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -173,6 +180,8 @@ fn main() {
         )
         // 原生对话框：导出配置时弹「另存为」让用户选保存位置
         .plugin(tauri_plugin_dialog::init())
+        // 文件中转站：从灵动岛原生拖出文件到资源管理器
+        .plugin(tauri_plugin_drag::init())
         // 原生菜单事件：时钟右键「关闭格子」/ 回收站右键（打开、清空）
         .on_menu_event(|app, event| {
             match event.id().as_ref() {
@@ -288,6 +297,8 @@ fn main() {
             search::init(app.handle());
             // 系统监控采样（灵动岛折叠条 / 工作台 / 监控格子共用）
             sysmon::init(app.handle());
+            // 音频频谱（音浪）：常驻 WASAPI 环回分析线程，前端 audio_spectrum 轮询
+            spectrum::init();
             // 桌面回收站（默认关闭；设置里打开后建窗）
             trashcan::init(app.handle());
             // 顶部灵动岛（含剪贴板监听）；默认开启
@@ -369,6 +380,28 @@ fn main() {
             island::island_open_settings,
             island::island_open_water_settings,
             island::island_translate,
+            // 文件中转站
+            transfer::transfer_drives,
+            transfer::transfer_config_get,
+            transfer::transfer_config_set,
+            transfer::transfer_path,
+            transfer::transfer_list,
+            transfer::transfer_add,
+            transfer::transfer_open_folder,
+            transfer::transfer_take_back,
+            transfer::transfer_delete,
+            file_home::file_home_get,
+            file_home::file_home_set,
+            file_home::file_home_reset,
+            file_home::file_home_open,
+            file_home::file_home_organize,
+            file_home::file_home_is_managed,
+            file_home::file_home_move_out,
+            file_home::file_home_remove_group,
+            file_home::file_home_sync_groups,
+            file_home::file_home_refresh_desktop,
+            file_home::file_home_refresh_dock,
+            file_home::file_home_group_dir,
             clipboard::clipboard_snapshot,
             clipboard::clipboard_copy,
             clipboard::clipboard_delete,
@@ -377,6 +410,7 @@ fn main() {
             clipboard::clipboard_save_settings,
             media::media_snapshot,
             media::media_action,
+            spectrum::audio_spectrum,
             lyrics::lyric_fetch,
             image_viewer::image_viewer_open,
             image_viewer::image_viewer_state,
@@ -430,6 +464,7 @@ fn main() {
             dock_game::dock_game_toggle,
             dock_game::dock_game_test_window,
             commands::open_url,
+            commands::open_qq_group,
             commands::list_browsers,
             commands::toggle_desktop_icons,
             commands::show_desktop,
@@ -444,10 +479,13 @@ fn main() {
             commands::autostart_enabled,
             commands::set_autostart,
             commands::show_main_window,
+            commands::open_launcher_settings,
             commands::open_dock_settings,
             commands::toggle_dock_settings,
             commands::quit_app,
             commands::probe_path,
+            commands::dock_add_paths,
+            commands::launcher_add_items,
             commands::file_icon,
             commands::rename_target,
             island_avoid::island_avoid_settings,
@@ -477,6 +515,7 @@ fn main() {
             commands::reset_all_configs,
             commands::export_configs,
             commands::export_configs_dialog,
+            commands::export_legacy_configs_dialog,
             diagnostic::export_diagnostic_log,
             diagnostic::log_event,
             commands::import_configs,
@@ -540,6 +579,7 @@ fn main() {
             cells::cell_apply_size,
             cells::cell_add_items,
             cells::cell_remove_item,
+            cells::cell_prune_missing,
             cells::cell_from_group,
             cells::copy_files_for_paste,
             cells::cell_copy_item,
@@ -703,6 +743,8 @@ fn main() {
             atrium_panels::panel_hide,
             atrium_panels::tray_toggle,
             atrium_panels::atrium_battery,
+            atrium_panels::battery_snapshot,
+            bt_battery::peripheral_batteries,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

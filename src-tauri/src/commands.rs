@@ -11,15 +11,26 @@ use tauri_plugin_global_shortcut::Shortcut;
  * 文件名原子写回，并按文件类型发事件让各窗口热更新。
  */
 
-/// 允许进备份的配置文件白名单（同时充当导入时的防路径逃逸名单）
-const BACKUP_FILE_NAMES: [&str; 7] = [
-    "dock.config.json",
-    "launcher.config.json",
+/// 常规「导出配置」的白名单：只留轻量设置，不再导出会指向物理文件的三件套
+/// （桌面整理 launcher / 桌面格子 cells / Dock dock）—— 这些配置和实际文件强耦合，
+/// 恢复时路径对不上反而添乱。要迁移这三份磁贴请用「导出旧配置」。
+const BACKUP_FILE_NAMES: [&str; 4] = [
     "memos.json",
     "memo.settings.json",
     "clock.json",
-    "cells.json",
     "app.settings.json",
+];
+
+/// 「导出旧配置」专用：从系统用户目录（`app_config_dir`，未设数据根时的原始配置位置）
+/// 读最早那一版配置。三件套 + 轻量设置都在这一层，用于迁移到数据根。
+const LEGACY_EXPORT_FILE_NAMES: [&str; 7] = [
+    "dock.config.json",
+    "launcher.config.json",
+    "cells.json",
+    "memos.json",
+    "memo.settings.json",
+    "clock.json",
+    "sysmon.json",
 ];
 
 /// 旧备份可能带着已下线功能的配置：导入时接受并写回，但不再广播热更新
@@ -46,7 +57,7 @@ pub fn set_theme(app: AppHandle, theme: String) -> Result<(), String> {
 }
 
 fn config_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let dir = crate::file_home::data_dir(app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
@@ -157,8 +168,10 @@ pub fn import_configs(app: AppHandle, payload: String) -> Result<Vec<String>, St
     let dir = config_dir(&app)?;
     let mut written: Vec<String> = Vec::new();
     for (name, content) in files {
-        // 白名单校验：只接受裸文件名，挡掉 ../ 之类
+        // 白名单校验：只接受裸文件名，挡掉 ../ 之类。
+        // 常规导出的 4 份 + 旧配置导出的三件套都要能导入，否则「导出旧配置」没意义。
         if !BACKUP_FILE_NAMES.contains(&name.as_str())
+            && !LEGACY_EXPORT_FILE_NAMES.contains(&name.as_str())
             && !LEGACY_FILE_NAMES.contains(&name.as_str())
         {
             return Err(format!("备份中包含未知配置文件：{name}"));
@@ -174,6 +187,9 @@ pub fn import_configs(app: AppHandle, payload: String) -> Result<Vec<String>, St
         std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
         written.push(name.clone());
     }
+
+    // 配置导入只恢复配置，不搬任何文件；分类目录按需创建即可
+    crate::file_home::sync_groups(&app);
 
     // 热更新广播（窗口未创建时 emit 失败无副作用）
     for name in &written {
@@ -242,6 +258,75 @@ pub async fn export_configs_dialog(app: AppHandle) -> Result<Option<String>, Str
     }
 }
 
+/// 导出「旧配置」：从系统用户目录（未设数据根时的原始配置位置 `app_config_dir`）
+/// 读最早那版配置，打包成和 `import_configs` 完全兼容的备份格式，用户可直接用
+/// 「导入配置」恢复到新的数据根。
+///
+/// 刻意跳过系统目录里的 `app.settings.json`：那一份只有 `dataHome` 指针（几十字节），
+/// 导进去会覆盖新数据根里含主题等设置的完整版本。主题等轻量设置走常规「导出配置」。
+#[tauri::command]
+pub async fn export_legacy_configs_dialog(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri::Manager;
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| e.to_string())?;
+
+    let mut files = serde_json::Map::new();
+    for name in LEGACY_EXPORT_FILE_NAMES {
+        let p = dir.join(name);
+        if !p.exists() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+        // 坏文件不进备份，免得导入时把坏数据扩散
+        if serde_json::from_str::<serde_json::Value>(&text).is_ok() {
+            files.insert(name.to_string(), serde_json::Value::String(text));
+        } else {
+            eprintln!("[backup] skip invalid legacy json: {name}");
+        }
+    }
+    if files.is_empty() {
+        return Err(format!(
+            "系统配置目录 {} 里没有可导出的旧配置",
+            dir.display()
+        ));
+    }
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let payload = serde_json::json!({
+        "app": "desk",
+        "kind": "desk-config-backup",
+        "version": 1,
+        "exportedAtUnix": now,
+        "files": files,
+    });
+    let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+
+    let (tx, rx) = std::sync::mpsc::channel::<Option<tauri_plugin_dialog::FilePath>>();
+    app.dialog()
+        .file()
+        .set_title("导出旧配置（原始用户配置）")
+        .add_filter("配置备份", &["json"])
+        .save_file(move |p| {
+            let _ = tx.send(p);
+        });
+    let picked = rx.recv().map_err(|e| e.to_string())?;
+    match picked {
+        Some(p) => {
+            let path = p
+                .as_path()
+                .ok_or_else(|| "无效的保存路径".to_string())?;
+            std::fs::write(path, text).map_err(|e| e.to_string())?;
+            Ok(Some(path.to_string_lossy().to_string()))
+        }
+        None => Ok(None),
+    }
+}
+
 #[tauri::command]
 pub fn load_dock_config(app: AppHandle) -> Result<crate::config::DockConfig, String> {
     crate::config::load(&app)
@@ -252,6 +337,7 @@ pub fn save_dock_config(
     app: AppHandle,
     config: crate::config::DockConfig,
 ) -> Result<(), String> {
+    // 不在这里批量搬文件：文件只在用户拖入 / 新增那一项时单独迁移
     crate::config::save(&app, &config)?;
     // 模式 / 底部距离 / 「副屏也显示 Dock」改了要立刻生效：
     // sync_docks 负责建/删 dock1…，再把现有的每条按自己那块屏重摆一遍
@@ -409,7 +495,7 @@ pub fn open_notification_source(aumid: String, app: String) -> bool {
 /// shell32，同步返回，少两次进程创建。
 ///
 /// 返回值 > 32 才是成功，≤ 32 是错误码（2 = 文件未找到，5 = 拒绝访问…）。
-fn shell_open(target: &str, workdir: Option<&str>) -> Result<(), String> {
+pub(crate) fn shell_open(target: &str, workdir: Option<&str>) -> Result<(), String> {
     #[link(name = "shell32")]
     extern "system" {
         fn ShellExecuteW(
@@ -484,6 +570,75 @@ pub fn open_url(url: String, browser: Option<String>) -> Result<(), String> {
     }
 
     shell_open(&url, None)
+}
+
+/// 探测某个 URL 协议是否已在系统注册。
+/// 官网下载的 QQNT 只注册 mqqapi / tencent，旧版 QQ 才有 mqqwpa / mqq，
+/// 直接写死一种会「点了没反应」，所以先看注册表再选。
+fn protocol_registered(scheme: &str) -> bool {
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_READ,
+    };
+    use windows::core::PCWSTR;
+    // 用户级注册优先，其次系统级；任一级存在即视为可用。
+    let roots: [(HKEY, &str); 2] = [
+        (HKEY_CURRENT_USER, r"Software\Classes\"),
+        (HKEY_CLASSES_ROOT, ""),
+    ];
+    for (root, prefix) in roots {
+        let sub = format!("{prefix}{scheme}");
+        let mut wide: Vec<u16> = sub.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut handle = HKEY::default();
+        let rc = unsafe {
+            RegOpenKeyExW(root, PCWSTR(wide.as_mut_ptr()), None, KEY_READ, &mut handle)
+        };
+        if rc.is_ok() {
+            unsafe { let _ = RegCloseKey(handle); }
+            return true
+        }
+    }
+    false
+}
+
+/// 一键加入 QQ 群：自动探测本机 QQ 注册的协议，拼出对应加群 URL 再打开。
+/// QQNT（官网版）：mqqapi://card/show_pslcard?...card_type=group&uin=<群号> → 打开群资料卡；
+/// 旧版 QQ：tencent:// / mqqwpa:// / mqq:// 的 chat?chat_type=group。
+/// 都没有则明确报错，前端提示改用复制群号。
+#[tauri::command]
+pub fn open_qq_group(group: String) -> Result<String, String> {
+    let group = group.trim();
+    if group.is_empty() || !group.chars().all(|c| c.is_ascii_digit()) {
+        return Err("群号只能是数字".into())
+    }
+
+    // 按可用性 + 体验排序：QQNT 的群资料卡 → 旧版协议。
+    let candidates: [(&str, String); 4] = [
+        (
+            "mqqapi",
+            format!("mqqapi://card/show_pslcard?src_type=internal&version=1&card_type=group&uin={group}"),
+        ),
+        (
+            "tencent",
+            format!("tencent://groupwpa/?subcmd=all&uin={group}"),
+        ),
+        (
+            "mqqwpa",
+            format!("mqqwpa://im/chat?chat_type=group&uin={group}&version=1&src_type=web"),
+        ),
+        (
+            "mqq",
+            format!("mqq://im/chat?chat_type=group&uin={group}&version=1&src_type=web"),
+        ),
+    ];
+
+    for (scheme, url) in candidates {
+        if protocol_registered(scheme) {
+            crate::diagnostic::log("qq", format!("join group via {scheme}: {url}"));
+            shell_open(&url, None)?;
+            return Ok(scheme.to_string())
+        }
+    }
+    Err("未检测到已安装的 QQ 客户端（mqqapi / tencent / mqqwpa / mqq 均未注册），请复制群号在 QQ 里手动搜索加入".into())
 }
 
 /// 探测本机已安装的浏览器（供网站磁贴选择用哪个打开）。
@@ -694,6 +849,15 @@ pub fn show_main_window(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 打开应用设置并切到「桌面整理」页。桌面整理面板右上角「设置」用。
+/// 复用 app-open-settings 事件，和 Dock 的设置入口保持同一套前端路由语义。
+#[tauri::command]
+pub fn open_launcher_settings(app: AppHandle) {
+    focus_main_window(&app);
+    use tauri::Emitter;
+    let _ = app.emit("app-open-settings", "launcher");
+}
+
 // ---------------------------------------------------------------------------
 // 删除文件时同步清理磁贴
 // ---------------------------------------------------------------------------
@@ -898,7 +1062,15 @@ pub fn save_launcher_config(
             return Err(e);
         }
     }
+    // 前端类型不带 folder，保存时用旧配置补齐，避免每次保存都重建分类目录
+    for g in config.groups.iter_mut() {
+        if g.folder.is_none() {
+            g.folder = previous_full.groups.iter().find(|o| o.id == g.id).and_then(|o| o.folder.clone());
+        }
+    }
     crate::config::save_launcher(&app, &config)?;
+    // 分类增删/改名同步建物理目录即可；不批量搬磁贴文件，只在用户新增那一项时单独迁移
+    crate::file_home::sync_groups(&app);
     // 分类 = 格子：分类的增删改/磁贴变化同步到对应的整理格子
     crate::cells::apply_launcher_groups(&app, &config, &previous_full);
     // 面板尺寸已固定为屏幕比例；这里只处理透明度/内容变化带来的窗口校准
@@ -1413,6 +1585,80 @@ pub struct ProbeResult {
     pub target: String,
 }
 
+/// 桌面整理新增文件：只迁移本次真正加入的那一项到目标分类目录。
+#[tauri::command]
+pub fn launcher_add_items(
+    app: AppHandle,
+    items: Vec<serde_json::Value>,
+) -> Result<crate::config::LauncherConfig, String> {
+    use crate::config::Tile;
+    let mut cfg = crate::config::load_launcher(&app)?;
+    for it in items {
+        let path = it.get("path").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let gid = it.get("groupId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if path.is_empty() { continue }
+        let r = probe_path(path.clone())?;
+        let already = cfg.groups.iter().any(|g| g.items.iter().any(|t| match t {
+            Tile::App { target, .. } | Tile::File { target, .. } | Tile::Folder { target, .. } => target == &r.target,
+            Tile::Web { target, .. } => target == &r.target,
+            _ => false,
+        }));
+        if already { continue }
+        let moved = crate::file_home::organize_to(&app, &r.target, &gid)
+            .unwrap_or_else(|_| r.target.clone());
+        let tile = match r.kind.as_str() {
+            "app" => Tile::App { name: r.name, target: moved },
+            "folder" => Tile::Folder { name: r.name, target: moved },
+            _ => Tile::File { name: r.name, target: moved },
+        };
+        if let Some(g) = cfg.groups.iter_mut().find(|g| g.id == gid) {
+            g.items.push(tile);
+        } else if let Some(g) = cfg.groups.first_mut() {
+            g.items.push(tile);
+        }
+    }
+    crate::config::save_launcher(&app, &cfg)?;
+    crate::file_home::sync_groups(&app);
+    crate::cells::apply_launcher_groups(&app, &cfg, &cfg);
+    let _ = app.emit("launcher-config-changed", ());
+    Ok(cfg)
+}
+
+/// Dock 新增文件：只迁移本次真正加入的那一项（网址磁贴不碰）。
+/// 返回最新的完整磁贴列表，供调用方直接替换本地状态。
+#[tauri::command]
+pub fn dock_add_paths(app: AppHandle, paths: Vec<String>) -> Result<Vec<crate::config::Tile>, String> {
+    use crate::config::Tile;
+    let mut cfg = crate::config::load(&app)?;
+    let mut added = 0usize;
+    for p in paths {
+        if p.trim().is_empty() { continue }
+        let r = probe_path(p.clone())?;
+        let already = cfg.tiles.iter().any(|t| match t {
+            Tile::App { target, .. } | Tile::File { target, .. } | Tile::Folder { target, .. } => target == &r.target,
+            Tile::Web { target, .. } => target == &r.target,
+            _ => false,
+        });
+        if already { continue }
+        // 单个文件即时迁移到 dock 文件夹；失败时保留原路径，磁贴仍可用
+        let moved = crate::file_home::organize_to(&app, &r.target, crate::file_home::DOCK_FOLDER)
+            .unwrap_or_else(|_| r.target.clone());
+        let tile = match r.kind.as_str() {
+            "app" => Tile::App { name: r.name, target: moved },
+            "folder" => Tile::Folder { name: r.name, target: moved },
+            _ => Tile::File { name: r.name, target: moved },
+        };
+        cfg.tiles.push(tile);
+        added += 1;
+    }
+    if added > 0 {
+        crate::config::save(&app, &cfg)?;
+        crate::sync_docks(&app);
+        let _ = app.emit("dock-config-changed", ());
+    }
+    Ok(cfg.tiles)
+}
+
 #[tauri::command]
 pub fn probe_path(path: String) -> Result<ProbeResult, String> {
     let p = std::path::Path::new(&path);
@@ -1909,7 +2155,7 @@ pub fn show_desktop() {
 /// 首次引导是否已完成（标记存 app_config_dir/onboarding.json）
 #[tauri::command]
 pub fn onboarding_done(app: AppHandle) -> bool {
-    let p = app.path().app_config_dir().unwrap_or_default().join("onboarding.json");
+    let p = crate::file_home::data_dir(&app).join("onboarding.json");
     std::fs::read_to_string(p)
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -1919,7 +2165,7 @@ pub fn onboarding_done(app: AppHandle) -> bool {
 
 #[tauri::command]
 pub fn onboarding_finish(app: AppHandle) -> Result<(), String> {
-    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let dir = crate::file_home::data_dir(&app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     std::fs::write(
         dir.join("onboarding.json"),

@@ -94,6 +94,11 @@ const G: Record<string, Glyph> = {
     from: '#fff1e4', to: '#f3d9b8', glow: 'rgba(215,155,85,.42)',
     art: '<rect x="3.5" y="8" width="17" height="11" rx="2"/><path d="M9 8V6.5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 6.5V8M3.5 13h17"/>',
   },
+  // 文件中转站：文件夹 + 向下落入的箭头
+  transfer: {
+    from: '#e4f1fb', to: '#c3ddf2', glow: 'rgba(80,150,215,.42)',
+    art: '<path d="M4 7.5h5l1.6 2H20v7.5H4z"/><path d="M12 10.5v4M10 12.8l2 2 2-2"/>',
+  },
   // 快捷键：键盘
   shortcuts: {
     from: '#f0e9fa', to: '#d7c8ef', glow: 'rgba(145,115,205,.42)',
@@ -120,6 +125,11 @@ const G: Record<string, Glyph> = {
     from: '#ffe8c4', to: '#e0a86a', glow: 'rgba(200,140,70,.4)',
     art: '<circle cx="12" cy="12" r="8"/><path d="M15 9l-2 4-4 2 2-4z"/>',
   },
+  // 更新日志：卷轴 + 折页
+  changelog: {
+    from: '#e8eefb', to: '#c5d3f0', glow: 'rgba(100,130,200,.4)',
+    art: '<path d="M6 4.5h11a2 2 0 0 1 2 2v13H8a2 2 0 0 1-2-2z"/><path d="M6 4.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2M9 8.5h7M9 12h7M9 15.5h4"/>',
+  },
   // 全局搜索：放大镜
   search: {
     from: '#eae6fb', to: '#cfc5f0', glow: 'rgba(135,115,205,.4)',
@@ -129,6 +139,16 @@ const G: Record<string, Glyph> = {
   ink: {
     from: '#e8e6fb', to: '#c9c2f0', glow: 'rgba(125,110,205,.42)',
     art: '<path d="M5 19l3.5-.8L19 7.7a2 2 0 0 0-2.8-2.8L5.8 15.4z"/><path d="M5 19l2.6-1M14.8 6.2l3 3"/>',
+  },
+  // 应用打赏：爱心 + 微光
+  donate: {
+    from: '#ffe4ea', to: '#f6bbcb', glow: 'rgba(220,105,140,.42)',
+    art: '<path d="M12 20s-7-4.4-7-9.2A4 4 0 0 1 12 8a4 4 0 0 1 7 2.8C19 15.6 12 20 12 20z"/><path d="M12 5.5V3M9.5 4.2 8.6 2.6M14.5 4.2l.9-1.6"/>',
+  },
+  // 加入QQ群：对话气泡 + 三点
+  qq: {
+    from: '#e3f0fd', to: '#bcd8f5', glow: 'rgba(70,140,215,.42)',
+    art: '<path d="M12 4c4.4 0 8 2.9 8 6.4s-3.6 6.4-8 6.4c-.9 0-1.8-.1-2.6-.4L5 18l1.1-3.2A6.1 6.1 0 0 1 4 10.4C4 6.9 7.6 4 12 4z"/><path d="M8.5 10.5h.01M12 10.5h.01M15.5 10.5h.01"/>',
   },
   // 设置：齿轮
   settings: {

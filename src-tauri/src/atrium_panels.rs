@@ -366,3 +366,81 @@ pub fn atrium_battery() -> BatteryState {
         charging: s.ac_line_status == 1 || (s.battery_flag & 8) != 0,
     }
 }
+
+/* ---------------- 灵动岛电量 Tab：完整电池快照 ---------------- */
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatterySnapshot {
+    /// 是否检测到系统电池（台式机通常为 false）
+    pub present: bool,
+    /// 0..100；未知为 -1
+    pub percent: i32,
+    /// AC 电源是否在线
+    pub ac_online: bool,
+    /// 正在充电（BatteryFlag 的 charging 位）
+    pub charging: bool,
+    /// 正在放电
+    pub discharging: bool,
+    /// 已充满
+    pub full: bool,
+    pub low: bool,
+    pub critical: bool,
+    /// 预计剩余秒数；未知为 -1
+    pub seconds_left: i32,
+    /// 预计充满秒数；未知为 -1
+    pub full_seconds: i32,
+    /// noBattery / full / charging / discharging / plugged / unknown
+    pub state: String,
+}
+
+fn power_seconds(v: u32) -> i32 {
+    // 0xFFFFFFFF = 未知；超过 i32 的时间也没有展示意义
+    if v == u32::MAX || v > i32::MAX as u32 { -1 } else { v as i32 }
+}
+
+#[tauri::command]
+pub fn battery_snapshot() -> BatterySnapshot {
+    let mut s = SystemPowerStatus::default();
+    let ok = unsafe { GetSystemPowerStatus(&mut s) } != 0;
+    let flag = s.battery_flag;
+    // 128 = 无电池；255 = 未知状态
+    let present = ok && flag != 128 && flag != 255;
+    let percent = if present && s.battery_life_percent != 255 {
+        s.battery_life_percent as i32
+    } else {
+        -1
+    };
+    let ac_online = ok && s.ac_line_status == 1;
+    let full = present && ac_online && percent >= 100;
+    let charging = present && (flag & 8) != 0 && !full;
+    let discharging = present && !ac_online && !charging && percent > 0;
+    let low = present && ((flag & 2) != 0 || (percent >= 0 && percent <= 20 && !ac_online));
+    let critical = present && ((flag & 4) != 0 || (percent >= 0 && percent <= 5 && !ac_online));
+    let state = if !present {
+        "noBattery"
+    } else if full {
+        "full"
+    } else if charging {
+        "charging"
+    } else if discharging {
+        "discharging"
+    } else if ac_online {
+        "plugged"
+    } else {
+        "unknown"
+    };
+    BatterySnapshot {
+        present,
+        percent,
+        ac_online,
+        charging,
+        discharging,
+        full,
+        low,
+        critical,
+        seconds_left: if present { power_seconds(s.battery_life_time) } else { -1 },
+        full_seconds: if present { power_seconds(s.battery_full_life_time) } else { -1 },
+        state: state.to_string(),
+    }
+}

@@ -104,11 +104,7 @@ pub fn due(key: &str, interval: Duration) -> bool {
 
 /// 启动时设置落盘路径 + 限幅。失败也不影响内存记录。
 pub fn init(app: &tauri::AppHandle) {
-    use tauri::Manager;
-    let dir = app
-        .path()
-        .app_config_dir()
-        .unwrap_or_else(|_| PathBuf::from("."));
+    let dir = crate::file_home::data_dir(app);
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("diagnostic.log");
     if let Ok(meta) = std::fs::metadata(&path) {

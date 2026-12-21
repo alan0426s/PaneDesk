@@ -466,6 +466,26 @@ function fileStem(p: string): string {
   return (dot > 0 ? base.slice(0, dot) : base).toLowerCase()
 }
 
+/**
+ * Electron 版本化安装的应用名归一：launcher 是 `<App>\WorkBuddy.exe`，
+ * 真正跑起来的窗口进程却是 `<App>\versions\5.13.1\WorkBuddy-app.exe`。
+ * 光比 fileStem（workbuddy vs workbuddy-app）会对不上，导致同一个应用
+ * 常驻区 + 运行区各显示一份。这里去掉 app/electron 后缀和版本号再比。
+ */
+function normAppStem(p: string): string {
+  return fileStem(p)
+    .replace(/[-_](app|electron)$/, '')
+    .replace(/[-_]\d+(\.\d+)*$/, '')
+}
+
+/** 磁贴 exe 的运行进程是否落在同一应用目录树下（挡掉同名但无关的应用误配） */
+function sameAppDir(tileExe: string, runExe: string): boolean {
+  const dir = (p: string) => p.replace(/[\\/][^\\/]+$/, '').toLowerCase()
+  const a = dir(tileExe)
+  const b = dir(runExe)
+  return b === a || b.startsWith(a + '\\') || b.startsWith(a + '/')
+}
+
 async function resolveTileLinks() {
   const targets = [
     ...new Set(tiles.value.filter((t) => t.kind === 'app' && t.target).map((t) => t.target)),
@@ -591,17 +611,26 @@ function exeForTile(t: Tile): string {
   return t.target.toLowerCase().endsWith('.exe') ? t.target.toLowerCase() : ''
 }
 
-/** 这个磁贴对应的运行分组（先按完整路径，再按 exe 文件名兜底） */
+/** 这个磁贴对应的运行分组（完整路径 → exe 文件名 → Electron 归一 + 同目录） */
 function runningGroupOf(t: Tile): RunningGroup | null {
   const exe = exeForTile(t)
   if (!exe) return null
   const exact = runningGroups.value.find((g) => g.path && g.path.toLowerCase() === exe)
   if (exact) return exact
   const stem = fileStem(exe)
-  return runningGroups.value.find((g) => g.path && fileStem(g.path) === stem) ?? null
+  const byStem = runningGroups.value.find((g) => g.path && fileStem(g.path) === stem)
+  if (byStem) return byStem
+  // WorkBuddy / Trae 这类 Electron 版本化安装：launcher.exe 与实际 app.exe 不同名
+  const norm = normAppStem(exe)
+  return (
+    runningGroups.value.find(
+      (g) => g.path && normAppStem(g.path) === norm && sameAppDir(exe, g.path),
+    ) ?? null
+  )
 }
 
-/* ---- 悬停预览：380ms 后弹独立小窗；指针离开 Dock 或预览由 Rust 看守收起 ---- */
+/* ---- 悬停预览：550ms 后弹独立小窗；指针离开 Dock 或预览由 Rust 看守收起 ----
+ * 380 → 550ms：让名称提示先稳定显示足够时间，不至于刚碰到就被预览盖过去。 */
 let previewTimer = 0
 let previewKey = ''
 
@@ -628,7 +657,9 @@ function showPreviewFor(group: RunningGroup | null, el: HTMLElement) {
     (stripRef.value?.closest('.dock-panel') as HTMLElement | null)?.getBoundingClientRect().top ??
     r.top
   previewTimer = window.setTimeout(() => {
-    hideTip()
+    // 不再 hideTip()：名称提示和预览卡片上下不重叠（胶囊在面板上沿 8px，
+    // 卡片在 34px），两者可共存。之前预览一弹出就关提示，正是「碰到 QQ
+    // 名字闪一下就没」的直接原因。提示统一交给 Rust 的 watch_cursor 收。
     previewKey = group.key
     void invoke('dock_preview_show', {
       cx: r.left + r.width / 2,
@@ -639,7 +670,7 @@ function showPreviewFor(group: RunningGroup | null, el: HTMLElement) {
     }).catch(() => {
       previewKey = ''
     })
-  }, 380)
+  }, 550)
 }
 
 function schedulePreview(i: number, el: HTMLElement) {
@@ -854,32 +885,20 @@ interface ProbeResult {
 
 async function addPaths(paths: string[]) {
   if (!paths.length) return
-  let added = 0
-  let dup = 0
-  for (const path of paths) {
-    try {
-      const r = await invoke<ProbeResult>('probe_path', { path })
-      // 同一个文件不重复加（Dock 上没有「删除确认」，重复项只会越堆越多）
-      if (tiles.value.some((t) => t.target === r.target)) {
-        dup++
-        continue
-      }
-      config.value.tiles.push({ kind: r.kind, name: r.name, target: r.target } as Tile)
-      added++
-    } catch (e) {
-      console.error('[dock] add failed', path, e)
-    }
-  }
-  if (added) {
-    try {
-      await invoke('save_dock_config', { config: config.value })
+  const before = config.value.tiles.length
+  try {
+    // 后端只把本次新增的文件移进 dock 文件夹，旧磁贴一律不碰
+    const nextTiles = await invoke<Tile[]>('dock_add_paths', { paths })
+    config.value.tiles = nextTiles
+    const added = Math.max(0, nextTiles.length - before)
+    if (added) {
       flash(`已加入 Dock：${added} 项`)
       void resolveTileLinks().then(() => pollRunning())
-    } catch (e) {
-      flash(String(e))
+    } else {
+      flash('这些项目已经在 Dock 上了')
     }
-  } else if (dup) {
-    flash('这些项目已经在 Dock 上了')
+  } catch (e) {
+    flash(String(e))
   }
 }
 
@@ -1207,10 +1226,22 @@ async function removeTile(i: number) {
     await hideFixedTile(t)
     return
   }
+  // 真实文件/文件夹/应用：直接丢进回收站（可还原）。trash_delete 在 Rust 侧统一
+  // 清掉所有指向该路径的磁贴并广播 dock-config-changed，这里不能再按 ri splice。
+  if (t.kind !== 'web' && 'target' in t && t.target) {
+    try {
+      await invoke('trash_delete', { paths: [t.target] })
+      flash(`「${tileLabel(t)}」已移入回收站`)
+    } catch (err) {
+      flash(`移入回收站失败：${String(err)}`)
+    }
+    return
+  }
+  // 网址磁贴没有实体文件，直接从配置移除
   config.value.tiles.splice(ri, 1)
   try {
     await invoke('save_dock_config', { config: config.value })
-    flash(`已移除「${tileLabel(t)}」`)
+    flash(`已移除网址磁贴「${tileLabel(t)}」`)
   } catch (err) {
     flash(String(err))
   }

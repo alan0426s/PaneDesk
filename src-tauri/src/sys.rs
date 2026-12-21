@@ -1087,10 +1087,14 @@ pub fn round_corners(hwnd: isize) {
 /// 直接调用（会让消息线程被钉成 STA），调用方（commands::file_icon）走独立线程。
 pub fn icon_data_url(path: &str, size: i32) -> Option<String> {
     use base64::Engine as _;
+    // 外壳图标接口不接受 Windows 扩展长度路径前缀 `\\?\`（SHCreateItemFromParsingName
+    // 会返回 E_INVALIDARG，图标直接取不到）。磁贴路径经 canonicalize 后可能带此前缀，
+    // 这里只针对查询做规范化，不改变配置里存储的路径。
+    let normalized = normalize_shell_path(path);
     unsafe {
         let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
         let owned = hr >= 0;
-        let rgba = extract_icon_rgba(path, size);
+        let rgba = extract_icon_rgba(&normalized, size);
         if owned {
             CoUninitialize();
         }
@@ -1100,6 +1104,18 @@ pub fn icon_data_url(path: &str, size: i32) -> Option<String> {
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(png)
         ))
+    }
+}
+
+/// 去掉 Windows 扩展长度路径前缀，供外壳图标接口使用。
+/// `\\?\C:\a\b` → `C:\a\b`；`\\?\UNC\server\share` → `\\server\share`；其它原样返回。
+pub fn normalize_shell_path(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
     }
 }
 

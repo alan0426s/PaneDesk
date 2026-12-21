@@ -13,6 +13,8 @@ import {
   glassAlpha,
 } from '@/shared/dock-config'
 import { useFileIcons } from '@/shared/file-icon'
+import HeartFavorite from '@/components/HeartFavorite.vue'
+import ThemeDayNightSwitch from '@/components/ThemeDayNightSwitch.vue'
 
 const opened = ref(false)
 /** 面板最近一次显示的时间戳：失焦关窗要留 600ms 缓冲，躲开 show()+set_focus() 的焦点抖动 */
@@ -420,16 +422,60 @@ async function commitGroupRename() {
   const value = groupRenameValue.value.trim()
   renamingGroup.value = ''
   if (!g || !value || value === g.name) return
+  // 同名分类不允许重复创建：磁盘上已有同名文件夹时由 Rust 侧直接复用那个文件夹
+  if (groups.value.some((x) => x.id !== id && x.name === value)) {
+    flash(`「${value}」分类已存在，换一个名字吧`)
+    return
+  }
   g.name = value
   await persist('renamed group')
 }
 
-/** 删除分类：里面的磁贴退回「未分类」，不丢数据 */
+/** 右上角刷新：按数据根「桌面管理」目录补分类和磁贴（不删除已有内容） */
+const refreshing = ref(false)
+async function refreshFromDisk() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    const r = await invoke<{ groupsAdded: number; tilesAdded: number; folders: number }>(
+      'file_home_refresh_desktop',
+    )
+    await load()
+    flash(
+      r.groupsAdded || r.tilesAdded
+        ? `已刷新：新增 ${r.groupsAdded} 个分类、${r.tilesAdded} 个磁贴`
+        : `已是最新（扫描 ${r.folders} 个分类文件夹）`,
+    )
+  } catch (e) {
+    flash(String(e))
+  } finally {
+    refreshing.value = false
+  }
+}
+
+/** 删除分类：物理文件从 桌面管理/<分类>/ 移回 桌面管理/ 根（同名加序号），
+ *  文件夹删掉；磁贴退回「未分类」并把 target 改写到新位置，不丢数据。 */
 async function removeGroup(id: string) {
   if (id === LAUNCHER_DEFAULT_GROUP) return
   const idx = groups.value.findIndex((g) => g.id === id)
   if (idx < 0) return
   const g = groups.value[idx]
+
+  // 后端把该分类文件夹下的文件移到未分类根目录，返回旧→新路径映射
+  let remap: Record<string, string> = {}
+  try {
+    remap = await invoke<Record<string, string>>('file_home_remove_group', { groupId: id })
+  } catch (e) {
+    flash(`移动分类文件失败：${String(e)}`)
+    return
+  }
+  // 改写磁贴 target（网址无 target，跳过）
+  for (const t of g.items) {
+    if (!('target' in t) || !t.target) continue
+    const next = remap[t.target]
+    if (next) t.target = next
+  }
+
   const fallback = groupById(LAUNCHER_DEFAULT_GROUP) ?? groups.value[0]
   const moved = g.items.length
   if (fallback && fallback !== g) fallback.items.push(...g.items)
@@ -437,7 +483,10 @@ async function removeGroup(id: string) {
   // 当前正在看这个分类 → 回「全部」
   if (activeTab.value === id) activeTab.value = 'all'
   await persist('removed group')
-  flash(moved ? `已删除分类「${g.name}」，${moved} 个磁贴回到未分类` : `已删除分类「${g.name}」`)
+  const files = Object.keys(remap).length
+  flash(
+    `已删除分类「${g.name}」${files ? `，${files} 个文件移回未分类` : ''}${moved ? `，${moved} 个磁贴回到未分类` : ''}`,
+  )
 }
 
 /* ---------------- 拖拽（指针实现，支持跨分类） ----------------
@@ -912,40 +961,53 @@ async function menuCopy() {
   }
 }
 
-/** 删除文件：丢回收站 + 移除磁贴；两段式确认 */
-const deleteFileLabel = ref('删除文件')
-let deleteFileArmed = false
-let deleteFileTimer = 0
+/* ---------------- 通用确认弹窗 ----------------
+ * 删除文件 / 删除分类等危险操作统一走弹窗确认，不再用「再点一次」的轻确认：
+ * 轻确认在右键菜单里很容易看漏，弹窗能把「会连带删什么」一次说清楚。 */
+interface ConfirmState {
+  title: string
+  message: string
+  okText: string
+  busy: boolean
+  run: () => Promise<void>
+}
+const confirmState = ref<ConfirmState | null>(null)
 
-async function menuDeleteFile() {
+function askConfirm(title: string, message: string, okText: string, run: () => Promise<void>) {
+  closeMenus()
+  confirmState.value = { title, message, okText, busy: false, run }
+}
+
+async function commitConfirm() {
+  const s = confirmState.value
+  if (!s || s.busy) return
+  s.busy = true
+  try {
+    await s.run()
+    confirmState.value = null
+  } catch (e) {
+    s.busy = false
+    flash(String(e))
+  }
+}
+
+/** 删除文件：弹窗确认后丢回收站；Rust 的 trash_delete 会同步清理三处磁贴。 */
+function menuDeleteFile() {
   const m = menu.value
   if (!m) return
   const tile = groupById(m.groupId)?.items[m.index]
   const target = tile && 'target' in tile ? String(tile.target ?? '') : ''
   if (!target) return
-  if (!deleteFileArmed) {
-    deleteFileArmed = true
-    deleteFileLabel.value = '再点一次删除文件'
-    window.clearTimeout(deleteFileTimer)
-    deleteFileTimer = window.setTimeout(() => {
-      deleteFileArmed = false
-      deleteFileLabel.value = '删除文件'
-    }, 3000)
-    return
-  }
-  window.clearTimeout(deleteFileTimer)
-  deleteFileArmed = false
-  deleteFileLabel.value = '删除文件'
-  closeMenus()
-  try {
-    // Rust 的 trash_delete 成功后会同步移除所有指向该路径的磁贴
-    // （Dock / 桌面整理 / 整理格子）并广播 launcher-config-changed，
-    // 这里再按 index removeAt 一遍会抢同一个下标、删错相邻磁贴。
-    await invoke('trash_delete', { paths: [target] })
-    flash('文件已移到回收站，对应磁贴已同步删除')
-  } catch (e) {
-    flash(String(e))
-  }
+  const name = tile && 'name' in tile ? String(tile.name) : target
+  askConfirm(
+    '删除文件',
+    `确定把「${name}」移到回收站吗？Dock、桌面整理和桌面格子里指向它的磁贴会一起删除。`,
+    '删除文件',
+    async () => {
+      await invoke('trash_delete', { paths: [target] })
+      flash('文件已移到回收站，对应磁贴已同步删除')
+    },
+  )
 }
 
 async function menuGroupRename() {
@@ -954,25 +1016,16 @@ async function menuGroupRename() {
   if (g) await startGroupRename(g.id)
 }
 
-/** 删除分类的两段式确认：第一次点变成「再点一次确认」，3 秒内再点才执行。
- *  面板没有 antd 的 Modal，用这种轻确认最贴合自绘菜单的交互。 */
-let groupRemoveArmed = ''
-let groupRemoveTimer = 0
-
-async function menuGroupRemove() {
+/** 删除分类：弹窗确认，确认后文件移回未分类根目录、磁贴退回未分类。 */
+function menuGroupRemove() {
   const g = groupMenu.value
   if (!g) return
-  if (groupRemoveArmed !== g.id) {
-    groupRemoveArmed = g.id
-    flash(`再点一次「删除分类」确认删除「${g.name}」`)
-    window.clearTimeout(groupRemoveTimer)
-    groupRemoveTimer = window.setTimeout(() => (groupRemoveArmed = ''), 3000)
-    return
-  }
-  groupRemoveArmed = ''
-  window.clearTimeout(groupRemoveTimer)
-  closeMenus()
-  await removeGroup(g.id)
+  askConfirm(
+    '删除分类',
+    `确定删除分类「${g.name}」吗？分类里的文件会移回「桌面管理」根目录，磁贴回到未分类。`,
+    '删除分类',
+    () => removeGroup(g.id),
+  )
 }
 
 /** 分类（含「未分类」）右键 → 放到桌面成一个整理格子 */
@@ -989,8 +1042,8 @@ async function menuGroupToDesktop() {
 }
 
 /* ---------------- 新建文件夹 ----------------
- * 右键分类胶囊 / 空白处 → 在那个分类里建一个真实目录，并立刻作为磁贴加进该分类。
- * 位置默认桌面，可以改（手填或点「选择…」）。没有改动时就是桌面，符合直觉。
+ * 右键分类胶囊 / 空白处 → 在那个分类的物理目录里建一个真实子目录，并立刻作为磁贴加进该分类。
+ * 位置默认 `PaneDesk/桌面管理/<当前分类>/`，可以手填或点「选择…」改到别处。
  */
 interface NewFolderState {
   groupId: string
@@ -1006,13 +1059,23 @@ async function openNewFolder(groupId: string) {
   closeMenus()
   let parent = ''
   try {
-    parent = await invoke<string>('desktop_dir')
+    // 默认落到当前分类的物理目录，而不是系统桌面
+    parent = await invoke<string>('file_home_group_dir', { groupId })
   } catch {
     /* 非 Tauri 环境：留空，用户自己填 */
   }
   newFolder.value = { groupId, name: '新建文件夹', parent, err: '', busy: false }
   await nextTick()
   document.querySelector<HTMLInputElement>('.nf-name')?.select()
+}
+
+/** 桌面整理面板右上角「设置」：只打开应用设置并切到桌面整理页 */
+async function openLauncherSettings() {
+  try {
+    await invoke('open_launcher_settings')
+  } catch (e) {
+    flash(String(e))
+  }
 }
 
 async function pickFolderParent() {
@@ -1240,7 +1303,7 @@ onUnmounted(() => {
         class="l-menu-item danger"
         @click="menuDeleteFile"
       >
-        {{ deleteFileLabel }}
+        删除文件
       </button>
     </div>
 
@@ -1312,11 +1375,28 @@ onUnmounted(() => {
             <button :class="{ on: !sortAz }" title="按分类" @click="sortAz = false">按分类</button>
             <button :class="{ on: sortAz }" title="按名称" @click="sortAz = true">A-Z</button>
           </div>
+          <ThemeDayNightSwitch :dark="effectiveTheme === 'dark'" @toggle="togglePanelTheme" />
+          <!-- 按数据根「桌面管理」文件夹补分类/磁贴；增量同步，不删已有内容 -->
           <button
-            class="lg-theme-toggle"
-            :title="effectiveTheme === 'dark' ? '切换到亮色' : '切换到暗色'"
-            @click="togglePanelTheme"
-          >{{ effectiveTheme === 'dark' ? '☀' : '☾' }}</button>
+            class="lg-refresh"
+            type="button"
+            title="刷新分类：读取「桌面管理」文件夹，按里面的文件夹补分类和磁贴"
+            :disabled="refreshing"
+            @click="refreshFromDisk"
+          >
+            <span class="lg-refresh-glyph">↻</span>
+            <span>刷新</span>
+          </button>
+          <!-- 打开应用设置里的「桌面整理」页：只打开窗口并切页，不做 toggle -->
+          <button
+            class="lg-settings"
+            type="button"
+            title="打开应用设置中的桌面整理设置"
+            @click="openLauncherSettings"
+          >
+            <span class="lg-settings-glyph">⚙</span>
+            <span>设置</span>
+          </button>
           <!-- 搜索：搜全部磁贴，命中后自动切分类 + 高亮定位 -->
           <div class="launcher-search">
             <input
@@ -1418,13 +1498,10 @@ onUnmounted(() => {
               :data-key="it.tileKey"
               :style="{ '--d': Math.min(n * 18, 240) + 'ms' } as any"
             >
-              <button
-                class="l-star"
-                :class="{ on: favoriteKeys.has(it.key) }"
-                title="收藏"
-                @pointerdown.stop
-                @click.stop="toggleFavorite(it.key)"
-              >★</button>
+              <HeartFavorite
+                :on="favoriteKeys.has(it.key)"
+                @toggle="toggleFavorite(it.key)"
+              />
               <div
                 class="l-tile"
                 :class="{
@@ -1473,9 +1550,6 @@ onUnmounted(() => {
                   {{ it.groupName }}<span class="l-tile-cat-arrow">▾</span>
                 </div>
               </div>
-              <button class="l-tile-remove" title="移除" @click.stop="removeAt(it.groupId, it.index)">
-                ×
-              </button>
             </div>
 
                 </TransitionGroup>
@@ -1503,13 +1577,10 @@ onUnmounted(() => {
               :data-key="it.tileKey"
               :style="{ '--d': Math.min(n * 18, 240) + 'ms' } as any"
             >
-              <button
-                class="l-star"
-                :class="{ on: favoriteKeys.has(it.key) }"
-                title="收藏"
-                @pointerdown.stop
-                @click.stop="toggleFavorite(it.key)"
-              >★</button>
+              <HeartFavorite
+                :on="favoriteKeys.has(it.key)"
+                @toggle="toggleFavorite(it.key)"
+              />
               <div
                 class="l-tile"
                 :class="{
@@ -1558,9 +1629,6 @@ onUnmounted(() => {
                   {{ it.groupName }}<span class="l-tile-cat-arrow">▾</span>
                 </div>
               </div>
-              <button class="l-tile-remove" title="移除" @click.stop="removeAt(it.groupId, it.index)">
-                ×
-              </button>
             </div>
 
               <div v-if="!visibleCount" key="empty-cat" class="l-group-empty" :class="{ 'drag-active': dragActive }">
@@ -1599,12 +1667,12 @@ onUnmounted(() => {
             v-model="newFolder.parent"
             class="nf-parent"
             spellcheck="false"
-            placeholder="默认：桌面"
+            placeholder="默认：当前分类目录"
           />
           <button class="l-dialog-btn" type="button" @click="pickFolderParent">选择…</button>
         </label>
         <div class="l-dialog-hint">
-          默认建在桌面，可以改成任意目录；文件夹会真的写到磁盘上，并作为磁贴加入这个分类。
+          默认建在当前分类的文件夹里，可以改成任意目录；文件夹会真的写到磁盘上，并作为磁贴加入这个分类。
         </div>
         <div v-if="newFolder.err" class="l-dialog-err">{{ newFolder.err }}</div>
         <div class="l-dialog-actions">
@@ -1620,5 +1688,25 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
+
+    <!-- 危险操作统一弹窗：删除文件 / 删除分类 -->
+    <div v-if="confirmState" class="l-mask" @pointerdown.self="confirmState = null">
+      <div class="l-dialog l-confirm" @pointerdown.stop>
+        <div class="l-dialog-title">{{ confirmState.title }}</div>
+        <div class="l-confirm-msg">{{ confirmState.message }}</div>
+        <div class="l-dialog-actions">
+          <button class="l-dialog-btn" type="button" @click="confirmState = null">取消</button>
+          <button
+            class="l-dialog-btn danger"
+            type="button"
+            :disabled="confirmState.busy"
+            @click="commitConfirm"
+          >
+            {{ confirmState.okText }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
+

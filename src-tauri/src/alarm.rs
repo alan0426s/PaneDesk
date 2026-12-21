@@ -49,7 +49,7 @@ fn default_theme() -> String {
 }
 
 fn path(app: &AppHandle) -> Option<std::path::PathBuf> {
-    app.path().app_data_dir().ok().map(|d| d.join("alarms.json"))
+    Some(crate::file_home::data_dir(app).join("alarms.json"))
 }
 
 fn load(app: &AppHandle) -> AlarmsFile {

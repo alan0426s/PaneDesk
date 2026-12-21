@@ -94,3 +94,50 @@ export function useFileIcons(list: Ref<{ kind: string; target?: string }[]>) {
 
   return icons
 }
+
+/**
+ * 拖拽虚影专用图标边长。
+ * 原生拖拽插件直接把图标 PNG 的像素尺寸当作虚影尺寸（SHDRAGIMAGE）。
+ * 取 48px —— Windows 资源管理器原生拖拽虚影里的图标尺寸（shell 超大图标），
+ * 比 192px 磁贴图小得多、又不会像 32px 那样偏小突兀。
+ */
+export const DRAG_ICON_PX = 48
+
+const dragCache = new Map<string, string | null>()
+const dragInflight = new Map<string, Promise<string | null>>()
+
+/** 取 32px 系统图标专供拖拽虚影（统一用 file_icon，保证 PNG data URL） */
+export function fetchDragIcon(target: string): Promise<string | null> {
+  const key = `${target}@drag${DRAG_ICON_PX}`
+  const done = dragCache.get(key)
+  if (done !== undefined) return Promise.resolve(done)
+  const running = dragInflight.get(key)
+  if (running) return running
+  const task = invoke<string | null>('file_icon', { path: target, size: DRAG_ICON_PX })
+    .then((url) => { dragCache.set(key, url ?? null); return url ?? null })
+    .catch(() => { dragCache.set(key, null); return null })
+    .finally(() => dragInflight.delete(key))
+  dragInflight.set(key, task)
+  return task
+}
+
+/** 为列表预取拖拽虚影小图标，返回 target → data URL 的响应式表 */
+export function useDragIcons(list: Ref<{ kind: string; target?: string }[]>) {
+  const icons = ref<Record<string, string>>({})
+  const signature = computed(() => list.value.map((t) => t.target).join('\u0000'))
+  watch(
+    signature,
+    () => {
+      for (const t of list.value) {
+        const target = t.target
+        if (!target || icons.value[target]) continue
+        const key = `${target}@drag${DRAG_ICON_PX}`
+        const done = dragCache.get(key)
+        if (done) { icons.value[target] = done; continue }
+        fetchDragIcon(target).then((url) => { if (url) icons.value[target] = url })
+      }
+    },
+    { immediate: true },
+  )
+  return icons
+}

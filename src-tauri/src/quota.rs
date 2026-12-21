@@ -92,7 +92,7 @@ fn sha256_hex(s: &str) -> String {
 }
 
 fn path(app: &AppHandle) -> std::path::PathBuf {
-    app.path().app_data_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")).join("quota.json")
+    crate::file_home::data_dir(app).join("quota.json")
 }
 
 fn load(app: &AppHandle) -> QuotaStore {

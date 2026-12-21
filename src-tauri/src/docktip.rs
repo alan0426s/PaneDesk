@@ -182,7 +182,7 @@ pub fn dock_tip_show(
         // tao 在窗口状态变化时会整体重写 GWL_EXSTYLE，show 之后再补一次
         crate::sys::ensure_tip_window(h.0 as isize);
     }
-    watch_cursor(app.clone(), gen, dock_label);
+    watch_cursor(app.clone(), gen, dock_label, side.clone().unwrap_or_default());
 }
 
 #[tauri::command]
@@ -202,11 +202,18 @@ pub fn dock_tip_text() -> String {
 /// 不做「停留 N 秒自动收」—— 光标还在 Dock 上时提示应该一直可见，
 /// 提示窗本身鼠标穿透，不会挡住任何操作。
 ///
-/// **要连续 3 次（约 360ms）都在 Dock 外面才真的收**：Dock 在触底滑出模式下会
+/// **要连续 4 次（约 480ms）都在 Dock 外面才真的收**：Dock 在触底滑出模式下会
 /// 上下滑动、磁贴放大也会改变窗口矩形的取数时机，单次采样抖一下就 hide 是
 /// 「提示闪一下就没」的另一半原因。
-fn watch_cursor(app: AppHandle, gen: u64, dock_label: String) {
-    const OUTSIDE_SAMPLES: u32 = 3;
+///
+/// `side` 用来给「提示伸出的那一侧」加容差：胶囊画在面板外侧、磁贴 peak 放大
+/// 还会溢出窗口边框，光标明明停在图标上，几何上却落在 Dock 矩形之外。不补这段
+/// 就会被误判成离开，几百毫秒后收掉 —— 看着就是「名字闪一下消失」。
+/// 横向 Dock（bottom）往上补，竖向 Dock 往屏幕内侧补。
+fn watch_cursor(app: AppHandle, gen: u64, dock_label: String, side: String) {
+    const OUTSIDE_SAMPLES: u32 = 4;
+    /// 提示侧额外容差（逻辑 px）：胶囊高 34 + 放大溢出约 12 + 余量
+    const TIP_REACH: i32 = 56;
     std::thread::spawn(move || {
         let mut outside = 0u32;
         loop {
@@ -224,12 +231,18 @@ fn watch_cursor(app: AppHandle, gen: u64, dock_label: String) {
                 return;
             };
             let cur = crate::sys::cursor_pos();
-            // 留 6px 容差：贴着 Dock 边缘挪动时不至于闪
+            // 基础 6px 容差；提示伸出的那一侧再补 TIP_REACH，避免悬停图标时被误判离开
             let pad = 6;
-            let inside = cur.0 >= pos.x - pad
-                && cur.0 <= pos.x + size.width as i32 + pad
-                && cur.1 >= pos.y - pad
-                && cur.1 <= pos.y + size.height as i32 + pad;
+            let left = pos.x - pad;
+            let right = pos.x + size.width as i32 + pad;
+            let top = pos.y - pad;
+            let bottom = pos.y + size.height as i32 + pad;
+            let inside = match side.as_str() {
+                "left" => cur.0 >= left && cur.0 <= right + TIP_REACH && cur.1 >= top && cur.1 <= bottom,
+                "right" => cur.0 >= left - TIP_REACH && cur.0 <= right && cur.1 >= top && cur.1 <= bottom,
+                // bottom / 默认：提示在面板上方，往上补
+                _ => cur.0 >= left && cur.0 <= right && cur.1 >= top - TIP_REACH && cur.1 <= bottom,
+            };
             if inside {
                 outside = 0;
                 continue;

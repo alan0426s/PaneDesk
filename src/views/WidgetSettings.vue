@@ -158,6 +158,7 @@ const WIDGETS: WidgetDef[] = [
   { kind: 'weather', label: '天气', emoji: '🌤️', desc: '晴 / 大风 / 暴雨 / 暴雪 四张动效卡 + 小米天气逐日预报' },
   { kind: 'album', label: '相册', emoji: '🖼️', desc: '选一个文件夹，照片轮流播放' },
   { kind: 'album-flip', label: '翻页相册', emoji: '📖', desc: '3D 书本翻页，照片当书页，可拖拽翻页' },
+  { kind: 'wave', label: '音浪', emoji: '🎵', desc: '跟随系统播放的真实频谱 · 三种样式（方块/彩条/波纹）' },
 ]
 
 const isSingle = (kind: string) => !!WIDGETS.find((w) => w.kind === kind)?.single
@@ -255,6 +256,8 @@ const form = reactive({
   captionTitleSize: 10, captionDateSize: 7.5, albumTheme: 'light',
   captionColor: '', flipTheme: 'light',
   countdownTheme: 'light',
+  // 音浪：纯白柱 条宽 / 间隔 / 静音时模拟
+  waveBarWidth: 4, waveBarGap: 1, waveSim: false,
   timeSize: 64, showSeconds: true, showWeather: true, cityName: '北京', cityCode: '101010100',
   style: 'minimal', theme: 'dark',
 })
@@ -327,6 +330,7 @@ async function openEditor(kind: string, id: string) {
     captionColor: '',
     flipTheme: 'light',
     countdownTheme: 'light',
+    waveBarWidth: 4, waveBarGap: 1, waveSim: false,
     timeSize: 64,
     showSeconds: true,
     showWeather: true,
@@ -348,6 +352,12 @@ async function openEditor(kind: string, id: string) {
     if (kind === 'album-flip') form.flipTheme = 'dark'
   }
   if (typeof d.countdownStyle === 'string') form.countdownStyle = d.countdownStyle
+  // 音浪：纯白柱，默认条宽 4（旧配置里的 style/color 字段忽略，自动迁移到纯白）
+  if (kind === 'wave') {
+    form.waveBarWidth = typeof d.barWidth === 'number' && Number.isFinite(d.barWidth) ? d.barWidth : 4
+    form.waveBarGap = typeof d.barGap === 'number' && Number.isFinite(d.barGap) ? d.barGap : 1
+    form.waveSim = d.sim === true
+  }
   // antdv4 的 a-date-picker 只吃 dayjs 对象；直接塞 JSON 里的日期字符串会让
   // 弹窗在渲染阶段抛错（表现为点「编辑」没反应）。这里必须转成 dayjs。
   if (typeof d.start === 'string' && d.start) form.start = dayjs(d.start)
@@ -544,6 +554,12 @@ async function saveConfig() {
       }
     }
     data = {}
+  } else if (modalKind.value === 'wave') {
+    data = {
+      barWidth: Math.max(2, Math.min(24, Number.isFinite(Number(form.waveBarWidth)) ? Number(form.waveBarWidth) : 4)),
+      barGap: Math.max(0, Math.min(12, Number.isFinite(Number(form.waveBarGap)) ? Number(form.waveBarGap) : 1)),
+      sim: !!form.waveSim,
+    }
   }
   try {
     await invoke('cell_set_data', { id: modalCellId.value, data: JSON.stringify(data) })
@@ -795,6 +811,24 @@ onUnmounted(() => offWidgetEdit?.())
               <a-select-option value="dark">深色书页</a-select-option>
             </a-select>
           </label>
+        </template>
+
+        <template v-else-if="modalKind === 'wave'">
+          <label class="cfg-row">
+            <span>线条宽度</span>
+            <a-input-number v-model:value="form.waveBarWidth" :min="2" :max="24" size="small" style="width: 132px; flex: none" />
+          </label>
+          <label class="cfg-row">
+            <span>线条间隔</span>
+            <a-input-number v-model:value="form.waveBarGap" :min="0" :max="12" size="small" style="width: 132px; flex: none" />
+          </label>
+          <label class="cfg-row cfg-row--switch">
+            <span>无音乐时预览</span>
+            <a-switch v-model:checked="form.waveSim" size="small" />
+          </label>
+          <p class="cfg-hint">
+            纯白柱状频谱，跟随系统正在播放的声音（任何播放器都能驱动，取系统输出混合流）。静音时留短条。整窗可拖动，边缘可缩放。
+          </p>
         </template>
 
         <p v-if="formError" class="cfg-err">{{ formError }}</p>

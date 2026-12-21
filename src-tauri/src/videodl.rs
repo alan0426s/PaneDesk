@@ -50,19 +50,13 @@ fn app_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .ok_or_else(|| "找不到视频下载器资源，请重新安装应用".to_string())
 }
 
+/// 视频下载统一落在数据文件夹的「下载中心\视频下载」。
 fn download_dir(app: &AppHandle) -> PathBuf {
-    let base = app
-        .path()
-        .download_dir()
-        .unwrap_or_else(|_| std::env::temp_dir());
-    base.join("PaneDesk").join("视频下载")
+    crate::file_home::video_root(app)
 }
 
 fn runtime_dir(app: &AppHandle) -> PathBuf {
-    app.path()
-        .app_config_dir()
-        .unwrap_or_else(|_| std::env::temp_dir())
-        .join("video-downloader-runtime")
+    crate::file_home::data_dir(app).join("video-downloader-runtime")
 }
 
 #[derive(Clone, Serialize)]

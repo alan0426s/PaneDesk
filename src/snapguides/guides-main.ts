@@ -1,5 +1,6 @@
 /** 拖动对齐辅助线：FullWidget SnapGuides 的 WebView 版。
  *  全屏透明、点击穿透、置顶；收到 snap-guides 事件就画/隐藏虚线。 */
+import './snap-guides.css'
 import { listen } from '@tauri-apps/api/event'
 
 interface Guide {

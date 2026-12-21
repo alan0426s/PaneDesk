@@ -152,6 +152,11 @@ async function commitGroupRename() {
   const value = groupRenameValue.value.trim()
   renamingGroup.value = ''
   if (!g || !value || value === g.name) return
+  // 同名分类不重复创建；磁盘上已有同名文件夹时由 Rust 侧直接复用，不再建副本
+  if (groups.value.some((x) => x.id !== id && x.name === value)) {
+    message.warning(`「${value}」分类已存在，换一个名字吧`)
+    return
+  }
   g.name = value
   await persist('分类已重命名')
 }
@@ -176,6 +181,19 @@ async function doRemoveGroup(id: string) {
   const idx = groups.value.findIndex((g) => g.id === id)
   if (idx < 0) return
   const g = groups.value[idx]
+  // 物理文件从该分类文件夹移回未分类根目录，返回旧→新路径映射
+  let remap: Record<string, string> = {}
+  try {
+    remap = await invoke<Record<string, string>>('file_home_remove_group', { groupId: id })
+  } catch (e) {
+    message.error(`移动分类文件失败：${String(e)}`)
+    return
+  }
+  for (const t of g.items) {
+    if (!('target' in t) || !t.target) continue
+    const next = remap[t.target]
+    if (next) t.target = next
+  }
   const fallback = groups.value.find((x) => x.id === LAUNCHER_DEFAULT_GROUP) ?? groups.value[0]
   const moved = g.items.length
   if (fallback && fallback !== g) fallback.items.push(...g.items)
@@ -184,8 +202,9 @@ async function doRemoveGroup(id: string) {
   if (config.value.tabOrder?.length) {
     config.value.tabOrder = config.value.tabOrder.filter((x) => x !== id)
   }
+  const files = Object.keys(remap).length
   await persist(
-    moved ? `已删除「${g.name}」，${moved} 个磁贴已回到未分类` : `已删除「${g.name}」`,
+    `已删除「${g.name}」${files ? `，${files} 个文件移回未分类` : ''}${moved ? `，${moved} 个磁贴已回到未分类` : ''}`,
   )
 }
 
@@ -410,25 +429,31 @@ async function persist(tip = '已保存，桌面整理面板已实时生效') {
 /** 拖进来 / 手动添加：判重 + 自动归类（应用 / 文件夹 / 文件），网站留在「未分类」 */
 async function addPaths(paths: string[]) {
   if (!paths.length) return
-  const probed: Tile[] = []
-  for (const p of paths) {
-    try {
-      const r = await invoke<ProbeResult>('probe_path', { path: p })
-      probed.push({ kind: r.kind, name: r.name, target: r.target })
-    } catch {
-      message.error(`无法添加：${p}`)
+  const before = groups.value.reduce((n, g) => n + g.items.length, 0)
+  try {
+    // 先在副本上按原规则判重/归类，拿到每个新增项应落哪个分类；
+    // 再交给后端只迁移这些新增项，已有磁贴的文件一律不动。
+    const draft = structuredClone(groups.value)
+    const probed: Array<{ tile: Tile; groupId: string }> = []
+    for (const p of paths) {
+      try {
+        const r = await invoke<ProbeResult>('probe_path', { path: p })
+        probed.push({ tile: { kind: r.kind, name: r.name, target: r.target } as Tile, groupId: '' })
+      } catch { message.error(`无法添加：${p}`) }
     }
-  }
-  if (!probed.length) return
-  const res = addTilesToGroups(groups.value, probed)
-  if (res.added.length) {
-    await persist(
-      res.dup
-        ? `已添加 ${res.added.length} 个磁贴，跳过重复 ${res.dup} 个`
-        : `已添加 ${res.added.length} 个磁贴`,
-    )
-  } else if (res.dup) {
-    message.info('这些项目已经在启动台里了')
+    if (!probed.length) return
+    const res = addTilesToGroups(draft, probed.map((x) => x.tile))
+    const payload = res.added.map((t) => ({
+      path: t.target,
+      groupId: draft.find((g) => g.items.some((i) => i.target === t.target && i.name === t.name))?.id ?? '',
+    }))
+    const next = await invoke<typeof config.value>('launcher_add_items', { items: payload })
+    config.value = next
+    const count = Math.max(0, groups.value.reduce((n, g) => n + g.items.length, 0) - before)
+    if (count) message.success(`已添加 ${count} 个磁贴`)
+    else message.info('这些项目已经在启动台里了')
+  } catch (e) {
+    message.error(`无法添加：${String(e)}`)
   }
 }
 

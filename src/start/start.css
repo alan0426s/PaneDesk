@@ -54,7 +54,8 @@ body { font-family: 'MiSans', 'Segoe UI Variable Text', 'Microsoft YaHei', sans-
   background: rgba(255, 255, 255, 0.05);
   transition: border-color 0.15s var(--atm-out), background 0.15s var(--atm-out);
 }
-.start-search.active { border-color: var(--dlg-accent-line); background: var(--dlg-accent-soft); }
+.start-search.active,
+.start-search:focus-within { border-color: var(--dlg-accent-line); background: var(--dlg-accent-soft); }
 .ss-glyph { font-size: 17px; color: var(--dlg-fg-2); }
 .ss-hint { font-size: 13.5px; color: var(--dlg-fg-3); }
 /* 真输入框：透明底、无边框，外观仍由 .start-search 那条胶囊负责 */
@@ -70,6 +71,10 @@ body { font-family: 'MiSans', 'Segoe UI Variable Text', 'Microsoft YaHei', sans-
   font-size: 13.5px;
   caret-color: var(--dlg-accent);
 }
+/* 全局 a11y 的 input:focus-visible 直角 outline 会套在圆角胶囊外，形状不匹配；
+   焦点态改由 .start-search:focus-within 的圆角边框/背景表达，这里必须提高优先级压过全局。 */
+.ss-input:focus-visible,
+.start-search .ss-input:focus-visible { outline: none; }
 .ss-input::placeholder { color: var(--dlg-fg-3); }
 /* 原生清除按钮样式各平台不一，统一隐藏，用自己的 ✕ */
 .ss-input::-webkit-search-cancel-button,

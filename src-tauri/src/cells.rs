@@ -31,7 +31,7 @@ pub const GUTTER: f64 = 14.0;
 /// 天气 / 相册 / 倒数日自己就是完整画面，没有外投影 → 窗口不留透明边。
 /// 这几类的窗口尺寸 == 可见卡片尺寸，吸附时也按 0 留白算。
 pub fn frameless_kind(kind: &str) -> bool {
-    matches!(kind, "weather" | "album" | "countdown" | "album-flip")
+    matches!(kind, "weather" | "album" | "countdown" | "album-flip" | "wave")
 }
 
 pub(crate) fn gutter_of(c: &CellConfig) -> f64 {
@@ -131,6 +131,8 @@ fn default_size(kind: &str) -> (f64, f64) {
         "album-flip" => (276.0, 234.0),
         // 应用管理：左侧分类 + 顶部搜索 + 网格，需要大面板
         "apps" => (860.0, 560.0),
+        // 音浪：照 Lumedesktop WindowLimits 默认 880×300（宽屏频谱）
+        "wave" => (880.0, 300.0),
         _ => (300.0, 200.0),
     }
 }
@@ -150,7 +152,7 @@ fn new_id() -> String {
 }
 
 fn path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let dir = crate::file_home::data_dir(app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("cells.json"))
 }
@@ -191,7 +193,7 @@ pub fn load(app: &AppHandle) -> CellsFile {
     file
 }
 
-fn save(app: &AppHandle, file: &CellsFile) -> Result<(), String> {
+pub fn save(app: &AppHandle, file: &CellsFile) -> Result<(), String> {
     let p = path(app)?;
     let tmp = p.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(file).map_err(|e| e.to_string())?)
@@ -336,6 +338,7 @@ pub fn remove_cell(app: AppHandle, id: String) -> Result<(), String> {
             cfg.tab_order.retain(|t| t != &id);
             if cfg.groups.len() != before {
                 let _ = crate::config::save_launcher(&app, &cfg);
+                crate::file_home::sync_groups(&app);
                 let _ = app.emit("launcher-config-changed", &cfg);
             }
         }
@@ -482,12 +485,14 @@ fn sync_group_from_cell(app: &AppHandle, cell_id: &str, cell_name: &str, items: 
             id: cell_id.to_string(),
             name: name.to_string(),
             items,
+            folder: None,
         }),
     }
     if !cfg.tab_order.iter().any(|t| t == cell_id) {
         cfg.tab_order.push(cell_id.to_string());
     }
     let _ = crate::config::save_launcher(app, &cfg);
+    crate::file_home::sync_groups(app);
     let _ = app.emit("launcher-config-changed", &cfg);
 }
 
@@ -522,6 +527,7 @@ pub fn sync_cells_with_launcher(app: &AppHandle) {
                     id: c.id.clone(),
                     name,
                     items: c.items.clone(),
+                    folder: None,
                 });
                 if !lcfg.tab_order.iter().any(|t| t == &c.id) {
                     lcfg.tab_order.push(c.id.clone());
@@ -723,6 +729,14 @@ pub fn cell_add_items(app: AppHandle, id: String, paths: Vec<String>) -> Result<
             if p.trim().is_empty() {
                 continue;
             }
+            // 文件设置：拖进格子/从别的格子归类过来的文件，先物理移到本分类目录
+            let p = match crate::file_home::organize_to(&app, &p, &id) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("[file-home] organize failed: {e}");
+                    p
+                }
+            };
             if c.items.iter().any(|t| tile_target(t) == Some(p.as_str())) {
                 continue; // 同一个路径不重复加
             }
@@ -751,6 +765,27 @@ pub fn cell_remove_item(app: AppHandle, id: String, index: usize) -> Result<Vec<
             c.items.remove(index);
         }
         (c.items.clone(), changed)
+    };
+    if changed {
+        save(&app, &file)?;
+    }
+    Ok(items_changed(&app, &id, items))
+}
+
+/// 拖出/归类成功后清理已经不存在的磁贴（文件已被物理移走）。
+#[tauri::command]
+pub fn cell_prune_missing(app: AppHandle, id: String) -> Result<Vec<Tile>, String> {
+    let mut file = load(&app);
+    let (items, changed) = {
+        let Some(c) = file.cells.iter_mut().find(|c| c.id == id) else {
+            return Err("格子不存在".into());
+        };
+        let before = c.items.len();
+        c.items.retain(|t| match tile_target(t) {
+            Some(p) if !p.is_empty() && !p.starts_with("http") => std::path::Path::new(p).exists(),
+            _ => true,
+        });
+        (c.items.clone(), c.items.len() != before)
     };
     if changed {
         save(&app, &file)?;
@@ -1125,9 +1160,10 @@ pub fn init(app: &AppHandle) {
     // 分类 = 格子：先把 launcher.json 与 cells.json 对齐（老格子迁移成分类）
     sync_cells_with_launcher(app);
     let mut file = load(app);
-    // 搜索框、音浪组件已删除：配置里的历史格子一并清掉，免得桌面上留空壳窗口。
+    // 搜索框已删除：配置里的历史格子一并清掉，免得桌面上留空壳窗口。
+    // 音浪已按 Lumedesktop 重新启用（见 spectrum.rs / WaveWidget.vue），不再清理。
     let before = file.cells.len();
-    file.cells.retain(|c| c.kind != "search" && c.kind != "wave");
+    file.cells.retain(|c| c.kind != "search");
     let mut dirty = file.cells.len() != before;
     for c in file.cells.iter_mut() {
         // 所有格子（含历史配置里已经出界的时钟）启动都钳回工作区，

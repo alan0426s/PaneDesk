@@ -19,10 +19,10 @@ pub struct FileHit {
 }
 
 fn config_path(app: &AppHandle) -> PathBuf {
-    app.path().app_config_dir().unwrap_or_else(|_| PathBuf::from(".")).join("search.json")
+    crate::file_home::data_dir(app).join("search.json")
 }
 fn index_path(app: &AppHandle) -> PathBuf {
-    app.path().app_config_dir().unwrap_or_else(|_| PathBuf::from(".")).join("search-index.json")
+    crate::file_home::data_dir(app).join("search-index.json")
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]

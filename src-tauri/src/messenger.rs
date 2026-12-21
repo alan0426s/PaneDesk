@@ -181,7 +181,7 @@ fn now_ms() -> i64 {
 }
 
 fn path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let dir = crate::file_home::data_dir(app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("messenger.json"))
 }
